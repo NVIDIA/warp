@@ -238,17 +238,83 @@ def test_sgd_set_params_migrates_state(test, device):
     test.assertIs(opt.b[1], unmoved_b)
 
 
+def test_sgd_invalid_inputs(test, device):
+    """Verify SGD input validation for uninitialized state, mismatched gradient counts, shapes, and dtypes."""
+    with wp.ScopedDevice(device):
+        # Uninitialized params
+        opt_uninit = warp.optim.SGD()
+        with test.assertRaises(RuntimeError):
+            opt_uninit.step([wp.zeros(4, dtype=wp.float32)])
+
+        params = wp.zeros(4, dtype=wp.float32)
+        opt = warp.optim.SGD([params], lr=0.1)
+
+        # Gradient count mismatch
+        with test.assertRaises(ValueError):
+            opt.step([])
+        with test.assertRaises(ValueError):
+            opt.step([wp.zeros(4, dtype=wp.float32), wp.zeros(4, dtype=wp.float32)])
+
+        # Gradient shape mismatch
+        g_short = wp.zeros(2, dtype=wp.float32)
+        with test.assertRaises(ValueError):
+            opt.step([g_short])
+
+        # Gradient dtype mismatch
+        g_dtype = wp.zeros(4, dtype=wp.float16)
+        with test.assertRaises(TypeError):
+            opt.step([g_dtype])
+
+        # Direct step_detail validation
+        b = wp.zeros(4, dtype=wp.float32)
+        b_short = wp.zeros(2, dtype=wp.float32)
+        b_dtype = wp.zeros(4, dtype=wp.float16)
+        with test.assertRaises(ValueError):
+            warp.optim.SGD.step_detail(g_short, b, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+        with test.assertRaises(TypeError):
+            warp.optim.SGD.step_detail(g_dtype, b, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+        with test.assertRaises(TypeError):
+            warp.optim.SGD.step_detail(params, b_dtype, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+        with test.assertRaises(ValueError):
+            warp.optim.SGD.step_detail(params, b_short, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+        with test.assertRaises(ValueError):
+            warp.optim.SGD.step_detail(None, b, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+        with test.assertRaises(ValueError):
+            warp.optim.SGD.step_detail(params, None, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+
+        cpu_device = wp.get_device("cpu")
+        if wp.get_device(device) != cpu_device:
+            cpu_buf = wp.zeros(4, dtype=wp.float32, device=cpu_device)
+            with test.assertRaises(ValueError):
+                opt.step([cpu_buf])
+            with test.assertRaises(ValueError):
+                warp.optim.SGD.step_detail(cpu_buf, b, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+            with test.assertRaises(ValueError):
+                warp.optim.SGD.step_detail(params, cpu_buf, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+
+
 devices = get_test_devices()
+
+
+class _FakeDeviceArray:
+    """Lightweight array stub exposing mismatched device metadata for CPU-only unit tests."""
+
+    def __init__(self, shape, dtype, device):
+        self.shape = shape
+        self.dtype = dtype
+        self.device = device
 
 
 class TestSGD(unittest.TestCase):
     def test_step_requires_parameters(self):
+        """Verify SGD.step raises RuntimeError before parameters are configured."""
         opt = warp.optim.SGD()
 
         with self.assertRaisesRegex(RuntimeError, r"SGD parameters must be set before calling step\(\), got None"):
             opt.step([])
 
     def test_step_rejects_mismatched_gradient(self):
+        """Verify SGD rejects mismatched gradient and momentum buffer dtypes, shapes, and devices."""
         params = wp.zeros(2, dtype=wp.float32, device="cpu")
         opt = warp.optim.SGD([params])
 
@@ -257,6 +323,14 @@ class TestSGD(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, r"SGD gradient shape must match parameter shape \(2,\), got \(2, 1\)"):
             opt.step([wp.zeros((2, 1), dtype=wp.float32, device="cpu")])
+
+        b = wp.zeros(2, dtype=wp.float32, device="cpu")
+        other_dev_arr = _FakeDeviceArray(params.shape, params.dtype, "cuda:99")
+
+        with self.assertRaisesRegex(ValueError, "SGD gradient device must match parameter device"):
+            warp.optim.SGD.step_detail(other_dev_arr, b, 0.1, 0.9, 0.0, 0.0, False, 0, params)
+        with self.assertRaisesRegex(ValueError, "SGD momentum buffer device must match parameter device"):
+            warp.optim.SGD.step_detail(params, other_dev_arr, 0.1, 0.9, 0.0, 0.0, False, 0, params)
 
 
 add_function_test(TestSGD, "test_sgd_momentum_accumulation", test_sgd_momentum_accumulation, devices=devices)
@@ -272,6 +346,7 @@ add_function_test(
     test_sgd_set_params_migrates_state,
     devices=get_cuda_test_devices(),
 )
+add_function_test(TestSGD, "test_sgd_invalid_inputs", test_sgd_invalid_inputs, devices=devices)
 
 
 if __name__ == "__main__":
