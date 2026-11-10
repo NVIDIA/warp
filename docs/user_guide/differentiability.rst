@@ -95,6 +95,43 @@ formal deprecation cycle. To compare approaches on a representative workload, us
 :doc:`execution_and_performance/profiling`.
 
 
+Pausing and Nesting Tapes
+#########################
+
+Use :func:`no_grad` to run operations inside a tape's scope without recording them.
+The tape resumes recording when the ``no_grad`` scope exits::
+
+    with wp.Tape() as tape:
+        wp.launch(kernel=policy, inputs=[obs, params], outputs=[action])
+
+        with wp.no_grad():
+            # not recorded: e.g., resetting finished environments
+            wp.launch(kernel=reset_done, inputs=[done], outputs=[state])
+
+        wp.launch(kernel=loss, inputs=[action], outputs=[l])
+
+This is useful in library code that may be called from inside a tape it did not create
+and therefore has no reference to. :func:`no_grad` can also decorate a function.
+:meth:`Tape.get_active` returns the tape that is currently recording, or ``None``,
+so library code can check whether it is being differentiated.
+
+Operations inside ``no_grad`` still run. If they overwrite arrays that the tape has
+already recorded as inputs, gradients that depend on those arrays may be incorrect.
+
+Tapes can also be nested. Operations are recorded only on the innermost tape, and the
+enclosing tape resumes recording when the inner ``with`` block exits::
+
+    with wp.Tape() as outer:
+        wp.launch(kernel=compute1, inputs=[a], outputs=[b])  # recorded on outer
+
+        with wp.Tape() as inner:
+            wp.launch(kernel=compute2, inputs=[b], outputs=[c])  # recorded on inner only
+
+        wp.launch(kernel=compute3, inputs=[b], outputs=[d])  # recorded on outer
+
+Each tape runs only its own recorded operations in :meth:`Tape.backward`.
+
+
 Array Overwrites
 ################
 
