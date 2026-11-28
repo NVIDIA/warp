@@ -133,7 +133,7 @@ default:
     - |
       export WARP_INTERSPHINX_FALLBACK_DIR="$CI_PROJECT_DIR/.cache/intersphinx"
       mkdir -p "$WARP_INTERSPHINX_FALLBACK_DIR"
-      for name in jax numpy python pytorch; do
+      for name in cutile jax numpy python pytorch; do
         curl --fail --silent --show-error --location --retry 2 --max-time 10 \
           --header "JOB-TOKEN: $CI_JOB_TOKEN" \
           --output "$WARP_INTERSPHINX_FALLBACK_DIR/$name.inv" \
