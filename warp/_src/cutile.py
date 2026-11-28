@@ -335,21 +335,52 @@ def encode_struct(instance: object) -> np.ndarray:
         TypeError: If ``instance`` is not a Warp struct instance.
 
     Example:
-        Upload the bytes as a ``wp.array`` and load them as an ``int32`` tile
-        of the buffer's full length to share one struct across invocations:
+        Upload the bytes as a ``wp.array`` and load them as one ``int32`` tile
+        of the array's full length to share one struct with every invocation:
 
         .. code:: python
 
-            d_apply = wpct.export_func(apply_params)
-            blob = wp.array(wpct.encode_struct(params), dtype=wp.int32)  # host
-            WORDS = len(blob)
+            import cuda.tile as ct
+            import numpy as np
+
+            import warp as wp
+            import warp.experimental.cutile as wpct
+
+            TILE_SIZE = 128
 
 
-            @ct.kernel(num_worker_warps=TILE // 32)
-            def kernel(blob, xs, out):
-                p = ct.load(blob, (0,), shape=(WORDS,))  # one struct, shared by every invocation
-                x = ct.load(xs, (0,), shape=(TILE,))
-                ct.store(out, (0,), d_apply(p, x))
+            @wp.struct
+            class SphereFalloff:
+                center: wp.vec3
+                radius: float
+
+
+            @wp.func
+            def falloff_weight(falloff: SphereFalloff, p: wp.vec3) -> float:
+                return wp.max(1.0 - wp.length(p - falloff.center) / falloff.radius, 0.0)
+
+
+            wp_falloff_weight = wpct.export_func(falloff_weight)
+
+            falloff = SphereFalloff()
+            falloff.center = wp.vec3(0.5, 0.5, 0.5)
+            falloff.radius = 0.25
+            falloff_words = wp.array(wpct.encode_struct(falloff), dtype=wp.int32)
+            NUM_FALLOFF_WORDS = falloff_words.shape[0]
+
+
+            @ct.kernel
+            def falloff_weight_cutile_kernel(falloff_words, points, weights):
+                falloff_tile = ct.load(falloff_words, (0,), shape=(NUM_FALLOFF_WORDS,))  # one struct for every point
+                point_tile = ct.load(points, (0, 0), shape=(TILE_SIZE, 4))
+                ct.store(weights, (0,), wp_falloff_weight(falloff_tile, ct.reshape(point_tile, (TILE_SIZE * 4,))))
+
+
+            points = wp.array(np.random.default_rng(42).uniform(0.0, 1.0, (TILE_SIZE, 4)), dtype=wp.float32)
+            weights = wp.empty(TILE_SIZE, dtype=wp.float32)
+            ct.launch(
+                wp.get_stream().cuda_stream, (1, 1, 1), falloff_weight_cutile_kernel, (falloff_words, points, weights)
+            )
     """
     if not isinstance(instance, warp._src.codegen.StructInstance):
         raise TypeError(f"encode_struct expects a Warp struct instance, got {type(instance).__name__}")
@@ -388,20 +419,42 @@ def array_pointer_args(arr: wp.array) -> tuple:
 
     Example:
         Unpack the tuple into the kernel's arguments and pass the address and
-        size on to the foreign call as one tuple:
+        size on to the exported function as one tuple:
 
         .. code:: python
 
-            d_gather = wpct.export_func(gather_scale)
+            import cuda.tile as ct
+            import numpy as np
+
+            import warp as wp
+            import warp.experimental.cutile as wpct
+
+            TILE_SIZE = 128
 
 
-            @ct.kernel(num_worker_warps=TILE // 32)
-            def kernel(ptr: ct.Constant[int], length: ct.Constant[int], idxs, out):
-                i_t = ct.load(idxs, (0,), shape=(TILE,))
-                ct.store(out, (0,), d_gather((ptr, length), i_t, 2.5))
+            @wp.func
+            def gather_scale(data: wp.array[float], i: int, scale: float) -> float:
+                return data[i] * scale
 
 
-            ct.launch(stream, (1, 1, 1), kernel, (*wpct.array_pointer_args(data), idxs, out))
+            wp_gather_scale = wpct.export_func(gather_scale)
+
+
+            @ct.kernel
+            def gather_scale_cutile_kernel(data_ptr: ct.Constant[int], data_len: ct.Constant[int], indices, gathered):
+                index_tile = ct.load(indices, (0,), shape=(TILE_SIZE,))
+                ct.store(gathered, (0,), wp_gather_scale((data_ptr, data_len), index_tile, 2.5))
+
+
+            data = wp.array(np.arange(100), dtype=wp.float32)
+            indices = wp.array(np.arange(TILE_SIZE) % 100, dtype=wp.int32)
+            gathered = wp.empty(TILE_SIZE, dtype=wp.float32)
+            ct.launch(
+                wp.get_stream().cuda_stream,
+                (1, 1, 1),
+                gather_scale_cutile_kernel,
+                (*wpct.array_pointer_args(data), indices, gathered),
+            )
     """
     if not isinstance(arr, wp.array):
         raise TypeError(f"array_pointer_args expects a wp.array, got {type(arr).__name__}")
@@ -890,7 +943,7 @@ def _validate_declaration(func, num_worker_warps: int, scope: str) -> None:
         raise TypeError(f"export_func expects a @wp.func, got {type(func).__name__}")
     if func.is_builtin():
         raise TypeError(
-            f"export_func expects a user-defined @wp.func; '{func.key}' is a Warp builtin. "
+            f"export_func expects a user-defined @wp.func; '{func.key}' is a Warp built-in function. "
             "Wrap the call in a @wp.func with concrete parameter types."
         )
     if len(func.user_overloads) > 1:
@@ -984,11 +1037,11 @@ def _plan_foreign(ct: object, func: warp._src.context.Function, num_worker_warps
     if smem_bytes > 0 and scope != "block":
         raise ValueError(
             f"'{func.key}' requires {smem_bytes} bytes of block-shared memory "
-            '(e.g. it uses Warp tile builtins); call export_func with scope="block"'
+            '(e.g. it uses built-in tile functions); call export_func with scope="block"'
         )
     if scope != "block" and _uses_tiled_queries(source):
         raise ValueError(
-            f"'{func.key}' uses a block-cooperative tiled query builtin (wp.tile_mesh_query_* / "
+            f"'{func.key}' uses a block-cooperative built-in tiled query function (wp.tile_mesh_query_* / "
             'wp.tile_bvh_query_*), which needs every thread of the block; call export_func with scope="block"'
         )
     layout = _ScratchLayout.plan(
@@ -1377,8 +1430,8 @@ def _describe_param(spec: _ArgSpec) -> str:
     if spec.kind == "array":
         return f"{spec.name}: wp.{tname} (address, sizes)"
     if op.width == 1:
-        return f"{spec.name}: wp.{tname} tile (TILE,) or shared value"
-    return f"{spec.name}: wp.{tname} tile (TILE * {op.width},) or shared ({op.width},)"
+        return f"{spec.name}: wp.{tname} tile (TILE_SIZE,) or shared value"
+    return f"{spec.name}: wp.{tname} tile (TILE_SIZE * {op.width},) or shared ({op.width},)"
 
 
 def _int_bounds(dtype) -> tuple[int, int]:
@@ -1422,14 +1475,14 @@ def _make_invoke(
     at trace time (``ct.static_eval``, full Python) as *shared* or
     *per-invocation* from its type and shape alone: a plain Python number, a
     rank-0 tile, or a ``(width,)`` tile is one value shared by every
-    invocation; a rank-1 tile of ``(TILE * width,)`` is per-invocation; an
+    invocation; a rank-1 tile of ``(TILE_SIZE * width,)`` is per-invocation; an
     array always takes one ``(address, sizes)`` tuple of plain values. The
     two cannot alias: a shared operand is at most ``(width,)`` and a
-    per-invocation one at least ``(32 * width,)``. ``TILE`` is read from the
+    per-invocation one at least ``(32 * width,)``. ``TILE_SIZE`` is read from the
     first per-invocation operand (a width-1 operand when one exists, since a
     scalar shape cannot alias another declared length times a padding
     width), or is ``fallback_length`` when every argument is shared. Shared
-    values are then expanded in the kernel to full ``(TILE * width,)`` tiles
+    values are then expanded in the kernel to full ``(TILE_SIZE * width,)`` tiles
     (``ct.full`` / ``ct.broadcast_to``), so one all-per-invocation declaration
     serves every call pattern.
 
@@ -1442,7 +1495,7 @@ def _make_invoke(
     ``variants`` maps each declared tile length to its
     ``(decl_name, out_shape, out_types)`` (``out_types`` in the preview call's
     ``(dtype, shape)`` form); when several lengths are declared, the body
-    branches on the trace-time ``TILE`` constant (folded by the tracer) to
+    branches on the trace-time ``TILE_SIZE`` constant (folded by the tracer) to
     pick the matching declaration. Values the call needs (tile dtypes, the
     tilelib) are placed in the generated function's globals under the
     ``_wp_`` prefix, which the declaration reserves, and the source is seeded
@@ -1501,13 +1554,13 @@ def _make_invoke(
         return plain_int_check(value, what, spec, op)
 
     checks, expansions, operands = [], [], []
-    candidates = []  # (value expr, param name, type name, operand) that may carry TILE
+    candidates = []  # (value expr, param name, type name, operand) that may carry TILE_SIZE
     for spec in arg_specs:
         name = spec.name
         tname = _type_name(spec)
         if spec.kind == "array":
             # one tuple of plain values from array_pointer_args(), each
-            # element expanded to a per-invocation tile once TILE is known
+            # element expanded to a per-invocation tile once TILE_SIZE is known
             n = len(spec.operands)
             checks.append(
                 check(
@@ -1559,7 +1612,7 @@ def _make_invoke(
             checks.append(
                 check(
                     f"not _wp_isinstance({name}, _wp_ct.Tile) or _wp_len({name}.shape) <= 1",
-                    f"parameter '{name}' (wp.{tname}) expects a (TILE,) tile, or one shared value "
+                    f"parameter '{name}' (wp.{tname}) expects a (TILE_SIZE,) tile, or one shared value "
                     f"(a plain number or a rank-0 tile), got {{{name}}}",
                 )
             )
@@ -1586,11 +1639,11 @@ def _make_invoke(
             expansions.append(f"        _wp_a_{name} = {name}")
         else:
             # vector / matrix / struct: a (width,) tile is shared, a
-            # (TILE * width,) tile is per-invocation
+            # (TILE_SIZE * width,) tile is per-invocation
             checks.append(
                 check(
                     f"_wp_isinstance({name}, _wp_ct.Tile) and _wp_len({name}.shape) == 1",
-                    f"parameter '{name}' (wp.{tname}) expects a rank-1 tile of shape (TILE * {w},), "
+                    f"parameter '{name}' (wp.{tname}) expects a rank-1 tile of shape (TILE_SIZE * {w},), "
                     f"or one shared ({w},) tile, got {{{name}}}",
                 )
             )
@@ -1611,11 +1664,11 @@ def _make_invoke(
         operands.append(f"_wp_a_{name}")
         candidates.append((name, tname, op))
 
-    # TILE is read from the first per-invocation operand, preferring width-1
+    # TILE_SIZE is read from the first per-invocation operand, preferring width-1
     # operands: scalar shapes cannot alias another declared length times a
     # padding width, so an underpadded wide operand is caught by the
     # consistency check instead of silently regrouping under a smaller
-    # length. With every argument shared, TILE is the declaration's hint.
+    # length. With every argument shared, TILE_SIZE is the declaration's hint.
     ordered = sorted(candidates, key=lambda item: item[2].width > 1)
     count_expr = str(fallback_length)
     key_expr = "'num_worker_warps'"
@@ -1707,7 +1760,7 @@ class TilelibForeignFunction:
     invoke: object = dataclasses.field(repr=False, compare=False)
     """Generated call body — traced by cuTile; dispatches to the declared tile lengths."""
     signature: str = dataclasses.field(compare=False)
-    """Call signature in Warp terms, e.g. ``blend(x: wp.float32 tile (TILE,) or shared value, ...) -> wp.float32 tile``."""
+    """Call signature in Warp terms, e.g. ``blend(x: wp.float32 tile (TILE_SIZE,) or shared value, ...) -> wp.float32 tile``."""
 
     def __call__(self, *inputs, **kwargs):
         """Invoke the foreign function inside a ``@ct.kernel`` body (positional or keyword, by Warp parameter name).
@@ -1767,7 +1820,7 @@ def export_func(
         scope: Execution scope: ``"thread"`` (one independent invocation per
             tile element; the function must not synchronize across threads) or
             ``"block"`` (one invocation with all worker threads participating
-            together, enabling block-cooperative Warp builtins that use
+            together, enabling block-cooperative Warp built-in functions that use
             barriers; declared to Tile IR as ``cta`` synchronization).
         device: CUDA device whose architecture the declaration is built for.
             Defaults to the current Warp device.
@@ -1775,8 +1828,8 @@ def export_func(
     Returns:
         ``TilelibForeignFunction``: A callable for use inside ``@ct.kernel``
         bodies with one argument per Warp parameter, positional or by name.
-        Each argument is either per-invocation (a ``(TILE,)`` or
-        ``(TILE * width,)`` tile) or shared by every invocation (a plain
+        Each argument is either per-invocation (a ``(TILE_SIZE,)`` or
+        ``(TILE_SIZE * width,)`` tile) or shared by every invocation (a plain
         Python number or rank-0 tile for a scalar, a ``(width,)`` tile for a
         vector, matrix, or struct, a tuple of plain values for an array); the
         call tells the two apart by shape and expands shared values to the
@@ -1795,7 +1848,7 @@ def export_func(
             has a name the generated code cannot use (not a plain ASCII
             identifier, the reserved ``_wp_`` prefix, or a generated operand
             name such as ``ret0``), the function has default parameter values,
-            it uses block-cooperative builtins or tiled queries at thread scope,
+            it uses block-cooperative built-in functions or tiled queries at thread scope,
             its scratch exceeds the device's per-block shared memory, or
             ``device`` is not a CUDA device.
         NotImplementedError: If the function has several overloads or return
@@ -1805,10 +1858,19 @@ def export_func(
             function.
 
     Example:
-        Declare once on the host, then call the result inside a ``@ct.kernel``
+        Export once on the host, then call the result inside a ``@ct.kernel``
         with one argument per Warp parameter:
 
         .. code:: python
+
+            import cuda.tile as ct
+            import numpy as np
+
+            import warp as wp
+            import warp.experimental.cutile as wpct
+
+            TILE_SIZE = 128
+
 
             @wp.func
             def scale_add(x: float, y: float) -> float:
@@ -1818,12 +1880,21 @@ def export_func(
             wp_scale_add = wpct.export_func(scale_add)
 
 
-            @ct.kernel(num_worker_warps=TILE // 32)
-            def kernel(xs, ys, out, out_shared):
-                x = ct.load(xs, (0,), shape=(TILE,))
-                y = ct.load(ys, (0,), shape=(TILE,))
-                ct.store(out, (0,), wp_scale_add(x, y))  # one call per tile element
-                ct.store(out_shared, (0,), wp_scale_add(x, 1.0))  # y shared by every invocation
+            @ct.kernel
+            def scale_add_cutile_kernel(xs, ys, results, results_shared_y):
+                x = ct.load(xs, (0,), shape=(TILE_SIZE,))
+                y = ct.load(ys, (0,), shape=(TILE_SIZE,))
+                ct.store(results, (0,), wp_scale_add(x, y))  # one call per tile element
+                ct.store(results_shared_y, (0,), wp_scale_add(x, 1.0))  # y shared by every invocation
+
+
+            xs = wp.array(np.arange(TILE_SIZE), dtype=wp.float32)
+            ys = wp.ones(TILE_SIZE, dtype=wp.float32)
+            results = wp.empty(TILE_SIZE, dtype=wp.float32)
+            results_shared_y = wp.empty(TILE_SIZE, dtype=wp.float32)
+            ct.launch(
+                wp.get_stream().cuda_stream, (1, 1, 1), scale_add_cutile_kernel, (xs, ys, results, results_shared_y)
+            )
     """
     try:
         import cuda.tile as ct  # noqa: PLC0415
