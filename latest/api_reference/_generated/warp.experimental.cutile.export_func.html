@@ -517,7 +517,7 @@
 <h1>warp.experimental.cutile.export_func<a class="headerlink" href="#warp-experimental-cutile-export-func" title="Link to this heading">#</a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="warp.experimental.cutile.export_func">
-<span class="sig-prename descclassname"><span class="pre">warp.experimental.cutile.</span></span><span class="sig-name descname"><span class="pre">export_func</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">func</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">num_worker_warps</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">4</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">scope</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'thread'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/cutile.py#L1725-L1921"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.cutile.export_func" title="Link to this definition">#</a></dt>
+<span class="sig-prename descclassname"><span class="pre">warp.experimental.cutile.</span></span><span class="sig-name descname"><span class="pre">export_func</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">func</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">num_worker_warps</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">4</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">scope</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'thread'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/cutile.py#L1778-L1992"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.cutile.export_func" title="Link to this definition">#</a></dt>
 <dd><p>Package a Warp <code class="docutils literal notranslate"><span class="pre">&#64;warp.func</span></code> as a cuTile foreign function (a <code class="docutils literal notranslate"><span class="pre">.tilelib</span></code>) callable inside <code class="docutils literal notranslate"><span class="pre">&#64;ct.kernel</span></code> bodies.</p>
 <div class="admonition-experimental admonition">
 <p class="admonition-title">Experimental</p>
@@ -557,7 +557,7 @@ error, so declare at least the kernel’s <code class="docutils literal notransl
 <li><p><strong>scope</strong> (<em>Literal</em><em>[</em><em>'thread'</em><em>, </em><em>'block'</em><em>]</em>) – Execution scope: <code class="docutils literal notranslate"><span class="pre">&quot;thread&quot;</span></code> (one independent invocation per
 tile element; the function must not synchronize across threads) or
 <code class="docutils literal notranslate"><span class="pre">&quot;block&quot;</span></code> (one invocation with all worker threads participating
-together, enabling block-cooperative Warp builtins that use
+together, enabling block-cooperative Warp built-in functions that use
 barriers; declared to Tile IR as <code class="docutils literal notranslate"><span class="pre">cta</span></code> synchronization).</p></li>
 <li><p><strong>device</strong> (<a class="reference internal" href="warp.DeviceLike.html#warp.DeviceLike" title="warp.DeviceLike"><em>DeviceLike</em></a>) – CUDA device whose architecture the declaration is built for.
 Defaults to the current Warp device.</p></li>
@@ -566,8 +566,8 @@ Defaults to the current Warp device.</p></li>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>A callable for use inside <code class="docutils literal notranslate"><span class="pre">&#64;ct.kernel</span></code>
 bodies with one argument per Warp parameter, positional or by name.
-Each argument is either per-invocation (a <code class="docutils literal notranslate"><span class="pre">(TILE,)</span></code> or
-<code class="docutils literal notranslate"><span class="pre">(TILE</span> <span class="pre">*</span> <span class="pre">width,)</span></code> tile) or shared by every invocation (a plain
+Each argument is either per-invocation (a <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE,)</span></code> or
+<code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">width,)</span></code> tile) or shared by every invocation (a plain
 Python number or rank-0 tile for a scalar, a <code class="docutils literal notranslate"><span class="pre">(width,)</span></code> tile for a
 vector, matrix, or struct, a tuple of plain values for an array); the
 call tells the two apart by shape and expands shared values to the
@@ -589,7 +589,7 @@ the tile lengths it serves.</p>
     has a name the generated code cannot use (not a plain ASCII
     identifier, the reserved <code class="docutils literal notranslate"><span class="pre">_wp_</span></code> prefix, or a generated operand
     name such as <code class="docutils literal notranslate"><span class="pre">ret0</span></code>), the function has default parameter values,
-    it uses block-cooperative builtins or tiled queries at thread scope,
+    it uses block-cooperative built-in functions or tiled queries at thread scope,
     its scratch exceeds the device’s per-block shared memory, or
     <code class="docutils literal notranslate"><span class="pre">device</span></code> is not a CUDA device.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#NotImplementedError" title="(in Python v3.15)"><strong>NotImplementedError</strong></a> – If the function has several overloads or return
@@ -601,9 +601,18 @@ the tile lengths it serves.</p>
 </dd>
 </dl>
 <p class="rubric">Example</p>
-<p>Declare once on the host, then call the result inside a <code class="docutils literal notranslate"><span class="pre">&#64;ct.kernel</span></code>
+<p>Export once on the host, then call the result inside a <code class="docutils literal notranslate"><span class="pre">&#64;ct.kernel</span></code>
 with one argument per Warp parameter:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@warp</span><span class="o">.</span><span class="n">func</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">cuda.tile</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">ct</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">warp.experimental.cutile</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wpct</span>
+
+<span class="n">TILE_SIZE</span> <span class="o">=</span> <span class="mi">128</span>
+
+
+<span class="nd">@warp</span><span class="o">.</span><span class="n">func</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">scale_add</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">y</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
     <span class="k">return</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">x</span> <span class="o">+</span> <span class="n">y</span>
 
@@ -611,12 +620,21 @@ with one argument per Warp parameter:</p>
 <span class="n">wp_scale_add</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">scale_add</span><span class="p">)</span>
 
 
-<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">num_worker_warps</span><span class="o">=</span><span class="n">TILE</span> <span class="o">//</span> <span class="mi">32</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">kernel</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="n">ys</span><span class="p">,</span> <span class="n">out</span><span class="p">,</span> <span class="n">out_shared</span><span class="p">):</span>
-    <span class="n">x</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE</span><span class="p">,))</span>
-    <span class="n">y</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">ys</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE</span><span class="p">,))</span>
-    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">out</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_scale_add</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">))</span>  <span class="c1"># one call per tile element</span>
-    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">out_shared</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_scale_add</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">))</span>  <span class="c1"># y shared by every invocation</span>
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">scale_add_cutile_kernel</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="n">ys</span><span class="p">,</span> <span class="n">results</span><span class="p">,</span> <span class="n">results_shared_y</span><span class="p">):</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,))</span>
+    <span class="n">y</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">ys</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">results</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_scale_add</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">))</span>  <span class="c1"># one call per tile element</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">results_shared_y</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_scale_add</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">))</span>  <span class="c1"># y shared by every invocation</span>
+
+
+<span class="n">xs</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ys</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">results</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">results_shared_y</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">warp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">scale_add_cutile_kernel</span><span class="p">,</span> <span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="n">ys</span><span class="p">,</span> <span class="n">results</span><span class="p">,</span> <span class="n">results_shared_y</span><span class="p">)</span>
+<span class="p">)</span>
 </pre></div>
 </div>
 </dd></dl>

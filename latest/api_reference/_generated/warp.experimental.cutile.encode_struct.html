@@ -517,7 +517,7 @@
 <h1>warp.experimental.cutile.encode_struct<a class="headerlink" href="#warp-experimental-cutile-encode-struct" title="Link to this heading">#</a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="warp.experimental.cutile.encode_struct">
-<span class="sig-prename descclassname"><span class="pre">warp.experimental.cutile.</span></span><span class="sig-name descname"><span class="pre">encode_struct</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">instance</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/cutile.py#L315-L361"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.cutile.encode_struct" title="Link to this definition">#</a></dt>
+<span class="sig-prename descclassname"><span class="pre">warp.experimental.cutile.</span></span><span class="sig-name descname"><span class="pre">encode_struct</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">instance</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/cutile.py#L315-L392"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.cutile.encode_struct" title="Link to this definition">#</a></dt>
 <dd><p>Return a Warp struct instance’s bytes as a NumPy <code class="docutils literal notranslate"><span class="pre">int32</span></code> array padded to a power-of-two length.</p>
 <div class="admonition-experimental admonition">
 <p class="admonition-title">Experimental</p>
@@ -543,18 +543,49 @@ padding up to the next power-of-two word count.</p>
 </dd>
 </dl>
 <p class="rubric">Example</p>
-<p>Upload the bytes as a <code class="docutils literal notranslate"><span class="pre">warp.array</span></code> and load them as an <code class="docutils literal notranslate"><span class="pre">int32</span></code> tile
-of the buffer’s full length to share one struct across invocations:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">d_apply</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">apply_params</span><span class="p">)</span>
-<span class="n">blob</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">wpct</span><span class="o">.</span><span class="n">encode_struct</span><span class="p">(</span><span class="n">params</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>  <span class="c1"># host</span>
-<span class="n">WORDS</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">blob</span><span class="p">)</span>
+<p>Upload the bytes as a <code class="docutils literal notranslate"><span class="pre">warp.array</span></code> and load them as one <code class="docutils literal notranslate"><span class="pre">int32</span></code> tile
+of the array’s full length to share one struct with every invocation:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">cuda.tile</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">ct</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">warp.experimental.cutile</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wpct</span>
+
+<span class="n">TILE_SIZE</span> <span class="o">=</span> <span class="mi">128</span>
 
 
-<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">num_worker_warps</span><span class="o">=</span><span class="n">TILE</span> <span class="o">//</span> <span class="mi">32</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">kernel</span><span class="p">(</span><span class="n">blob</span><span class="p">,</span> <span class="n">xs</span><span class="p">,</span> <span class="n">out</span><span class="p">):</span>
-    <span class="n">p</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">blob</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">WORDS</span><span class="p">,))</span>  <span class="c1"># one struct, shared by every invocation</span>
-    <span class="n">x</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE</span><span class="p">,))</span>
-    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">out</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">d_apply</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="n">x</span><span class="p">))</span>
+<span class="nd">@warp</span><span class="o">.</span><span class="n">struct</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">SphereFalloff</span><span class="p">:</span>
+    <span class="n">center</span><span class="p">:</span> <span class="n">warp</span><span class="o">.</span><span class="n">vec3</span>
+    <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span>
+
+
+<span class="nd">@warp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">falloff_weight</span><span class="p">(</span><span class="n">falloff</span><span class="p">:</span> <span class="n">SphereFalloff</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">warp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">warp</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">warp</span><span class="o">.</span><span class="n">length</span><span class="p">(</span><span class="n">p</span> <span class="o">-</span> <span class="n">falloff</span><span class="o">.</span><span class="n">center</span><span class="p">)</span> <span class="o">/</span> <span class="n">falloff</span><span class="o">.</span><span class="n">radius</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
+
+
+<span class="n">wp_falloff_weight</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">falloff_weight</span><span class="p">)</span>
+
+<span class="n">falloff</span> <span class="o">=</span> <span class="n">SphereFalloff</span><span class="p">()</span>
+<span class="n">falloff</span><span class="o">.</span><span class="n">center</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
+<span class="n">falloff</span><span class="o">.</span><span class="n">radius</span> <span class="o">=</span> <span class="mf">0.25</span>
+<span class="n">falloff_words</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">wpct</span><span class="o">.</span><span class="n">encode_struct</span><span class="p">(</span><span class="n">falloff</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+<span class="n">NUM_FALLOFF_WORDS</span> <span class="o">=</span> <span class="n">falloff_words</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">falloff_weight_cutile_kernel</span><span class="p">(</span><span class="n">falloff_words</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">weights</span><span class="p">):</span>
+    <span class="n">falloff_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">falloff_words</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">NUM_FALLOFF_WORDS</span><span class="p">,))</span>  <span class="c1"># one struct for every point</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_falloff_weight</span><span class="p">(</span><span class="n">falloff_tile</span><span class="p">,</span> <span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,))))</span>
+
+
+<span class="n">points</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">42</span><span class="p">)</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">)),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">weights</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">warp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">falloff_weight_cutile_kernel</span><span class="p">,</span> <span class="p">(</span><span class="n">falloff_words</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">weights</span><span class="p">)</span>
+<span class="p">)</span>
 </pre></div>
 </div>
 </dd></dl>
