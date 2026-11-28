@@ -317,7 +317,7 @@ windows-x86_64 docs:
     - |
       $env:WARP_INTERSPHINX_FALLBACK_DIR = "$env:CI_PROJECT_DIR\.cache\intersphinx"
       New-Item -ItemType Directory -Force -Path $env:WARP_INTERSPHINX_FALLBACK_DIR | Out-Null
-      foreach ($name in "jax", "numpy", "python", "pytorch") {
+      foreach ($name in "cutile", "jax", "numpy", "python", "pytorch") {
         $inventory = "$env:WARP_INTERSPHINX_FALLBACK_DIR\$name.inv"
         curl.exe --fail --silent --show-error --location --retry 2 --max-time 10 `
           --header "JOB-TOKEN: $env:CI_JOB_TOKEN" `
@@ -1363,6 +1363,7 @@ refresh intersphinx inventories:
           echo "$name: uploaded"
         fi
       done <<'EOF'
+      cutile https://docs.nvidia.com/cuda/cutile-python
       jax https://docs.jax.dev/en/latest
       numpy https://numpy.org/doc/stable
       python https://docs.python.org/3

@@ -11,9 +11,9 @@
 # positional-encoding MLP forward pass runs as cuTile tensor-core
 # matmuls, and the training loss is reduced in the same kernel. A second
 # set of cuTile kernels applies the chain rule to the stored activations
-# and Warp's Adam optimizer updates the weights, so training never leaves
-# the GPU. The learned surface is extracted with marching cubes and
-# ray-traced next to the ground-truth mesh.
+# and Warp's Adam optimizer updates the weights. The learned surface is
+# extracted with marching cubes and ray-traced next to the ground-truth
+# mesh.
 #
 # References:
 #   Jeong Joon Park et al. 2019. DeepSDF: learning continuous signed
@@ -50,13 +50,13 @@ try:
 except ImportError:
     MATPLOTLIB_AVAILABLE = False
 
-TILE = 128  # tile length per call
+TILE_SIZE = 128  # tile length per call
 PAD = 4  # xyz padded to a power of two for the query tile
 NUM_FREQ = 4  # positional-encoding octaves (finest wavelength ~0.25)
 DIM_FEAT = 32  # 3 + 3*2*NUM_FREQ = 27, padded to a power of two
 HIDDEN = 128  # MLP width: DIM_FEAT -> 3x HIDDEN -> 1
 BATCH = 4096  # sample points per training iteration
-NUM_BLOCKS = BATCH // TILE  # tile blocks per launch
+NUM_BLOCKS = BATCH // TILE_SIZE  # tile blocks per launch
 CLAMP = 0.1  # DeepSDF-style SDF clamp: focus capacity near the surface
 EVAL_CHUNK = 1 << 18  # grid points evaluated per host MLP pass when meshing the field
 
@@ -200,8 +200,8 @@ class Example:
         """Bridge the Warp query into cuTile and build the fused forward and the backward kernels."""
         wp_sdf = wpct.export_func(mesh_sdf)
 
-        @ct.kernel(num_worker_warps=TILE // 32)
-        def fused_kernel(
+        @ct.kernel(num_worker_warps=TILE_SIZE // 32)
+        def fused_forward_cutile_kernel(
             mesh_id: ct.Constant[int],
             points,  # (BATCH, PAD) raw xyz for the geometry query
             feats,  # (BATCH, DIM_FEAT) positional-encoding features for the MLP
@@ -224,11 +224,11 @@ class Example:
             bid = ct.bid(0)
 
             # Warp: ground-truth signed distance, one BVH query per tile element
-            p = ct.load(points, (bid, 0), shape=(TILE, PAD))
-            sdf_true = wp_sdf(mesh_id, ct.reshape(p, (TILE * PAD,)))
+            p = ct.load(points, (bid, 0), shape=(TILE_SIZE, PAD))
+            sdf_true = wp_sdf(mesh_id, ct.reshape(p, (TILE_SIZE * PAD,)))
 
             # cuTile: MLP forward pass on tensor-core matmuls
-            x = ct.load(feats, (bid, 0), shape=(TILE, DIM_FEAT))
+            x = ct.load(feats, (bid, 0), shape=(TILE_SIZE, DIM_FEAT))
             h1 = ct.maximum(
                 ct.matmul(x, ct.load(w1, (0, 0), shape=(DIM_FEAT, HIDDEN))) + ct.load(b1, (0,), shape=(HIDDEN,)), 0.0
             )
@@ -239,7 +239,7 @@ class Example:
                 ct.matmul(h2, ct.load(w3, (0, 0), shape=(HIDDEN, HIDDEN))) + ct.load(b3, (0,), shape=(HIDDEN,)), 0.0
             )
             y = ct.matmul(h3, ct.load(w4, (0, 0), shape=(HIDDEN, 1)))
-            sdf_pred = ct.reshape(y, (TILE,)) + ct.load(b4, (0,), shape=(1,))
+            sdf_pred = ct.reshape(y, (TILE_SIZE,)) + ct.load(b4, (0,), shape=(1,))
 
             # fused supervision: per-block MSE against the clamped ground truth,
             # plus the hidden activations so the backward kernels differentiate
@@ -251,25 +251,25 @@ class Example:
             ct.store(h1_out, (bid, 0), h1)
             ct.store(h2_out, (bid, 0), h2)
             ct.store(h3_out, (bid, 0), h3)
-            ct.store(loss_out, (bid,), ct.reshape(ct.sum(err * err) / float(TILE), (1,)))
+            ct.store(loss_out, (bid,), ct.reshape(ct.sum(err * err) / float(TILE_SIZE), (1,)))
 
-        self.fused_kernel = fused_kernel
+        self.fused_forward_cutile_kernel = fused_forward_cutile_kernel
 
-        @ct.kernel(num_worker_warps=TILE // 32)
-        def backward_kernel(sdf_pred, sdf_true, h1, h2, h3, w2, w3, w4, dpred_out, dz1_out, dz2_out, dz3_out):
+        @ct.kernel(num_worker_warps=TILE_SIZE // 32)
+        def backward_cutile_kernel(sdf_pred, sdf_true, h1, h2, h3, w2, w3, w4, dpred_out, dz1_out, dz2_out, dz3_out):
             """Back-propagate the MSE through the MLP, per block, from the forward kernel's stored activations."""
             bid = ct.bid(0)
-            pred = ct.load(sdf_pred, (bid,), shape=(TILE,))
-            target = ct.load(sdf_true, (bid,), shape=(TILE,))
-            a1 = ct.load(h1, (bid, 0), shape=(TILE, HIDDEN))
-            a2 = ct.load(h2, (bid, 0), shape=(TILE, HIDDEN))
-            a3 = ct.load(h3, (bid, 0), shape=(TILE, HIDDEN))
-            zeros = ct.zeros((TILE, HIDDEN), dtype=ct.float32)
+            pred = ct.load(sdf_pred, (bid,), shape=(TILE_SIZE,))
+            target = ct.load(sdf_true, (bid,), shape=(TILE_SIZE,))
+            a1 = ct.load(h1, (bid, 0), shape=(TILE_SIZE, HIDDEN))
+            a2 = ct.load(h2, (bid, 0), shape=(TILE_SIZE, HIDDEN))
+            a3 = ct.load(h3, (bid, 0), shape=(TILE_SIZE, HIDDEN))
+            zeros = ct.zeros((TILE_SIZE, HIDDEN), dtype=ct.float32)
 
             # d(mean squared error)/d(prediction), then the ReLU masks come from
             # the stored activations (a > 0 is equivalent to z > 0)
             dpred = (pred - target) * (2.0 / BATCH)
-            dz3 = ct.reshape(dpred, (TILE, 1)) * ct.transpose(ct.load(w4, (0, 0), shape=(HIDDEN, 1)))
+            dz3 = ct.reshape(dpred, (TILE_SIZE, 1)) * ct.transpose(ct.load(w4, (0, 0), shape=(HIDDEN, 1)))
             dz3 = ct.where(a3 > 0.0, dz3, zeros)
             dz2 = ct.matmul(dz3, ct.transpose(ct.load(w3, (0, 0), shape=(HIDDEN, HIDDEN))))
             dz2 = ct.where(a2 > 0.0, dz2, zeros)
@@ -280,34 +280,38 @@ class Example:
             ct.store(dz2_out, (bid, 0), dz2)
             ct.store(dz3_out, (bid, 0), dz3)
 
-        self.backward_kernel = backward_kernel
+        self.backward_cutile_kernel = backward_cutile_kernel
 
         def make_weight_grad(dim_in):
             """Build the kernel computing one block's partial weight and bias gradients for a hidden layer."""
 
-            @ct.kernel(num_worker_warps=TILE // 32)
-            def weight_grad(a, dz, gw_part, gb_part):
+            @ct.kernel(num_worker_warps=TILE_SIZE // 32)
+            def weight_grad_cutile_kernel(a, dz, gw_part, gb_part):
                 """Store a^T dz and the column sums of dz for this block."""
                 k = ct.bid(0)
-                a_blk = ct.load(a, (k, 0), shape=(TILE, dim_in))
-                dz_blk = ct.load(dz, (k, 0), shape=(TILE, HIDDEN))
+                a_blk = ct.load(a, (k, 0), shape=(TILE_SIZE, dim_in))
+                dz_blk = ct.load(dz, (k, 0), shape=(TILE_SIZE, HIDDEN))
                 ct.store(gw_part, (k, 0, 0), ct.reshape(ct.matmul(ct.transpose(a_blk), dz_blk), (1, dim_in, HIDDEN)))
                 ct.store(gb_part, (k, 0), ct.reshape(ct.sum(dz_blk, axis=0), (1, HIDDEN)))
 
-            return weight_grad
+            return weight_grad_cutile_kernel
 
-        self.weight_grad_kernels = [make_weight_grad(DIM_FEAT), make_weight_grad(HIDDEN), make_weight_grad(HIDDEN)]
+        self.weight_grad_cutile_kernels = [
+            make_weight_grad(DIM_FEAT),
+            make_weight_grad(HIDDEN),
+            make_weight_grad(HIDDEN),
+        ]
 
-        @ct.kernel(num_worker_warps=TILE // 32)
-        def output_grad(a3, dpred, gw_part, gb_part):
+        @ct.kernel(num_worker_warps=TILE_SIZE // 32)
+        def output_grad_cutile_kernel(a3, dpred, gw_part, gb_part):
             """Store this block's partial gradient of the single-output layer."""
             k = ct.bid(0)
-            a_blk = ct.load(a3, (k, 0), shape=(TILE, HIDDEN))
-            d_blk = ct.reshape(ct.load(dpred, (k,), shape=(TILE,)), (TILE, 1))
+            a_blk = ct.load(a3, (k, 0), shape=(TILE_SIZE, HIDDEN))
+            d_blk = ct.reshape(ct.load(dpred, (k,), shape=(TILE_SIZE,)), (TILE_SIZE, 1))
             ct.store(gw_part, (k, 0, 0), ct.reshape(ct.sum(a_blk * d_blk, axis=0), (1, HIDDEN, 1)))
             ct.store(gb_part, (k, 0), ct.reshape(ct.sum(d_blk), (1, 1)))
 
-        self.output_grad_kernel = output_grad
+        self.output_grad_cutile_kernel = output_grad_cutile_kernel
 
     def _sample_batch(self):
         """Half uniform box samples, half surface samples with two offset scales."""
@@ -340,7 +344,7 @@ class Example:
         ct.launch(
             stream,
             grid,
-            self.fused_kernel,
+            self.fused_forward_cutile_kernel,
             (
                 self.mesh.id,
                 self.points,
@@ -358,7 +362,7 @@ class Example:
         ct.launch(
             stream,
             grid,
-            self.backward_kernel,
+            self.backward_cutile_kernel,
             (
                 self.sdf_pred,
                 self.sdf_true,
@@ -374,9 +378,14 @@ class Example:
         for layer in range(3):
             gw_part, gb_part = self.partials[2 * layer], self.partials[2 * layer + 1]
             ct.launch(
-                stream, grid, self.weight_grad_kernels[layer], (layer_inputs[layer], self.dzs[layer], gw_part, gb_part)
+                stream,
+                grid,
+                self.weight_grad_cutile_kernels[layer],
+                (layer_inputs[layer], self.dzs[layer], gw_part, gb_part),
             )
-        ct.launch(stream, grid, self.output_grad_kernel, (self.acts[2], self.dpred, self.partials[6], self.partials[7]))
+        ct.launch(
+            stream, grid, self.output_grad_cutile_kernel, (self.acts[2], self.dpred, self.partials[6], self.partials[7])
+        )
         # Warp reduces the per-block partials into the gradients Adam consumes
         for part, grad in zip(self.flat_partials, self.flat_grads, strict=True):
             wp.launch(sum_partials, dim=grad.shape[0], inputs=[part, grad])

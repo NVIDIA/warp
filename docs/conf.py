@@ -521,6 +521,7 @@ extlinks = {
 # default so an unreachable inventory doesn't hard-fail a local build; CI passes
 # --warnings-as-errors to promote stale/unreachable URLs to errors.
 _intersphinx_mapping = {
+    "cutile": ("https://docs.nvidia.com/cuda/cutile-python", None),
     "jax": ("https://docs.jax.dev/en/latest", None),
     "numpy": ("https://numpy.org/doc/stable", None),
     "python": ("https://docs.python.org/3", None),
