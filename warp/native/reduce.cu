@@ -290,7 +290,7 @@ static void apic_capture_reduction_device(
     uint8_t dtype
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state)
         return;
 

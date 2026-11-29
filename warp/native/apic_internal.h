@@ -321,6 +321,11 @@ struct APICState {
     // Replay paths require it; see apic_validate_operation_stream.
     bool operations_validated = false;
 
+    // CUDA stream the capture runs on (set by wp_apic_begin_recording; null for
+    // a CPU capture). CUDA hooks record an op only when its stream is in the
+    // same capture as this one; see wp_apic_is_recording_stream.
+    void* capture_stream = nullptr;
+
     // Contiguous operation byte stream (serializable)
     std::vector<uint8_t> operation_stream;
     uint32_t operation_count = 0;
@@ -379,6 +384,12 @@ struct APICState {
         memcpy(operation_stream.data() + offset, data, sz);
     }
 };
+
+// Active CUDA recording state on this thread for an op under the capture's
+// context, whatever stream it runs on. CUDA hooks call
+// wp_apic_get_cuda_recording_state(stream) instead, which also checks the
+// stream.
+APICState* apic_get_cuda_recording_state_any_stream();
 
 // ============================================================================
 // Operation Recording (called from the kernel-launch / memcpy / memset hooks in

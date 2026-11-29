@@ -2122,8 +2122,11 @@ graphs replay them from current inputs: kernel launches (forward, adjoint, and r
 :func:`wp.capture_if() <warp.capture_if>` / :func:`wp.capture_while() <warp.capture_while>`
 conditionals. Unlike the CPU path, CUDA host code for these helper operations
 issues CUDA operations while CUDA stream capture is active so the driver
-records graph nodes. No GPU reduction executes during capture; GPU work begins
-only when the graph is launched.
+records graph nodes. No recorded GPU reduction executes during capture; recorded
+GPU work begins only when the graph is launched. Work issued during the capture on
+a stream that isn't part of it, such as inside
+``wp.ScopedStream(stream, sync_enter=False)``, runs once at capture time and is in
+neither the live graph nor the saved one.
 
 The graph-capturable :func:`wp.sparse.bsr_mm() <warp.sparse.bsr_mm>` forms are
 also saveable with APIC: use ``topology="masked"``, ``reuse_topology=True``,

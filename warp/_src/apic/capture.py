@@ -44,6 +44,10 @@ class APICapture:
         if device.is_cuda:
             runtime.core.wp_apic_set_cuda_context(self.apic_state, device.context)
 
+        # Handle of the CUDA stream the capture runs on, set by begin_recording().
+        # None for a CPU capture.
+        self.capture_cuda_stream = None
+
         # Region tracking: region key -> (region_id, base_ptr, capacity, base_array).
         # The base array is retained so Python cannot recycle its id() (which would
         # otherwise alias unrelated allocations to the same region_id) and so that
@@ -69,8 +73,16 @@ class APICapture:
         self.collected_kernels: dict[tuple[str, str], dict] = {}  # (module_hash, kernel_key) -> info
         self.collected_mesh_ids: set[int] = set()  # mesh IDs seen during capture
 
-    def begin_recording(self):
-        self.runtime.core.wp_apic_begin_recording(self.apic_state, 1 if self.device.is_cpu else 0)
+    def begin_recording(self, stream=None):
+        """Make this capture the thread's active APIC recording.
+
+        Args:
+            stream: The CUDA stream the capture runs on, or ``None`` for a CPU capture.
+        """
+        self.capture_cuda_stream = stream.cuda_stream if stream is not None else None
+        self.runtime.core.wp_apic_begin_recording(
+            self.apic_state, 1 if self.device.is_cpu else 0, self.capture_cuda_stream
+        )
 
     def end_recording(self):
         self.runtime.core.wp_apic_end_recording(self.apic_state)

@@ -1228,7 +1228,7 @@ static void apic_capture_bsr_from_triplets_device(
     int* bsr_columns
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || nnz <= 0)
         return;
     if (!tpl_rows || !tpl_columns || !summed_block_offsets || !summed_block_indices || !bsr_offsets || !bsr_columns)
@@ -1442,7 +1442,7 @@ static void apic_capture_bsr_transpose_device(
     int* status
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || nnz <= 0)
         return;
     if (!bsr_offsets || !bsr_columns || !transposed_bsr_offsets || !transposed_bsr_columns || !src_block_indices)
@@ -1777,12 +1777,10 @@ WP_API void wp_bsr_compress_inplace_device(
     // Under CUDA APIC capture, also record the compression so a saved graph can
     // rebuild it, then fall through so the live compression issues onto the
     // captured stream. Its kernels, CUB scan and select, and temporary
-    // allocations need no host readback, so it is fully capturable. A
-    // compression issued on a stream outside the capture runs immediately and
-    // isn't in the live graph, so it isn't recorded either. No-op outside a
-    // CUDA APIC capture.
-    APICState* apic_state = wp_apic_get_cuda_recording_state();
-    if (apic_state && wp_cuda_stream_is_capturing(wp_cuda_stream_get_current())) {
+    // allocations need no host readback, so it is fully capturable. No-op
+    // outside a CUDA APIC capture and on a stream outside the capture.
+    APICState* apic_state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
+    if (apic_state) {
         apic_record_bsr_compress(
             apic_state, apic_resolve_live_ptr, row_count, col_count, block_size, scalar_size_in_bytes, scalar_type,
             nnz_upper_bound, prune_numerical_zeros, scalar_zero_mask, make_compact, bsr_offsets, bsr_row_counts,

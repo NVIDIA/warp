@@ -7148,7 +7148,7 @@ class Runtime:
             self.core.wp_apic_create_state.restype = ctypes.c_void_p
             self.core.wp_apic_destroy_state.argtypes = [ctypes.c_void_p]
             self.core.wp_apic_destroy_state.restype = None
-            self.core.wp_apic_begin_recording.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            self.core.wp_apic_begin_recording.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
             self.core.wp_apic_begin_recording.restype = None
             self.core.wp_apic_end_recording.argtypes = [ctypes.c_void_p]
             self.core.wp_apic_end_recording.restype = None
@@ -7156,8 +7156,10 @@ class Runtime:
             self.core.wp_apic_set_cuda_context.restype = None
             self.core.wp_apic_get_recording_state.argtypes = []
             self.core.wp_apic_get_recording_state.restype = ctypes.c_void_p
-            self.core.wp_apic_get_cuda_recording_state.argtypes = []
+            self.core.wp_apic_get_cuda_recording_state.argtypes = [ctypes.c_void_p]
             self.core.wp_apic_get_cuda_recording_state.restype = ctypes.c_void_p
+            self.core.wp_apic_is_recording_stream.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            self.core.wp_apic_is_recording_stream.restype = ctypes.c_bool
             self.core.wp_apic_get_operation_count.argtypes = [ctypes.c_void_p]
             self.core.wp_apic_get_operation_count.restype = ctypes.c_uint32
             self.core.wp_apic_begin_branch.argtypes = [ctypes.c_void_p]
@@ -11824,8 +11826,8 @@ class Launch:
         Args:
             stream: The stream to launch on.
         """
-        apic_capture = _get_apic_capture_for_device(self.device)
         if self.device.is_cpu:
+            apic_capture = _get_apic_capture_for_device(self.device)
             if apic_capture is not None:
                 # Under an active APIC CPU capture, record the launch so it
                 # replays from the byte stream. fwd_args is required to emit
@@ -11860,6 +11862,7 @@ class Launch:
             # stream (record-and-execute). fwd_args is required to emit
             # data-pointer relocations; when it is unavailable the launch falls
             # back to a non-recorded execution.
+            apic_capture = _get_apic_capture_for_device(self.device, stream)
             apic_info = None
             apic_info_ptr = None
             if apic_capture is not None and self.fwd_args is not None:
@@ -12425,7 +12428,7 @@ def launch(
                     # parameter block (record-and-execute: the live launch still
                     # issues onto the captured stream).
                     apic_info_ptr = None
-                    apic_capture = _get_apic_capture_for_device(device)
+                    apic_capture = _get_apic_capture_for_device(device, stream)
                     if apic_capture is not None:
                         apic_info = apic_capture.build_launch_info(
                             kernel,
@@ -12474,7 +12477,7 @@ def launch(
                 else:
                     # Build APIC info if CUDA APIC capture is active
                     apic_info_ptr = None
-                    apic_capture = _get_apic_capture_for_device(device)
+                    apic_capture = _get_apic_capture_for_device(device, stream)
                     if apic_capture is not None:
                         apic_info = apic_capture.build_launch_info(
                             kernel,
@@ -13660,17 +13663,34 @@ def _register_capture(device: Device, stream: Stream, graph: Graph, capture_id: 
     runtime.captures[capture_id] = graph
 
 
-def _get_apic_capture_for_device(device: Device) -> APICapture | None:
-    """Return the active APIC capture if it targets ``device``, else ``None``.
+def _get_apic_capture_for_device(device: Device, stream: Stream | None = None) -> APICapture | None:
+    """Return the active APIC capture if an operation on ``device`` and ``stream`` belongs to it, else ``None``.
 
     ``runtime._apic_capture`` is a global shared across CPU and CUDA captures, so
     device-scoped call sites (launch, copy, conditionals, region tracking) must
-    confirm it targets the op's device before recording.
+    confirm it targets the op's device before recording. On CUDA, the operation's
+    stream must also be part of the capture: an operation on a stream outside it
+    runs right away and isn't in the live graph, so it must not be recorded either.
+
+    Args:
+        device: The device the operation runs on.
+        stream: The CUDA stream the operation runs on. Defaults to the device's
+            current stream. Ignored on CPU.
     """
     apic_capture = runtime._apic_capture if runtime is not None else None
-    if apic_capture is not None and apic_capture.device == device:
-        return apic_capture
-    return None
+    if apic_capture is None or apic_capture.device != device:
+        return None
+    if device.is_cuda:
+        if stream is None:
+            stream = device.stream
+        cuda_stream = stream.cuda_stream
+        # The capture stream is in the capture while Warp records it, so only other
+        # streams need the native query, which costs more than the rest of this check.
+        if cuda_stream != apic_capture.capture_cuda_stream and not runtime.core.wp_apic_is_recording_stream(
+            apic_capture.apic_state, cuda_stream
+        ):
+            return None
+    return apic_capture
 
 
 def _raise_if_cpu_capturing(device: Device, op_name: str) -> None:
@@ -13785,7 +13805,7 @@ def capture_begin(
         from warp._src.apic.capture import APICapture  # noqa: PLC0415
 
         apic_capture = APICapture(device, runtime, apic_savable=True)
-        apic_capture.begin_recording()
+        apic_capture.begin_recording(stream)
 
     try:
         if external:
@@ -14036,7 +14056,7 @@ def capture_resume(
     if _resume_apic_recording and graph._apic_recording_suspended and graph._apic_capture is not None:
         runtime._apic_capture = graph._apic_capture
         runtime._apic_graph = graph
-        graph._apic_capture.begin_recording()
+        graph._apic_capture.begin_recording(stream)
         graph._apic_recording_suspended = False
 
 
@@ -14240,7 +14260,7 @@ def capture_if(
     # AND recorded into an APIC branch sub-stream (the launch hook records while a
     # CUDA APIC capture is active), so a saved .wrp can rebuild the conditional.
     # Graph branches are not yet supported under APIC capture.
-    apic_capture = _get_apic_capture_for_device(device)
+    apic_capture = _get_apic_capture_for_device(device, stream)
     apic_recording = apic_capture is not None
     cond_region_id = -1
     cond_offset = 0
@@ -14462,7 +14482,7 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
     # into an APIC branch sub-stream (the set_condition kernel is launched
     # internally and is not APIC-recorded -- the rebuild re-issues it after the
     # body). Graph bodies are not yet supported under APIC capture.
-    apic_capture = _get_apic_capture_for_device(device)
+    apic_capture = _get_apic_capture_for_device(device, stream)
     apic_recording = apic_capture is not None
     cond_region_id = -1
     cond_offset = 0
@@ -15480,7 +15500,11 @@ def copy(
     # stream and the source is not retained, so a saved/replayed graph would leave the
     # destination uninitialized. Reject rather than silently corrupt. (Same-device D2D
     # is recorded; D2H is rejected separately below.)
-    if _get_apic_capture_for_device(dest.device) is not None and dest.device.is_cuda and src.device != dest.device:
+    if (
+        dest.device.is_cuda
+        and src.device != dest.device
+        and _get_apic_capture_for_device(dest.device, stream) is not None
+    ):
         raise NotImplementedError(
             "APIC capture does not support host-to-device (or peer) copies into the "
             "captured device during capture (e.g. wp.array(data=..., device='cuda') or "
@@ -15495,7 +15519,7 @@ def copy(
     # arrays whose device differs from the capture device). Reject loudly so a saved
     # graph never silently omits the copy; full D2H support is a separate mixed
     # host/device region design.
-    if _get_apic_capture_for_device(src.device) is not None and src.device.is_cuda and dest.device.is_cpu:
+    if src.device.is_cuda and dest.device.is_cpu and _get_apic_capture_for_device(src.device, stream) is not None:
         raise NotImplementedError(
             "APIC capture does not yet support device-to-host wp.copy() during capture "
             "(CUDA save/load has no host-destination region model yet); move the readback "
@@ -15678,8 +15702,12 @@ def copy(
             # The non-contiguous device copy path (wp_array_copy_device) launches copy
             # kernels but does not record into the APIC byte stream yet, so a saved graph
             # would silently drop it. Surface the limitation now (mirrors the CPU guard
-            # below) instead of producing wrong output at replay.
-            if _get_apic_capture_for_device(dest.device) is not None:
+            # below) instead of producing wrong output at replay. The copy runs on the
+            # destination's current stream, which first waits on ``stream`` when they
+            # differ, so it lands in the capture if either stream is part of it.
+            if _get_apic_capture_for_device(dest.device, stream) is not None or (
+                stream != dest.device.stream and _get_apic_capture_for_device(dest.device) is not None
+            ):
                 raise NotImplementedError(
                     "APIC capture does not yet support wp.copy() between non-contiguous CUDA arrays "
                     "(strided / indexed / fabric); copy the underlying contiguous arrays first or "

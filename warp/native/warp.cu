@@ -1133,7 +1133,7 @@ bool wp_memcpy_d2d(void* context, void* dest, void* src, size_t n, void* stream)
     // make recording unconditional at capture time. For now we still execute
     // the CUDA op live under stream capture, but the record itself is API-
     // intent only and doesn't depend on the live call's result.
-    APICState* apic_state = wp_apic_get_cuda_recording_state();
+    APICState* apic_state = wp_apic_get_cuda_recording_state(cuda_stream);
     if (apic_state && n > 0) {
         APICAddress dst_addr = apic_resolve_live_ptr(apic_state, (uint64_t)dest, n);
         APICAddress src_addr = apic_resolve_live_ptr(apic_state, (uint64_t)src, n);
@@ -1310,7 +1310,7 @@ bool wp_memset_device(void* context, void* dest, int value, size_t n, void* stre
     // make recording unconditional at capture time. For now we still execute
     // the CUDA op live under stream capture, but the record itself is API-
     // intent only and doesn't depend on the live call's result.
-    APICState* apic_state = wp_apic_get_cuda_recording_state();
+    APICState* apic_state = wp_apic_get_cuda_recording_state(cuda_stream);
     if (apic_state && n > 0) {
         APICAddress addr = apic_resolve_live_ptr(apic_state, (uint64_t)dest, n);
         apic_record_memset(apic_state, addr.region_id, addr.offset, n, value);
@@ -1397,7 +1397,7 @@ template <typename T> __global__ void memtile_value_kernel(T* dst, T value, size
 // during a capture. No-op outside a CUDA APIC capture.
 static void apic_capture_memtile_device(void* dst, const void* src, size_t srcsize, size_t n)
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || n == 0 || srcsize == 0 || srcsize > WP_FILL_VALUE_INLINE_BYTES_2)
         return;
     // Guard the byte-span multiplication against overflow (srcsize is already
@@ -2315,8 +2315,9 @@ WP_API void wp_array_fill_device(void* context, void* arr_ptr, int arr_type, con
     // layout and value into the byte stream, then fall through so the live fill issues
     // onto the captured stream. Only values the by-value kernels take are recordable;
     // the Python fill_() path rejects larger ones under CUDA APIC capture. Recording
-    // runs under the fill's context, so a fill on another device is not recorded.
-    APICState* apic_state = wp_apic_get_cuda_recording_state();
+    // runs under the fill's context and checks its stream, so a fill on another
+    // device or on a stream outside the capture is not recorded.
+    APICState* apic_state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (apic_state && (arr_type == wp::ARRAY_TYPE_REGULAR || arr_type == wp::ARRAY_TYPE_INDEXED) && value_size > 0
         && static_cast<size_t>(value_size) <= WP_FILL_VALUE_INLINE_BYTES_2) {
         apic_record_array_fill(
@@ -2403,12 +2404,13 @@ WP_API void wp_array_fill_device(void* context, void* arr_ptr, int arr_type, con
 // must execute so the driver captures it into the native graph; the byte
 // stream additionally carries it for persistent .wrp save/load. No-op outside
 // a CUDA APIC capture (wp_apic_get_cuda_recording_state returns null, including
-// during a CPU-targeted capture and during graph rebuild).
+// during a CPU-targeted capture, during graph rebuild, and on a stream outside
+// the capture).
 static void apic_capture_array_scan_device(
     uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, uint8_t dtype, bool inclusive
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || len <= 0)
         return;
     uint64_t scalar_size = apic_type_size(dtype);
@@ -6179,7 +6181,7 @@ size_t wp_cuda_launch_kernel(
 
     // APIC recording: record kernel launch to byte stream if capturing
     if (apic_info) {
-        APICState* state = wp_apic_get_cuda_recording_state();
+        APICState* state = wp_apic_get_cuda_recording_state(stream);
         if (state) {
             // Read shape and size from launch_bounds_t<N> in args[0].
             int ndim = apic_info->kernel_dim;

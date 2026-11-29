@@ -1734,3 +1734,53 @@ bool wp_apic_launch(APICGraph* graph, void* stream)
     }
     return true;
 }
+
+// ============================================================================
+// Stream check for the CUDA recording hooks
+// ============================================================================
+
+// ID of the capture that ``stream`` actively takes part in, or 0 when it isn't
+// capturing. get_capture_id() doesn't check the status, so it can return the ID
+// of an invalidated capture.
+static uint64_t apic_active_capture_id(CUstream stream)
+{
+    CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+    uint64_t id = 0;
+    if (!check_cu(cuStreamGetCaptureInfo_f(stream, &status, &id, NULL, NULL, NULL)))
+        return 0;
+    return status == CU_STREAM_CAPTURE_STATUS_ACTIVE ? id : 0;
+}
+
+bool wp_apic_is_recording_stream(APICState* state, void* stream)
+{
+    if (!state || state->is_cpu || !state->capture_stream)
+        return false;
+    CUstream op_stream = stream == WP_CURRENT_STREAM ? get_current_stream() : static_cast<CUstream>(stream);
+    // The capture stream is in the capture while Warp records it, which skips
+    // the driver queries in the common case.
+    if (op_stream == static_cast<CUstream>(state->capture_stream))
+        return true;
+    CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+    uint64_t id = 0;
+    const CUresult result = cuStreamGetCaptureInfo_f(op_stream, &status, &id, NULL, NULL, NULL);
+    // The query fails for the legacy stream while a blocking stream captures,
+    // without invalidating the capture. Work on the legacy stream would depend
+    // on the capturing stream, so it can't run outside the capture: count it
+    // in, so unsupported operations are rejected as on the capture stream
+    // instead of failing in the driver.
+    if (result == CUDA_ERROR_STREAM_CAPTURE_IMPLICIT)
+        return true;
+    if (!check_cu(result) || status != CU_STREAM_CAPTURE_STATUS_ACTIVE)
+        return false;
+    // Compare with the capture stream's current ID, not one saved when the
+    // capture began: capture_if() and capture_while() capture their bodies on
+    // the capture stream under new IDs. Streams forked from the capture report
+    // the ID of the capture they joined.
+    return id == apic_active_capture_id(static_cast<CUstream>(state->capture_stream));
+}
+
+APICState* wp_apic_get_cuda_recording_state(void* stream)
+{
+    APICState* state = apic_get_cuda_recording_state_any_stream();
+    return (state && wp_apic_is_recording_stream(state, stream)) ? state : nullptr;
+}

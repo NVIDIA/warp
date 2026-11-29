@@ -366,7 +366,7 @@ static void apic_capture_radix_sort_device(
     uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size, uint8_t dtype, uint64_t key_size
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || n <= 0)
         return;
     if (value_size != 4 && value_size != 8)
@@ -387,7 +387,7 @@ static void apic_capture_segmented_sort_device(
     uint64_t keys, uint64_t values, int n, uint64_t segment_start, uint64_t segment_end, int num_segments, uint8_t dtype
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || n <= 0)
         return;
     // keys/values span 2*n elements (sort scratch). Keys are int32 or float32

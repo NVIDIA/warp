@@ -4420,7 +4420,9 @@ class array(Array[DType, NDim]):
         # capture and is also true under non-APIC captures -- so the marker is not
         # applied to allocations from a different/non-APIC capture or merely first used
         # here. _init_new is the single device-allocation chokepoint, so this covers the
-        # bare constructor, wp.empty/zeros/full, and auto-allocated gradients.
+        # bare constructor, wp.empty/zeros/full, and auto-allocated gradients. The lookup
+        # checks the device's current stream, which the allocator uses: an allocation
+        # on a stream outside the capture is ordinary memory that outlives it.
         _apic = warp._src.context._get_apic_capture_for_device(device)
         self._apic_capture_origin = _apic.apic_state if (_apic is not None and device.is_cuda) else None
 

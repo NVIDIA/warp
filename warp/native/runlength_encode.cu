@@ -43,7 +43,7 @@ static void apic_capture_runlength_encode_device(
     uint64_t values, uint64_t run_values, uint64_t run_lengths, uint64_t run_count, int n
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || n <= 0)
         return;
     uint64_t io_bytes = static_cast<uint64_t>(n) * sizeof(int32_t);

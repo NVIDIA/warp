@@ -77,7 +77,7 @@ APICState* wp_apic_create_state() { return new APICState(); }
 
 void wp_apic_destroy_state(APICState* state) { delete state; }
 
-void wp_apic_begin_recording(APICState* state, int is_cpu)
+void wp_apic_begin_recording(APICState* state, int is_cpu, void* stream)
 {
     if (state) {
         // Nested captures are not supported (matches CUDA runtime behavior).
@@ -89,6 +89,8 @@ void wp_apic_begin_recording(APICState* state, int is_cpu)
         // Remember the capture's device class so device-mismatched host/device
         // hooks can decline to record into the wrong byte stream.
         state->is_cpu = (is_cpu != 0);
+        // CUDA hooks record only ops whose stream is in this stream's capture.
+        state->capture_stream = stream;
         // The stream is about to be (re)built; any prior validation is stale.
         state->operations_validated = false;
         g_apic_state = state;
@@ -121,9 +123,10 @@ void wp_apic_set_cuda_context(APICState* state, void* context)
 // into the CUDA byte stream.
 APICState* wp_apic_get_recording_state() { return (g_apic_state && g_apic_state->is_cpu) ? g_apic_state : nullptr; }
 
-// Device (CUDA) capture hooks: mirror of the above for the CUDA side, which
-// also declines ops issued under another device's context.
-APICState* wp_apic_get_cuda_recording_state()
+// Mirror of the above for the CUDA side, which also declines ops issued under
+// another device's context. The hooks also check the op's stream through
+// wp_apic_get_cuda_recording_state(), defined in apic.cu.
+APICState* apic_get_cuda_recording_state_any_stream()
 {
     if (!g_apic_state || g_apic_state->is_cpu)
         return nullptr;
@@ -131,6 +134,13 @@ APICState* wp_apic_get_cuda_recording_state()
         return nullptr;
     return g_apic_state;
 }
+
+#if !WP_ENABLE_CUDA
+// Non-CUDA build: no CUDA capture can be active, so no stream is recording.
+APICState* wp_apic_get_cuda_recording_state(void* stream) { return nullptr; }
+
+bool wp_apic_is_recording_stream(APICState* state, void* stream) { return false; }
+#endif  // !WP_ENABLE_CUDA
 
 uint32_t wp_apic_get_operation_count(APICState* state) { return state ? state->operation_count : 0; }
 
