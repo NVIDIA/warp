@@ -102,7 +102,6 @@ def test_indexedarray_in_struct(test, device):
     s.iarr = iarr
 
     wp.launch(kernel_indexedarray_in_struct, dim=iarr.size, inputs=[s, expected_arr], device=device)
-    wp.synchronize_device(device)
 
 
 def test_indexedarray_in_nested_struct(test, device):
@@ -121,7 +120,6 @@ def test_indexedarray_in_nested_struct(test, device):
     outer.inner = inner
 
     wp.launch(kernel_indexedarray_in_nested_struct, dim=iarr.size, inputs=[outer, expected_arr], device=device)
-    wp.synchronize_device(device)
 
 
 def test_indexedarray_in_struct_array(test, device):
@@ -138,7 +136,6 @@ def test_indexedarray_in_struct_array(test, device):
     struct_arr = wp.array([s], dtype=IndexedArrayStruct, device=device)
 
     wp.launch(kernel_indexedarray_in_struct_array, dim=iarr.size, inputs=[struct_arr, expected_arr], device=device)
-    wp.synchronize_device(device)
 
 
 def test_indexedarray_in_struct_numpy(test, device):
@@ -506,8 +503,6 @@ def test_indexedarray_shape(test, device):
         wp.launch(shape_kernel_4d, dim=1, inputs=[ia4_2, vec4i(2, 20, 30, 8)])
         wp.launch(shape_kernel_4d, dim=1, inputs=[ia4_3, vec4i(10, 4, 6, 40)])
         wp.launch(shape_kernel_4d, dim=1, inputs=[ia4_4, vec4i(2, 4, 6, 8)])
-
-        wp.synchronize_device(device)
 
 
 def test_indexedarray_getitem(test, device):

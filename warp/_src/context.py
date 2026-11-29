@@ -10764,7 +10764,7 @@ def from_numpy(
     arr: np.ndarray,
     dtype: type | None = None,
     shape: Sequence[int] | None = None,
-    device: DeviceLike | None = None,
+    device: DeviceLike = None,
     requires_grad: bool = False,
     retain_grad: bool = False,
 ) -> warp.array:
@@ -12896,7 +12896,7 @@ def synchronize_device(device: DeviceLike = None):
             raise RuntimeError(f"Failed to synchronize device {device}: {runtime.get_error_string()}")
 
 
-def synchronize_stream(stream_or_device: Stream | DeviceLike | None = None):
+def synchronize_stream(stream_or_device: Stream | DeviceLike = None):
     """Synchronize the calling CPU thread with any outstanding CUDA work on the specified stream.
 
     This function allows the host application code to ensure that all kernel launches

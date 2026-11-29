@@ -2585,7 +2585,6 @@ def test_mat_from_rows_indexing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize()
     fn()
 
 
@@ -2655,7 +2654,6 @@ def test_mat_from_cols_indexing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize()
     fn()
 
 
@@ -3306,7 +3304,6 @@ def test_mat_from_rows_slicing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize()
     fn()
 
 
@@ -3969,7 +3966,6 @@ def test_mat_from_cols_slicing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize()
     fn()
 
 

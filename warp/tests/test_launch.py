@@ -425,7 +425,6 @@ def test_launch_bounds_none(test, device):
     n = 1024
     x = wp.array(np.ones(n, dtype=np.float32), dtype=float, device=device)
     wp.launch(kernel_no_bounds, dim=n, inputs=[x], device=device)
-    wp.synchronize_device(device)
     assert_np_equal(x.numpy(), np.full(n, 2.0, dtype=np.float32))
 
 
@@ -434,7 +433,6 @@ def test_launch_bounds_single(test, device):
     n = 1024
     x = wp.array(np.ones(n, dtype=np.float32), dtype=float, device=device)
     wp.launch(kernel_single_bound, dim=n, inputs=[x], device=device)
-    wp.synchronize_device(device)
     assert_np_equal(x.numpy(), np.full(n, 2.0, dtype=np.float32))
 
 
@@ -443,7 +441,6 @@ def test_launch_bounds_tuple(test, device):
     n = 1024
     x = wp.array(np.ones(n, dtype=np.float32), dtype=float, device=device)
     wp.launch(kernel_tuple_bounds, dim=n, inputs=[x], device=device)
-    wp.synchronize_device(device)
     assert_np_equal(x.numpy(), np.full(n, 2.0, dtype=np.float32))
 
 
@@ -452,7 +449,6 @@ def test_launch_bounds_single_tuple(test, device):
     n = 1024
     x = wp.array(np.ones(n, dtype=np.float32), dtype=float, device=device)
     wp.launch(kernel_single_tuple_bound, dim=n, inputs=[x], device=device)
-    wp.synchronize_device(device)
     assert_np_equal(x.numpy(), np.full(n, 2.0, dtype=np.float32))
 
 
@@ -507,8 +503,6 @@ def test_launch_cmd_composite_defaults(test, device):
     cmd.set_dim(1)
     cmd.launch()
 
-    wp.synchronize_device(device)
-
     assert_np_equal(out.numpy(), np.zeros(18, dtype=np.float32))
 
     out = wp.full(18, -1.0, dtype=float, device=device, requires_grad=True)
@@ -524,8 +518,6 @@ def test_launch_cmd_composite_defaults(test, device):
     cmd.set_param_by_name("out", out.grad, adjoint=True)
     cmd.set_dim(1)
     cmd.launch()
-
-    wp.synchronize_device(device)
 
 
 def test_launch_device_block_dim_failure(test, device):

@@ -358,8 +358,6 @@ def test_fabricarray_kernel(test, device):
 
     wp.launch(fa_kernel_indexed, dim=ifa.size, inputs=[ifa, idata], device=device)
 
-    wp.synchronize_device(device)
-
 
 def test_fabricarray_in_struct(test, device):
     """Verify Fabric array fields can be accessed and mutated in kernels."""

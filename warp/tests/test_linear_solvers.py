@@ -1503,14 +1503,15 @@ def test_block_jacobi_preconditioner_well_conditioned_scaled_block(test, device)
             z_np = z.numpy().astype(np.float64)
 
             expected = expected_inv @ np.array([1.0, 1.0])
-            test.assertFalse(
-                np.allclose(z_np, [1.0, 1.0]),
-                msg=f"{ptype}/{dtype.__name__}: well-conditioned scaled block was treated as singular",
-            )
             # atol scaled to the inverse's magnitude and the dtype's precision: float32 carries
             # ~7 decimal digits, so a few 1e-3 of absolute error at 1e4 is roundoff, not a bug.
             tol = {wp.float16: 1.0e-2, wp.float32: 1.0e-2, wp.float64: 1.0e-8}[dtype]
-            assert_np_equal(z_np, expected, tol=tol)
+            np.testing.assert_allclose(
+                z_np,
+                expected,
+                atol=tol,
+                err_msg=f"{ptype}/{dtype.__name__}: a result of [1, 1] means the block was treated as singular",
+            )
 
 
 def test_block_jacobi_preconditioner_concurrent_streams(test, device):

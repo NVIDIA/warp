@@ -13,7 +13,6 @@ class CGMultiRHS:
     param_names = ["nrhs"]
     number = 1
     repeat = 10
-    rounds = 2
 
     @setup_once
     def setup(self, nrhs):

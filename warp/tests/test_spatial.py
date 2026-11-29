@@ -2502,7 +2502,6 @@ def transform_indexing_assign_kernel():
 
 def test_transform_indexing_assign(test, device):
     wp.launch(transform_indexing_assign_kernel, 1, device=device)
-    wp.synchronize()
     transform_indexing_assign_func()
 
 
@@ -2576,7 +2575,6 @@ def transform_slicing_assign_kernel():
 
 def test_transform_slicing_assign(test, device):
     wp.launch(transform_slicing_assign_kernel, 1, device=device)
-    wp.synchronize()
     transform_slicing_assign_func()
 
 
@@ -2625,7 +2623,6 @@ def transform_default_q_arg_kernel():
 
 def test_transform_default_q_arg(test, device):
     wp.launch(transform_default_q_arg_kernel, 1, device=device)
-    wp.synchronize()
     transform_default_q_arg_func()
 
 

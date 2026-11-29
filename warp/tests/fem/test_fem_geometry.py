@@ -1171,8 +1171,6 @@ def test_deformed_geometry_codimensional(test, device):
             ],
         )
 
-    wp.synchronize()
-
 
 @wp.kernel
 def _test_closest_point_on_tri_kernel(

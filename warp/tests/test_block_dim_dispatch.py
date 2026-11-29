@@ -205,8 +205,6 @@ def test_load_module_tiled_block_dim(test, device):
     # value to substitute WP_TILE_BLOCK_DIM in the .cu template.
     test.assertEqual(module.resolved_options[64]["block_dim"], 64)
 
-    wp.synchronize_device(device)
-
 
 def test_force_load_preserves_loaded_block_dim(test, device):
     """Verify force_load reuses an already-loaded block_dim variant.

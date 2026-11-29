@@ -970,7 +970,6 @@ def test_nanogrid_multi_env_rebuildable(test, device):
         max_upper_nodes=4,
         status=status,
     )
-    wp.synchronize_device(device)
 
     test.assertEqual(int(status.numpy()[0]), wp.Volume.REBUILD_SUCCESS)
     test.assertTrue(geo.cell_grid.is_rebuildable)
@@ -980,7 +979,6 @@ def test_nanogrid_multi_env_rebuildable(test, device):
 
     rebuilt_points = wp.array([[4, 0, 0], [0, 0, 0]], dtype=wp.vec3i, device=device)
     geo.rebuild(rebuilt_points, point_envs=point_envs, status=status)
-    wp.synchronize_device(device)
 
     test.assertEqual(int(status.numpy()[0]), wp.Volume.REBUILD_SUCCESS)
     test.assertEqual(geo.cell_grid.get_active_stats().voxel_count, 2)

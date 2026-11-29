@@ -542,7 +542,7 @@ def oriented_bounding_boxes(
     num_spin_samples: int = _OBB_SPIN_SAMPLES,
     max_points_per_shape: int | None = None,
     validate: bool = True,
-    device: DeviceLike | None = None,
+    device: DeviceLike = None,
 ) -> tuple[wp.array, wp.array, wp.array]:
     """Approximate an oriented bounding box (OBB) of each of several point sets in one pass.
 
@@ -669,7 +669,7 @@ def oriented_bounding_box(
     num_refine_iterations: int = _OBB_REFINE_ITERATIONS,
     num_refine_samples: int = _OBB_REFINE_SAMPLES,
     num_spin_samples: int = _OBB_SPIN_SAMPLES,
-    device: DeviceLike | None = None,
+    device: DeviceLike = None,
 ) -> tuple[wp.array, wp.array, wp.array]:
     """Approximate an oriented bounding box (OBB) of a point set by sampling orientations.
 

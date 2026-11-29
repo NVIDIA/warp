@@ -36,7 +36,6 @@ def test_finite(test, device):
         inputs=[foos],
         device=device,
     )
-    wp.synchronize()
 
     expected = TestStruct()
     expected.field = 1.0

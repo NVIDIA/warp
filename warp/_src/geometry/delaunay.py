@@ -866,7 +866,7 @@ def swept_volume_bounds(
     meshes: Sequence[wp.Mesh],
     transforms: wp.array2d[wp.transform] | npt.ArrayLike,
     padding: float = 0.0,
-    device: DeviceLike | None = None,
+    device: DeviceLike = None,
 ) -> tuple[wp.vec3, wp.vec3]:
     """Return the world-space axis-aligned bounds of every mesh over every pose.
 
@@ -1020,7 +1020,7 @@ def swept_volume_field(
     lower: wp.vec3 | tuple[float, float, float] | None = None,
     upper: wp.vec3 | tuple[float, float, float] | None = None,
     sign_mode: SweptVolumeSignMode = SweptVolumeSignMode.WINDING_NUMBER,
-    device: DeviceLike | None = None,
+    device: DeviceLike = None,
 ) -> tuple[wp.array3d[wp.float32], wp.vec3, wp.vec3]:
     """Compute a dense regular-grid discretization of the swept-volume pseudo signed-distance function.
 
@@ -1140,7 +1140,7 @@ def swept_volume_mesh(
     upper: wp.vec3 | tuple[float, float, float] | None = None,
     threshold: float = 0.0,
     sign_mode: SweptVolumeSignMode = SweptVolumeSignMode.WINDING_NUMBER,
-    device: DeviceLike | None = None,
+    device: DeviceLike = None,
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """Extract the swept volume (motion envelope) of animated rigid meshes.
 

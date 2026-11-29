@@ -181,7 +181,6 @@ def test_block_dim_zero_normalized(test, device):
     """
     test_result = wp.zeros(shape=(1,), dtype=wp.uint64, device=device)
     wp.launch(count_all_threads, dim=1000, inputs=[test_result], block_dim=0, device=device)
-    wp.synchronize_device(device)
     test.assertEqual(test_result.numpy()[0], 1000)
 
 
@@ -213,7 +212,6 @@ def test_set_dim_lean_3d(test, device):
     # count equals dim, and 2**31 exceeds 2**31-1).
     cmd.set_dim(2**31)
     cmd.launch()
-    wp.synchronize_device(device)
     test.assertEqual(test_result.numpy()[0], 1)  # only the i==0 work item increments
 
     # A grid-stride kernel resizes past the limit just as well.
@@ -238,7 +236,6 @@ def test_set_dim_zero_lean(test, device):
     cmd = wp.launch(count_all_threads, dim=4, inputs=[test_result], device=device, record_cmd=True, block_dim=1)
     cmd.set_dim(0)
     cmd.launch()
-    wp.synchronize_device(device)
     test.assertEqual(test_result.numpy()[0], 0)  # empty launch ran nothing
 
 
@@ -290,7 +287,6 @@ def test_large_dim_lean_3d(test, device):
         block_dim=1,
         device=device,
     )
-    wp.synchronize_device(device)
     test.assertEqual(test_result.numpy()[0], 1)
 
 

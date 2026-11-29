@@ -1265,7 +1265,6 @@ def test_reference_params(test, device):
         inputs=(fs, vs, qs),
         device=device,
     )
-    wp.synchronize_device(device)
 
 
 @wp.func
