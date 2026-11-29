@@ -7,6 +7,9 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 
 ## 2026
 
+- **FOCI: Trajectory Optimization on Gaussian Splats for Gaussian Robots**. *M. Gomez Andreu, C. Martinez Cuenca, M. Wilder-Smith, V. Klemm, V. Patil, M. Hutter, J. Tordesillas*. November 2026. [arXiv:2611.33380](https://arxiv.org/abs/2611.33380)
+- **Slipstream: nonlinear beam dynamics in PyTorch**. *J. K. Jones, A. D. Brynes, M. King, H. L. Owen, A. Pollard*. November 2026. [arXiv:2611.32300](https://arxiv.org/abs/2611.32300)
+- **CodeHOI: Code with Agents for Physically Plausible 4D Hand-Object Interaction**. *S. Park, I. Chang, M.-G. Park*. November 2026. [arXiv:2611.31976](https://arxiv.org/abs/2611.31976)
 - **LiDAR Signals for Robot Locomotion: Spherical Range Images Enable Robust Sim-to-Real Transfer**. *N. Liu, X. Tong, M. Ren, L. Ye, Z. He*. November 2026. [arXiv:2611.27223](https://arxiv.org/abs/2611.27223)
 - **Agile Monoped Hopping on Complex and Discrete Terrain via Kinodynamic Planning with Distilled MPPI Steering**. *Y. Qin, D. Cheng, J. Liu, Y. Ding*. November 2026. [arXiv:2611.21905](https://arxiv.org/abs/2611.21905)
 - **Alloy: A Multi-Material Physics Engine for Robot Learning**. *P. Gupta, D. Rohilla*. November 2026. [arXiv:2611.16312](https://arxiv.org/abs/2611.16312)
@@ -119,7 +122,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 - **Co-Design of Soft Gripper with Neural Physics**. *S. Yi, X. Bai, A. Singh, J. Ye, M. T. Tolley, X. Wang*. May 2025. [arXiv:2505.20404](https://arxiv.org/abs/2505.20404)
 - **MAGIC: Motion-Aware Generative Inference via Confidence-Guided LLM**. *S. Meng, Y. Luo, P. Liu*. May 2025. [arXiv:2505.16456](https://arxiv.org/abs/2505.16456)
 - **NavBench: A Unified Robotics Benchmark for Reinforcement Learning-Based Autonomous Navigation**. *M. El-Hariry, A. Richard, R. M. Castan, L. F. W. Batista, M. Geist, C. Pradalier, M. Olivares-Mendez*. May 2025. [arXiv:2505.14526](https://arxiv.org/abs/2505.14526)
-- **FOCI: Trajectory Optimization on Gaussian Splats**. *M. G. Andreu, M. Wilder-Smith, V. Klemm, V. Patil, J. Tordesillas, M. Hutter*. May 2025. [arXiv:2505.08510](https://arxiv.org/abs/2505.08510)
+- **FOCI: Trajectory Optimization on Gaussian Splats**. *M. Gomez Andreu, M. Wilder-Smith, V. Klemm, V. Patil, J. Tordesillas, M. Hutter*. May 2025. [arXiv:2505.08510](https://arxiv.org/abs/2505.08510)
 - **Dynamic Robot Tool Use with Vision Language Models**. *N. Trupin, Z. Wang, A. H. Qureshi*. May 2025. [arXiv:2505.01399](https://arxiv.org/abs/2505.01399)
 - **AI-Enhanced Automatic Design of Efficient Underwater Gliders**. *P. Y. Chen, P. Ma, N. Hagemann, J. Romanishin, W. Wang, D. Rus, W. Matusik*. April 2025. [arXiv:2505.00222](https://arxiv.org/abs/2505.00222)
 - **Dexonomy: Synthesizing All Dexterous Grasp Types in a Grasp Taxonomy**. *J. Chen, Y. Ke, L. Peng, H. Wang*. April 2025. [arXiv:2504.18829](https://arxiv.org/abs/2504.18829)
