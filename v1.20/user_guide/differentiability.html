@@ -8,7 +8,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>Differentiability &#8212; Warp 1.20.0rc3</title>
+    <title>Differentiability &#8212; Warp 1.20.0</title>
   
   
   
@@ -64,14 +64,14 @@
 
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="Forward-Mode Jets" href="forward_mode_jets.html" />
+    <link rel="next" title="Forward-mode jets" href="forward_mode_jets.html" />
     <link rel="prev" title="Runtime" href="runtime.html" />
 
 
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.20.0rc3" />
+  <meta name="docsearch:version" content="1.20.0" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -148,11 +148,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0rc3 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0rc3 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.20.0rc3</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a></div>
     
@@ -292,11 +292,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0rc3 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0rc3 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.20.0rc3</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a>
 
@@ -398,7 +398,7 @@
 <li class="toctree-l1"><a class="reference internal" href="basics.html">Basics</a></li>
 <li class="toctree-l1"><a class="reference internal" href="runtime.html">Runtime</a></li>
 <li class="toctree-l1 current active has-children"><a aria-current="page" class="current reference internal" href="#">Differentiability</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="forward_mode_jets.html">Forward-Mode Jets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="forward_mode_jets.html">Forward-mode jets</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="programming_model.html">Programming Model</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -560,9 +560,9 @@
 The backward version uses reverse-mode automatic differentiation to compute gradients of loss
 functions that can be back propagated to machine learning frameworks like PyTorch. Reverse mode
 works well for computing the gradient of a scalar loss with respect to many inputs.</p>
-<p>For local Jacobians, directional derivatives, or local Hessians involving a small, fixed number
-of inputs, see the experimental <a class="reference internal" href="forward_mode_jets.html"><span class="doc">Forward-Mode Jets</span></a> guide. The <a class="reference internal" href="forward_mode_jets.html#jets-when-to-use"><span class="std std-ref">When to Use Jets</span></a>
-section compares the two approaches.</p>
+<p>Warp also provides experimental <a class="reference internal" href="forward_mode_jets.html"><span class="doc">forward-mode jets</span></a> for local Jacobians,
+directional derivatives, and Hessians. See <a class="reference internal" href="#choosing-a-differentiation-tool"><span class="std std-ref">Choosing a Differentiation Tool</span></a> for which tool
+fits each kind of derivative.</p>
 <p>Arrays that participate in the chain of computation which require gradients must be created with <code class="docutils literal notranslate"><span class="pre">requires_grad=True</span></code>, for example:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">a</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1024</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 </pre></div>
@@ -602,6 +602,55 @@ where each element is written at most once.</p>
 </div>
 <p>If you wish to reuse the same buffers for multiple backward passes,
 you should first zero the input gradients using <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape.zero" title="warp.Tape.zero"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Tape.zero()</span></code></a>.</p>
+<section id="choosing-a-differentiation-tool">
+<span id="id2"></span><h2>Choosing a Differentiation Tool<a class="headerlink" href="#choosing-a-differentiation-tool" title="Link to this heading">#</a></h2>
+<p>A <em>local</em> derivative is the derivative of one piece of the computation, such as a single element, constraint, or
+function call, with respect to that piece’s inputs. A <em>global</em> derivative covers the whole computation, such as the
+gradient of a loss with respect to the full simulation state. The cost of forward mode grows with the number of input
+directions and the cost of reverse mode with the number of outputs, so reverse mode suits the gradient of a scalar
+loss. <a class="reference internal" href="forward_mode_jets.html"><span class="doc">Forward-mode jets</span></a> fix the number of directions at compile time, which suits local
+derivatives of pieces with few inputs.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Task</p></th>
+<th class="head"><p>Suggested tool</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Global gradient</p></td>
+<td><p><a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape" title="warp.Tape"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Tape</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p>Local gradient</p></td>
+<td><p><a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p>Local Jacobian</p></td>
+<td><p><a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p>Vector-Jacobian product</p></td>
+<td><p>Pass the weights as output adjoints with <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape" title="warp.Tape"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Tape</span></code></a>, or use <a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a> on a
+scalar function that takes the dot product of the outputs with the weights.</p></td>
+</tr>
+<tr class="row-even"><td><p>Jacobian-vector product</p></td>
+<td><p><a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a> with <code class="docutils literal notranslate"><span class="pre">directional()</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Local Hessian</p></td>
+<td><p><a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace2</span></code></a> for a small, dense Hessian. For larger widths, consider
+<a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a> over a width-1 <a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p>Hessian-vector product</p></td>
+<td><p><a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a> over a width-1 <a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p>Global sparse Jacobian or Hessian</p></td>
+<td><p>Compute each local block with <a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace2</span></code></a> and scatter
+it into the global matrix when the contributions are local.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a> and <a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace2</span></code></a> are experimental and subject to change without a
+formal deprecation cycle. To compare approaches on a representative workload, use the timing methods in
+<a class="reference internal" href="execution_and_performance/profiling.html"><span class="doc">Profiling</span></a>.</p>
+</section>
 <section id="array-overwrites">
 <h2>Array Overwrites<a class="headerlink" href="#array-overwrites" title="Link to this heading">#</a></h2>
 <p>To correctly compute gradients, automatic differentiation frameworks must store the intermediate results of
@@ -914,12 +963,14 @@ in a single pass.</p>
 the Jacobian of an arbitrary sequence of transformations between input and output buffers.</p>
 <div class="admonition seealso">
 <p class="admonition-title">See also</p>
-<p>Reverse mode has no second-order tape. For the local Hessian of a small energy, see <a class="reference internal" href="forward_mode_jets.html#forward-mode-jets"><span class="std std-ref">Forward-Mode Jets</span></a>.</p>
+<p>For a local Jacobian with a small, fixed number of inputs, <a class="reference internal" href="forward_mode_jets.html#forward-mode-jets"><span class="std std-ref">Forward-mode jets</span></a> carry every input
+direction through one forward pass. Reverse mode has no second-order tape, so jets also give the local Hessian of
+a small energy.</p>
 </div>
 </section>
 </section>
 <section id="custom-gradient-functions">
-<span id="id2"></span><h2>Custom Gradient Functions<a class="headerlink" href="#custom-gradient-functions" title="Link to this heading">#</a></h2>
+<span id="id3"></span><h2>Custom Gradient Functions<a class="headerlink" href="#custom-gradient-functions" title="Link to this heading">#</a></h2>
 <p>Warp supports custom gradient function definitions for user-defined Warp functions.
 This allows users to define code that should replace the automatically generated derivatives.</p>
 <p>To differentiate a function <span class="math notranslate nohighlight">\(h(x) = f(g(x))\)</span> that has a nested call to function <span class="math notranslate nohighlight">\(g(x)\)</span>, the chain rule is evaluated in the automatic differentiation of <span class="math notranslate nohighlight">\(h(x)\)</span>:</p>
@@ -929,8 +980,8 @@ This allows users to define code that should replace the automatically generated
 <span class="math notranslate nohighlight">\(\color{green}{g(x)}\)</span>, which we refer to as “replay” function (that matches the original function definition by default),
 and its derivative <span class="math notranslate nohighlight">\(\color{blue}{g^\prime(x)}\)</span>, referred to as “grad”.</p>
 <p>Both the replay and the grad implementations can be customized by the user. They are defined as follows:</p>
-<div class="pst-scrollable-table-container"><table class="table" id="id8">
-<caption><span class="caption-text">Customizing the replay and grad versions of function <code class="docutils literal notranslate"><span class="pre">myfunc</span></code></span><a class="headerlink" href="#id8" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id9">
+<caption><span class="caption-text">Customizing the replay and grad versions of function <code class="docutils literal notranslate"><span class="pre">myfunc</span></code></span><a class="headerlink" href="#id9" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 100.0%" />
 </colgroup>
@@ -1469,7 +1520,7 @@ via the <a class="reference internal" href="../api_reference/_generated/warp.aut
 </div>
 </section>
 <section id="visualizing-computation-graphs">
-<span id="id3"></span><h3>Visualizing Computation Graphs<a class="headerlink" href="#visualizing-computation-graphs" title="Link to this heading">#</a></h3>
+<span id="id4"></span><h3>Visualizing Computation Graphs<a class="headerlink" href="#visualizing-computation-graphs" title="Link to this heading">#</a></h3>
 <p>Computing gradients via automatic differentiation can be error-prone, where arrays sometimes miss the <code class="docutils literal notranslate"><span class="pre">requires_grad</span></code> setting, or the wrong arrays are passed between kernels. To help debug gradient computations, Warp provides a
 <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape.visualize" title="warp.Tape.visualize"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Tape.visualize()</span></code></a> method that generates a graph visualization of the kernel launches recorded on the tape in the <a class="reference external" href="https://graphviz.org/">GraphViz</a> dot format.
 The visualization shows how the Warp arrays are used as inputs and outputs of the kernel launches.</p>
@@ -1528,7 +1579,7 @@ are shown as ellipses, where gray ellipses indicate arrays that do not require g
 </div>
 </section>
 <section id="array-overwrite-tracking">
-<span id="id5"></span><h3>Array Overwrite Tracking<a class="headerlink" href="#array-overwrite-tracking" title="Link to this heading">#</a></h3>
+<span id="id6"></span><h3>Array Overwrite Tracking<a class="headerlink" href="#array-overwrite-tracking" title="Link to this heading">#</a></h3>
 <p>It is a common mistake to inadvertently overwrite an array that participates in the computation graph. For example:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">with</span> <span class="n">wp</span><span class="o">.</span><span class="n">Tape</span><span class="p">()</span> <span class="k">as</span> <span class="n">tape</span><span class="p">:</span>
 
@@ -1640,7 +1691,7 @@ it is marked as having been read from. Later, if the same array is passed to a k
 </section>
 </section>
 <section id="limitations-and-workarounds">
-<span id="id6"></span><h2>Limitations and Workarounds<a class="headerlink" href="#limitations-and-workarounds" title="Link to this heading">#</a></h2>
+<span id="id7"></span><h2>Limitations and Workarounds<a class="headerlink" href="#limitations-and-workarounds" title="Link to this heading">#</a></h2>
 <p>Warp uses a source-code transformation approach to auto-differentiation.
 In this approach, the backwards pass must keep a record of intermediate values computed during the forward pass.
 This imposes some restrictions on what kernels can do if they are to remain differentiable.</p>
@@ -1682,7 +1733,7 @@ then be safely updated with in-place addition or subtraction (<code class="docut
 will invalidate gradient computations related to the vector, matrix, or quaternion.</p>
 </section>
 <section id="dynamic-loops">
-<span id="id7"></span><h3>Dynamic Loops<a class="headerlink" href="#dynamic-loops" title="Link to this heading">#</a></h3>
+<span id="id8"></span><h3>Dynamic Loops<a class="headerlink" href="#dynamic-loops" title="Link to this heading">#</a></h3>
 <p>Currently, dynamic loops are not replayed or unrolled in the backward pass, meaning intermediate values that are
 meant to be computed in the loop and may be necessary for adjoint calculations are not updated.</p>
 <p>In the following example, the correct gradient is computed because the <code class="docutils literal notranslate"><span class="pre">x</span></code> array adjoints do not depend on intermediate values of <code class="docutils literal notranslate"><span class="pre">sum</span></code>:</p>
@@ -1941,7 +1992,7 @@ depends on them to the caller.</p>
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">Forward-Mode Jets</p>
+        <p class="prev-next-title">Forward-mode jets</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
@@ -1966,6 +2017,7 @@ depends on them to the caller.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-a-differentiation-tool">Choosing a Differentiation Tool</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#array-overwrites">Array Overwrites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#copying-is-differentiable">Copying is Differentiable</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#jacobians">Jacobians</a><ul class="nav section-nav flex-column">
