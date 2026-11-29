@@ -10,9 +10,9 @@ The backward version uses reverse-mode automatic differentiation to compute grad
 functions that can be back propagated to machine learning frameworks like PyTorch. Reverse mode
 works well for computing the gradient of a scalar loss with respect to many inputs.
 
-For local Jacobians, directional derivatives, or local Hessians involving a small, fixed number
-of inputs, see the experimental :doc:`forward_mode_jets` guide. The :ref:`jets_when_to_use`
-section compares the two approaches.
+Warp also provides experimental :doc:`forward-mode jets <forward_mode_jets>` for local Jacobians,
+directional derivatives, and Hessians. See :ref:`choosing_a_differentiation_tool` for which tool
+fits each kind of derivative.
 
 Arrays that participate in the chain of computation which require gradients must be created with ``requires_grad=True``, for example::
 
@@ -52,6 +52,47 @@ create it with ``retain_grad=True``::
 
 If you wish to reuse the same buffers for multiple backward passes,
 you should first zero the input gradients using :meth:`Tape.zero()`.
+
+.. _choosing_a_differentiation_tool:
+
+Choosing a Differentiation Tool
+###############################
+
+A *local* derivative is the derivative of one piece of the computation, such as a single element, constraint, or
+function call, with respect to that piece's inputs. A *global* derivative covers the whole computation, such as the
+gradient of a loss with respect to the full simulation state. The cost of forward mode grows with the number of input
+directions and the cost of reverse mode with the number of outputs, so reverse mode suits the gradient of a scalar
+loss. :doc:`Forward-mode jets <forward_mode_jets>` fix the number of directions at compile time, which suits local
+derivatives of pieces with few inputs.
+
+.. list-table::
+    :header-rows: 1
+
+    * - Task
+      - Suggested tool
+    * - Global gradient
+      - :class:`wp.Tape <Tape>`
+    * - Local gradient
+      - :func:`wp.grad <grad>`
+    * - Local Jacobian
+      - :func:`wp.JetSpace <JetSpace>`
+    * - Vector-Jacobian product
+      - Pass the weights as output adjoints with :class:`wp.Tape <Tape>`, or use :func:`wp.grad <grad>` on a
+        scalar function that takes the dot product of the outputs with the weights.
+    * - Jacobian-vector product
+      - :func:`wp.JetSpace <JetSpace>` with ``directional()``
+    * - Local Hessian
+      - :func:`wp.JetSpace2 <JetSpace2>` for a small, dense Hessian. For larger widths, consider
+        :func:`wp.grad <grad>` over a width-1 :func:`wp.JetSpace <JetSpace>`.
+    * - Hessian-vector product
+      - :func:`wp.grad <grad>` over a width-1 :func:`wp.JetSpace <JetSpace>`
+    * - Global sparse Jacobian or Hessian
+      - Compute each local block with :func:`wp.JetSpace <JetSpace>` or :func:`wp.JetSpace2 <JetSpace2>` and scatter
+        it into the global matrix when the contributions are local.
+
+:func:`wp.JetSpace <JetSpace>` and :func:`wp.JetSpace2 <JetSpace2>` are experimental and subject to change without a
+formal deprecation cycle. To compare approaches on a representative workload, use the timing methods in
+:doc:`execution_and_performance/profiling`.
 
 
 Array Overwrites
@@ -396,7 +437,9 @@ the Jacobian of an arbitrary sequence of transformations between input and outpu
 
 .. seealso::
 
-    Reverse mode has no second-order tape. For the local Hessian of a small energy, see :ref:`forward_mode_jets`.
+    For a local Jacobian with a small, fixed number of inputs, :ref:`forward_mode_jets` carry every input
+    direction through one forward pass. Reverse mode has no second-order tape, so jets also give the local Hessian of
+    a small energy.
 
 .. _custom-gradient-functions:
 
