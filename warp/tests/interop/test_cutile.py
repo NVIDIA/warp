@@ -636,7 +636,7 @@ class TestCutileDeclaration(unittest.TestCase):
             with self.assertRaisesRegex(TypeError, pattern):
                 wpct.export_func(bad)
         # builtins are wp.Function objects too, but have no Python body to package
-        with self.assertRaisesRegex(TypeError, "'length' is a Warp builtin"):
+        with self.assertRaisesRegex(TypeError, "'length' is a Warp built-in function"):
             wpct.export_func(wp.length)
 
         # default values cannot be honored (every argument is passed at the call site)
@@ -759,7 +759,7 @@ def test_call_site_mistakes_reported_at_trace(test, device):
         x = ct.load(xs, (0,), shape=(NUM_THREADS,))
         ct.store(out, (0,), wp_blend(x, 1.0))
 
-    assert_trace_error(r"'y'.*TILE \* 4.*got 1\.0", number_for_vec3_cutile_kernel)
+    assert_trace_error(r"'y'.*TILE_SIZE \* 4.*got 1\.0", number_for_vec3_cutile_kernel)
 
     @ct.kernel(num_worker_warps=NUM_WARPS)
     def undeclared_length_cutile_kernel(xs, ys, out):
