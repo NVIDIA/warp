@@ -854,7 +854,7 @@ void apic_record_bsr_transpose(
         return;
     // Snapshot the padded destination's row-capacity offsets (read-only input
     // the padded transpose never writes) so replay can restore them; compact
-    // destinations recompute the offsets and append no tail (GH-1587).
+    // destinations recompute the offsets and append no tail.
     uint32_t tail_bytes = (padded_capacity_offsets && padded_capacity_offset_count > 0)
         ? static_cast<uint32_t>(padded_capacity_offset_count) * static_cast<uint32_t>(sizeof(int32_t))
         : 0;
@@ -3465,7 +3465,7 @@ static bool apic_cpu_replay_stream(
             // Restore the padded destination's row-capacity offsets recorded at
             // capture time, so replay reconstructs the destination even if the
             // caller reset its offsets buffer before capture_launch. Compact
-            // transposes recompute the offsets and carry no tail (GH-1587).
+            // transposes recompute the offsets and carry no tail.
             // This must happen before sizing the destination spans below: the
             // recorded tail, not the (possibly reset) live offsets, is the
             // authoritative capacity layout.

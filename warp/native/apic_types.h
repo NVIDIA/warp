@@ -529,8 +529,8 @@ struct APICBsrFromTripletsRecord {
 // never writes it, so a ``col_count + 1`` int32 snapshot of that capacity is
 // appended after the fixed record (format version >= 14). Replay restores it
 // into the destination offsets before executing, so the captured graph rebuilds
-// the destination even if the caller reset its offsets buffer before replay
-// (GH-1587). Compact destinations recompute the offsets and append no tail.
+// the destination even if the caller reset its offsets buffer before replay.
+// Compact destinations recompute the offsets and append no tail.
 struct APICBsrTransposeRecord {
     APICOpHeader header;  // op_type = APIC_OP_BSR_TRANSPOSE
     int32_t row_count;

@@ -868,7 +868,7 @@ static bool apic_replay_ops_into_cuda_capture(
                 : nullptr;
             // The transposed-columns span is the destination's capacity
             // (t_offsets[col_count]), which is device memory that must NOT be
-            // dereferenced here during the active rebuild capture (GH-1431), and
+            // dereferenced here during the active rebuild capture, and
             // which may be smaller than the source's nnz upper bound. Resolve it
             // with a minimal span; the device transpose bounds its own accesses
             // by the capacity offsets. The block-index buffer doubles as CUB

@@ -1204,7 +1204,7 @@ static int load_obj_buffer(std::unique_ptr<llvm::MemoryBuffer> buffer, const cha
                 SYMBOL(log2f), SYMBOL_T(log2, double (*)(double)), SYMBOL(log10f), SYMBOL_T(log10, double (*)(double)),
                 SYMBOL(expf), SYMBOL_T(exp, double (*)(double)),
                 // LLVM may simplify power-of-two pow calls to exp2, then simplify exp2 with an integer-valued
-                // exponent to ldexp. The JIT must resolve both libcall families (GH-1562).
+                // exponent to ldexp. The JIT must resolve both libcall families.
                 SYMBOL(exp2f), SYMBOL_T(exp2, double (*)(double)), SYMBOL(ldexpf),
                 SYMBOL_T(ldexp, double (*)(double, int)), SYMBOL(sqrtf), SYMBOL_T(sqrt, double (*)(double)),
                 SYMBOL(cbrtf), SYMBOL_T(cbrt, double (*)(double)), SYMBOL(powf),

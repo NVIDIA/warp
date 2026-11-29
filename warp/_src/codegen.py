@@ -9001,7 +9001,7 @@ def codegen_kernel(kernel, device, options):
     if device == "cpu":
         args_struct = f"struct wp_args_{kernel.get_mangled_name()} {{\n"
         # Field names use the emitted var_ names so that argument names that are
-        # C++ keywords or macros, such as `new` or `NAN`, stay valid (GH-2427).
+        # C++ keywords or macros, such as `new` or `NAN`, stay valid.
         for i in adj.args:
             args_struct += f"    {i.ctype()} {i.emit()};\n"
         args_struct += "};\n"

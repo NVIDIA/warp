@@ -1311,7 +1311,7 @@ def vector(length, dtype):
         def __getitem__(self, key):
             if isinstance(key, int):
                 if warp.config.legacy_scalar_return_types:
-                    # Legacy path before addressing GH-905.
+                    # Pre-1.12 behavior: return a Python built-in scalar for every dtype.
                     return vec_t.scalar_export(super().__getitem__(key))
 
                 value = vec_t.scalar_export(super().__getitem__(key))
@@ -1809,7 +1809,7 @@ def matrix(shape, dtype):
                     col = key[1] + self._shape_[1] if key[1] < 0 else key[1]
 
                     if warp.config.legacy_scalar_return_types:
-                        # Legacy path before addressing GH-905.
+                        # Pre-1.12 behavior: return a Python built-in scalar for every dtype.
                         return mat_t.scalar_export(super().__getitem__(row * self._shape_[1] + col))
 
                     value = mat_t.scalar_export(super().__getitem__(row * self._shape_[1] + col))

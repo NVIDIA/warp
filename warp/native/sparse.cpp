@@ -202,7 +202,7 @@ bool apic_capture_bsr_transpose(
     // For a padded destination, transposed_bsr_offsets holds the fixed row-capacity
     // layout (a read-only input the transpose never writes). Snapshot it so replay
     // can restore it even if the caller resets the destination offsets before
-    // capture_launch (GH-1587). For a compact destination it is an output the
+    // capture_launch. For a compact destination it is an output the
     // transpose recomputes, so no snapshot is taken.
     const bool padded = transposed_bsr_row_counts != nullptr;
     // The transpose touches transposed_bsr_columns only within the destination's

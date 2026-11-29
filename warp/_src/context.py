@@ -881,7 +881,7 @@ def extract_return_value(value_type: type, value_ctype: type, ret: Any) -> Any:
         return ret
 
     if warp.config.legacy_scalar_return_types:
-        # Legacy path before addressing GH-905.
+        # Pre-1.12 behavior: return a Python built-in scalar for every dtype.
         if value_type is warp._src.types.float16:
             return warp._src.types.half_bits_to_float(ret.value)
         if value_type is warp._src.types.bfloat16:

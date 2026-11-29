@@ -461,7 +461,7 @@ def _run_foreign_capture_scan(test, device, register_with_warp, conditional):
 
 
 def test_array_scan_temp_storage_foreign_capture(test, device):
-    """Verify a scan in a capture that Warp did not start and does not know about (GH-2247)."""
+    """Verify a scan in a capture that Warp did not start and does not know about."""
     _run_foreign_capture_scan(test, device, register_with_warp=False, conditional=False)
 
 
@@ -476,7 +476,7 @@ def test_array_scan_temp_storage_foreign_capture_while(test, device):
 
 
 def test_array_scan_temp_storage_capture_if(test, device):
-    """Verify a scan with caller-provided storage in both branches of a ``wp.capture_if`` (GH-2247)."""
+    """Verify a scan with caller-provided storage in both branches of a ``wp.capture_if``."""
     if not wp.is_conditional_graph_supported():
         test.skipTest("Conditional graph nodes not supported")
 
@@ -505,8 +505,8 @@ def test_array_scan_temp_storage_capture_if(test, device):
 def test_array_scan_temp_storage_capture_while_multiple_scans(test, device):
     """Verify several scans of mixed types and sizes sharing one buffer across loop iterations.
 
-    Mirrors the use case in GH-2247: a solver step in a conditional body that
-    runs several exclusive scans on preallocated scratch.
+    Mirrors a solver step in a conditional body that runs several exclusive
+    scans on preallocated scratch.
     """
     if not wp.is_conditional_graph_supported():
         test.skipTest("Conditional graph nodes not supported")

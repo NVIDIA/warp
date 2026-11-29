@@ -507,7 +507,7 @@ class BsrMatrix(Generic[_BlockType]):
         # restore them on replay: the padded transpose reads these offsets as
         # capacity but never writes them, and the native graph re-reads the live
         # buffer, so a caller that resets the destination offsets before replay
-        # would otherwise lose the capacity layout (GH-1587). CUDA only -- the
+        # would otherwise lose the capacity layout. CUDA only -- the
         # CPU byte-stream replay restores the capacity from the record instead.
         # Must run outside a capture so the snapshot is a stable (non
         # graph-scoped) allocation.
@@ -2990,7 +2990,7 @@ def bsr_set_transpose(
             apic_capture.track_array(status)
             # On CUDA the captured graph re-reads the destination capacity offsets
             # in place at replay, so restore them from a stable snapshot before the
-            # transpose runs (GH-1587). The CPU byte-stream replay restores the
+            # transpose runs. The CPU byte-stream replay restores the
             # capacity from the recorded op and needs no such copy.
             if not dest.device.is_cpu:
                 restore_capacity = dest._capacity_snapshot_if_any()

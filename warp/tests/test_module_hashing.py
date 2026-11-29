@@ -557,10 +557,10 @@ class TestModuleHashing(unittest.TestCase):
         hasher = ModuleHasher((artifact_order_kernel,), options)
         builder = ModuleBuilder(module, options, hasher=hasher)
 
-        builder.ltoirs_decl["zulu"] = "void issue_1738_zulu();"
-        builder.ltoirs_decl["alpha"] = "void issue_1738_alpha();"
+        builder.ltoirs_decl["zulu"] = "void lto_decl_zulu();"
+        builder.ltoirs_decl["alpha"] = "void lto_decl_alpha();"
         source = builder.codegen("cuda")
-        self.assertLess(source.index("issue_1738_alpha"), source.index("issue_1738_zulu"))
+        self.assertLess(source.index("lto_decl_alpha"), source.index("lto_decl_zulu"))
 
         builder.ltoirs["zulu"] = b"zulu-lto"
         builder.ltoirs["alpha"] = b"alpha-lto"

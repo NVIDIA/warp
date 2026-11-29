@@ -1454,7 +1454,7 @@ static void apic_capture_bsr_transpose_device(
     // transposed_bsr_offsets is a device buffer holding the padded capacity (for
     // padded destinations) that the live CUDA replay re-reads in place, so no
     // host-side capacity snapshot is recorded here (unlike the CPU path, which
-    // snapshots it for byte-stream replay -- GH-1587).
+    // snapshots it for byte-stream replay).
     //
     // transposed_bsr_columns spans the destination's capacity, which is also
     // device-resident (transposed_bsr_offsets[col_count]) and cannot be read

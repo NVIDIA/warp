@@ -5173,7 +5173,7 @@ size_t wp_cuda_compile_program(
 
                 // nvJitLink's default optimizing link can fail on device-debug
                 // LTO-IR for targets older than sm_100 with "Symbol name with
-                // unsupported characters" (GH-2249). Linking without
+                // unsupported characters". Linking without
                 // optimization works but is much slower, so only fall back
                 // to it after a failure. The retry passes -g with -O0 so that
                 // nvJitLink generates debug information for the linked code

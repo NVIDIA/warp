@@ -174,7 +174,7 @@ def test_save_load_array_scan_temp_storage(test, device):
 
 
 def test_save_load_array_scan_temp_storage_capture_while(test, device):
-    """Scans in a conditional body must not allocate when a loaded CUDA graph is rebuilt (GH-2247)."""
+    """Scans in a conditional body must not allocate when a loaded CUDA graph is rebuilt."""
     _save_load_array_scan_temp_storage(test, device, conditional=True)
 
 
