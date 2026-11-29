@@ -2601,8 +2601,11 @@ graphs replay them from current inputs: kernel launches (forward, adjoint, and r
 <a class="reference internal" href="../api_reference/_generated/warp.capture_if.html#warp.capture_if" title="warp.capture_if"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_if()</span></code></a> / <a class="reference internal" href="../api_reference/_generated/warp.capture_while.html#warp.capture_while" title="warp.capture_while"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_while()</span></code></a>
 conditionals. Unlike the CPU path, CUDA host code for these helper operations
 issues CUDA operations while CUDA stream capture is active so the driver
-records graph nodes. No GPU reduction executes during capture; GPU work begins
-only when the graph is launched.</p>
+records graph nodes. No recorded GPU reduction executes during capture; recorded
+GPU work begins only when the graph is launched. Work issued during the capture on
+a stream that isn’t part of it, such as inside
+<code class="docutils literal notranslate"><span class="pre">wp.ScopedStream(stream,</span> <span class="pre">sync_enter=False)</span></code>, runs once at capture time and is in
+neither the live graph nor the saved one.</p>
 <p>The graph-capturable <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mm.html#warp.sparse.bsr_mm" title="warp.sparse.bsr_mm"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_mm()</span></code></a> forms are
 also saveable with APIC: use <code class="docutils literal notranslate"><span class="pre">topology=&quot;masked&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">reuse_topology=True</span></code>,
 <code class="docutils literal notranslate"><span class="pre">max_new_nnz</span></code>, or padded topology with supplied work arrays. The default compact
