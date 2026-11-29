@@ -574,7 +574,7 @@ the device, so pass <code class="docutils literal notranslate"><span class="pre"
 makes the call capturable in a CUDA graph. Validation is skipped during graph
 capture regardless. Without validation, a point set that is empty yields a box with
 non-finite extents instead of an error.</p></li>
-<li><p><strong>device</strong> (<a class="reference internal" href="warp.DeviceLike.html#warp.DeviceLike" title="warp.DeviceLike"><em>DeviceLike</em></a><em> | </em><em>None</em>) – Device on which to run. Defaults to the device of <code class="docutils literal notranslate"><span class="pre">points</span></code>.</p></li>
+<li><p><strong>device</strong> (<a class="reference internal" href="warp.DeviceLike.html#warp.DeviceLike" title="warp.DeviceLike"><em>DeviceLike</em></a>) – Device on which to run. Defaults to the device of <code class="docutils literal notranslate"><span class="pre">points</span></code>.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -620,7 +620,7 @@ For a very large number of shapes, call this function on groups of them.</p>
 <li><p><strong>num_spin_samples</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>)</p></li>
 <li><p><strong>max_points_per_shape</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>)</p></li>
 <li><p><strong>validate</strong> (<a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><em>bool</em></a>)</p></li>
-<li><p><strong>device</strong> (<a class="reference internal" href="warp.DeviceLike.html#warp.DeviceLike" title="warp.DeviceLike"><em>DeviceLike</em></a><em> | </em><em>None</em>)</p></li>
+<li><p><strong>device</strong> (<a class="reference internal" href="warp.DeviceLike.html#warp.DeviceLike" title="warp.DeviceLike"><em>DeviceLike</em></a>)</p></li>
 </ul>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
