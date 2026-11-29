@@ -5137,7 +5137,9 @@ class array(Array[DType, NDim]):
 
         Returns this array unchanged if it is already on the device and ``requires_grad`` is
         ``None`` or matches the array's current state. Otherwise returns a copy, and this array
-        is not modified.
+        is not modified. The copy is made with ``warp.clone()``, so it is subject to the same
+        restrictions as ``warp.copy()``; for example, copying a non-contiguous CUDA array is not
+        supported during APIC capture.
         """
         device = warp.get_device(device)
         if self.device == device and (requires_grad is None or builtins.bool(requires_grad) == self.requires_grad):
