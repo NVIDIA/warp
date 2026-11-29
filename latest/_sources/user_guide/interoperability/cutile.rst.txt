@@ -3,7 +3,7 @@
 cuTile Python Interoperability
 ==============================
 
-.. versionadded:: 1.21.0
+.. versionadded:: 1.20.0
 
 .. admonition:: Experimental
 
