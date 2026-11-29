@@ -31,7 +31,12 @@ class _ConfigModule(_types.ModuleType):
             )
         if name == "deterministic" and not isinstance(value, DeterministicMode):
             raise ValueError(f"warp.config.deterministic must be a warp.DeterministicMode value, got {value!r}")
+        previous = self.__dict__.get(name)
         super().__setattr__(name, value)
+        if name == "enable_array_function_overrides" and bool(previous) != bool(value):
+            from warp._src.function_dispatch import set_function_overrides_enabled  # noqa: PLC0415
+
+            set_function_overrides_enabled(bool(value))
 
 
 def _install_config_module_hooks() -> None:
@@ -84,7 +89,7 @@ Note: Strict and checked modes impact performance.
 """
 
 
-version: str = "1.20.0.dev0"
+version: str = "1.21.0.dev0"
 """Warp version string"""
 
 verify_fp: bool = False
@@ -113,6 +118,33 @@ Prints information about each kernel launch including:
 - Target device
 
 Note: Enabling this flag impacts performance.
+"""
+
+enable_array_function_overrides: bool = False
+"""Enable ``__warp_function__`` overrides for supported Warp host APIs.
+
+This setting controls host Python APIs, such as :func:`warp.launch` and
+:func:`warp.copy`; it does not change ``@wp.func`` definitions or
+``wp.Function`` overload resolution. The hook name follows PyTorch's
+``__torch_function__`` and NumPy's ``__array_function__`` conventions.
+
+Enable this at startup, before saving or importing aliases of Warp APIs.
+This includes importing integrations that cache or wrap Warp functions.
+Applications that never enable it call the original functions directly, including
+array initialization, without forwarding wrappers or per-call flag checks.
+See :doc:`/user_guide/interoperability/array_function_overrides` for coverage and protocol details.
+
+Changing this process-wide setting switches registered bindings in loaded Warp
+modules and the native array initializer. Aliases saved before activation keep
+their native outer entry points, which may still call wrapped helpers internally.
+Aliases saved while enabled retain their wrapper and honor subsequent flag
+changes. Change the setting only between tracing sessions, without concurrent calls.
+
+Hooks can delegate directly: overrides are automatically suppressed in the current
+execution context while a hook or native implementation runs. Graph replay and
+saved launch-command execution bypass the protocol.
+
+Note: Enabling this flag impacts performance even when no operand defines a hook.
 """
 
 mode: str = "release"
@@ -255,15 +287,18 @@ This setting can be overridden at the module level by setting the ``"compile_tim
 enable_backward: bool = True
 """Enable compilation of kernel backward passes.
 
-This setting can be overridden at the module level by setting the ``"enable_backward"`` module option.
+This setting can be overridden at the module level by setting the ``"enable_backward"`` module option,
+and for a single kernel by the ``@wp.kernel(enable_backward=...)`` argument.
 """
 
 enable_cpu_blocks: bool = False
 """Enable experimental CPU kernel launches with more than one logical thread per block.
 
-When ``False``, CPU launch block dimensions greater than one resolve to one,
-preserving the historical CPU execution model. When ``True``, explicit CPU
-block dimensions from 2 through 1024 run with cooperative fibers.
+When ``False``, CPU launches use one logical thread per block, preserving the
+historical CPU execution model. When ``True``, omitted or non-positive block
+dimensions default to 256, and block dimensions from 2 through 1024 run with
+cooperative fibers. Pass ``block_dim=1`` explicitly to use one logical thread
+per block with this setting enabled.
 """
 
 default_grid_stride: bool = True

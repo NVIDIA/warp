@@ -124,6 +124,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.deterministic.test_deterministic_scatter import TestDeterministicScatter
     from warp.tests.fem.test_fem_constrained_space import TestFemConstrainedSpace
     from warp.tests.fem.test_fem_dirichlet import TestFemDirichlet
+    from warp.tests.fem.test_fem_energy_differentiation import TestFemEnergyDifferentiation
     from warp.tests.fem.test_fem_examples import TestFemDiffusionExamples, TestFemExamples
     from warp.tests.fem.test_fem_field import TestFemField
     from warp.tests.fem.test_fem_fp64 import TestFemFp64
@@ -135,19 +136,30 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.fem.test_fem_shape import TestFemShape
     from warp.tests.geometry.test_bvh import TestBvh
     from warp.tests.geometry.test_delaunay import TestDelaunay
+    from warp.tests.geometry.test_geometry_obb import TestGeometryOBB
     from warp.tests.geometry.test_hash_grid import TestHashGrid
+    from warp.tests.geometry.test_intersect_aabb import TestIntersectAABB
+    from warp.tests.geometry.test_intersect_tri import TestIntersectTri
     from warp.tests.geometry.test_marching_cubes import TestMarchingCubes
     from warp.tests.geometry.test_mesh import TestMesh
+    from warp.tests.geometry.test_mesh_intersect_hash import TestMeshIntersectHash
     from warp.tests.geometry.test_mesh_query_aabb import TestMeshQueryAABBMethods
     from warp.tests.geometry.test_mesh_query_point import TestMeshQueryPoint
     from warp.tests.geometry.test_mesh_query_ray import TestMeshQueryRay
+    from warp.tests.geometry.test_self_intersect_tri_tri import TestSelfIntersectTriTri
     from warp.tests.geometry.test_sparse_marching_cubes import TestSparseMarchingCubes
     from warp.tests.geometry.test_surface_nets import TestSurfaceNets
     from warp.tests.geometry.test_swept_volume import TestSweptVolume
     from warp.tests.geometry.test_volume import TestVolume
     from warp.tests.geometry.test_volume_validation import TestVolumeValidation
     from warp.tests.geometry.test_volume_write import TestVolumeWrite
+    from warp.tests.interop.test_cutile import (
+        TestCutileDeclaration,
+        TestCutileHelpers,
+        TestCutileKernels,
+    )
     from warp.tests.interop.test_dlpack import TestDLPack
+    from warp.tests.interop.test_function_dispatch_interop import TestFunctionDispatchInterop
     from warp.tests.interop.test_jax import TestJax
     from warp.tests.interop.test_torch import TestTorch
     from warp.tests.matrix.test_mat import TestMat
@@ -207,6 +219,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.test_examples import (
         TestCoreExamples,
         TestGeometryExamples,
+        TestInteropExamples,
         TestOptimExamples,
     )
     from warp.tests.test_external_build import TestExternalBuild
@@ -219,6 +232,8 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.test_func import TestFunc
     from warp.tests.test_func_inline import TestFuncInline
     from warp.tests.test_func_parameter_targets import TestFuncParameterTargets
+    from warp.tests.test_function_dispatch import TestFunctionDispatch, TestFunctionDispatchDevices
+    from warp.tests.test_function_dispatch_recording import TestFunctionDispatchRecording
     from warp.tests.test_future_annotations import TestFutureAnnotations
     from warp.tests.test_generics import TestGenerics
     from warp.tests.test_grad import TestGrad
@@ -229,6 +244,9 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.test_indexedarray import TestIndexedArray
     from warp.tests.test_intersect import TestIntersect
     from warp.tests.test_iter import TestIter
+    from warp.tests.test_jet import TestJet, TestJetSpace
+    from warp.tests.test_jet_ops import TestJetOps
+    from warp.tests.test_jet_quat import TestJetQuat
     from warp.tests.test_kernel_cache import TestKernelCache
     from warp.tests.test_large import TestLarge
     from warp.tests.test_launch import TestLaunch
@@ -262,6 +280,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.test_sgd import TestSGD
     from warp.tests.test_smoothstep import TestSmoothstep
     from warp.tests.test_snippet import TestSnippets
+    from warp.tests.test_solve_action import TestSolveAction
     from warp.tests.test_sparse import TestSparse
     from warp.tests.test_spatial import TestSpatial
     from warp.tests.test_special_values import TestSpecialValues
@@ -294,6 +313,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.tile.test_tile_func_arg import TestTileFuncArg
     from warp.tests.tile.test_tile_fused_ops import TestTileFusedOps
     from warp.tests.tile.test_tile_large_offsets import TestTileLargeOffsets
+    from warp.tests.tile.test_tile_ldlt import TestTileLDLT
     from warp.tests.tile.test_tile_load import TestTileLoad
     from warp.tests.tile.test_tile_load_assign import TestTileLoadAssign
     from warp.tests.tile.test_tile_load_extract import TestTileLoadExtract
@@ -369,6 +389,9 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestCudaArchSuffix,
         TestCudaProfiler,
         TestCustomAllocator,
+        TestCutileDeclaration,
+        TestCutileHelpers,
+        TestCutileKernels,
         TestDelaunay,
         TestDense,
         TestDeterministicBackward,
@@ -383,6 +406,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestExternalBuild,
         TestCoreExamples,
         TestGeometryExamples,
+        TestInteropExamples,
         TestOptimExamples,
         TestFactoryStyleArrayAnnotations,
         TestFabricArray,
@@ -392,6 +416,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestFemDirichlet,
         TestFemExamples,
         TestFemField,
+        TestFemEnergyDifferentiation,
         TestFemFp64,
         TestFemGeometry,
         TestFemIntegrate,
@@ -405,6 +430,10 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestFunc,
         TestFuncInline,
         TestFuncParameterTargets,
+        TestFunctionDispatch,
+        TestFunctionDispatchDevices,
+        TestFunctionDispatchInterop,
+        TestFunctionDispatchRecording,
         TestFutureAnnotations,
         TestGenerics,
         TestGrad,
@@ -417,14 +446,20 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestIntersect,
         TestIter,
         TestJax,
+        TestJet,
+        TestJetSpace,
+        TestJetQuat,
+        TestJetOps,
         TestKernelAttributes,
         TestKernelCache,
         TestLarge,
         TestLaunch,
         TestLerp,
         TestLinearSolvers,
+        TestSolveAction,
         TestLogger,
         TestLValue,
+        TestGeometryOBB,
         TestMarchingCubes,
         TestSparseMarchingCubes,
         TestSurfaceNets,
@@ -439,6 +474,10 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestCudaMaxRegisters,
         TestMempool,
         TestMesh,
+        TestIntersectAABB,
+        TestIntersectTri,
+        TestSelfIntersectTriTri,
+        TestMeshIntersectHash,
         TestMeshQueryAABBMethods,
         TestMeshQueryPoint,
         TestMeshQueryRay,
@@ -498,6 +537,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestTileFuncArg,
         TestTileFusedOps,
         TestTileLargeOffsets,
+        TestTileLDLT,
         TestTileLoad,
         TestTileLoadAssign,
         TestTileLoadExtract,
@@ -603,6 +643,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
     from warp.tests.deterministic.test_deterministic_scatter import TestDeterministicScatter
     from warp.tests.fem.test_fem_linalg import TestFemLinalg
     from warp.tests.geometry.test_bvh import TestBvh
+    from warp.tests.geometry.test_geometry_obb import TestGeometryOBB
     from warp.tests.geometry.test_grouped_bvh import TestGroupedBvh
     from warp.tests.geometry.test_hash_grid import TestHashGrid
     from warp.tests.geometry.test_marching_cubes import TestMarchingCubes
@@ -775,6 +816,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
     from warp.tests.tile.test_tile_func_arg import TestTileFuncArg
     from warp.tests.tile.test_tile_fused_ops import TestTileFusedOps
     from warp.tests.tile.test_tile_large_offsets import TestTileLargeOffsets
+    from warp.tests.tile.test_tile_ldlt import TestTileLDLT
     from warp.tests.tile.test_tile_load import TestTileLoad
     from warp.tests.tile.test_tile_load_assign import TestTileLoadAssign
     from warp.tests.tile.test_tile_load_extract import TestTileLoadExtract
@@ -889,6 +931,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
         TestUnifiedMemory,
         TestFemLinalg,
         TestHashGrid,
+        TestGeometryOBB,
         TestMarchingCubes,
         TestSurfaceNets,
         TestVolume,
@@ -1005,6 +1048,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
         TestTileFuncArg,
         TestTileFusedOps,
         TestTileLargeOffsets,
+        TestTileLDLT,
         TestTileSolve,
         TestTileSolveNoMathDx,
         TestTileStack,
@@ -1051,7 +1095,6 @@ def llvm_cuda_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoade
     mathdx = "llvm_cuda can't link mathdx code."
     no_align = "cuda_crt.h lacks __align__."
     no_atomic_bitwise = "cuda_crt.h lacks atomicAnd/atomicOr/atomicXor."
-    no_atomic_min_max = "cuda_crt.h lacks atomicMin/atomicMax for unsigned and 64-bit integers."
     no_shfl_64 = "cuda_crt.h lacks __shfl_down_sync/__shfl_xor_sync for 64-bit types."
     no_shfl_up = "cuda_crt.h lacks __shfl_up_sync."
     shared_ctor = "tile.h declares a __shared__ variable whose type has a constructor."
@@ -1070,6 +1113,7 @@ def llvm_cuda_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoade
         "warp.tests.deterministic.test_deterministic_counter.TestDeterministicCounter": [no_atomic_bitwise],
         "warp.tests.fem.test_fem_constrained_space.TestFemConstrainedSpace": [no_shfl_64, no_atomic_bitwise],
         "warp.tests.fem.test_fem_dirichlet.TestFemDirichlet": [no_shfl_64],
+        "warp.tests.fem.test_fem_energy_differentiation.TestFemEnergyDifferentiation": [no_shfl_64],
         "warp.tests.fem.test_fem_examples.TestFemDiffusionExamples": [child_process],
         "warp.tests.fem.test_fem_examples.TestFemExamples": [child_process],
         "warp.tests.fem.test_fem_fp64.TestFemFp64": [no_shfl_64, no_atomic_bitwise],
@@ -1077,21 +1121,20 @@ def llvm_cuda_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoade
         "warp.tests.fem.test_fem_integrate.TestFemIntegrate": [no_shfl_64],
         "warp.tests.fem.test_fem_multi_env.TestFemMultiEnv": [no_atomic_bitwise],
         "warp.tests.fem.test_fem_quadrature.TestFemQuadrature": [no_shfl_64],
-        "warp.tests.geometry.test_delaunay.TestDelaunay": [no_atomic_min_max],
-        "warp.tests.geometry.test_swept_volume.TestSweptVolume": [no_atomic_min_max],
         "warp.tests.test_apic.TestApic": [mathdx, aot_apic],
-        "warp.tests.test_atomic.TestAtomic": [no_atomic_min_max],
         "warp.tests.test_atomic_bitwise.TestAtomicBitwise": [no_atomic_bitwise],
         "warp.tests.test_codegen.TestCodeGen": [ulp],
         "warp.tests.test_composite_component_adjoint.TestCompositeComponentAdjoint": [no_atomic_bitwise],
         "warp.tests.test_examples.TestCoreExamples": [child_process],
         "warp.tests.test_examples.TestGeometryExamples": [child_process],
+        "warp.tests.test_examples.TestInteropExamples": [child_process],
         "warp.tests.test_examples.TestOptimExamples": [child_process],
         "warp.tests.test_examples.TestTileExamples": [child_process],
         "warp.tests.test_fast_math.TestFastMath": [fast_math],
         "warp.tests.test_grad_customs.TestGradCustoms": [mathdx],
         "warp.tests.test_linear_solvers.TestLinearSolvers": [no_shfl_64, no_shfl_up, mathdx],
         "warp.tests.test_map.TestMap": [ulp],
+        "warp.tests.test_solve_action.TestSolveAction": [no_shfl_64, no_shfl_up, mathdx],
         "warp.tests.test_sparse.TestSparse": [no_shfl_64],
         "warp.tests.test_tuple.TestTuple": [ulp],
         "warp.tests.test_verify_fp.TestVerifyFP": [verify_fp],

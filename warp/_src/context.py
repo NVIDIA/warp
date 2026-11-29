@@ -64,6 +64,7 @@ import warp._src.codegen
 import warp._src.module_registry
 import warp.config
 from warp._src.codegen import WarpCodegenError, WarpCodegenTypeError, _codegen_lock, synchronized
+from warp._src.function_dispatch import get_warp_function_callsite, warp_function
 from warp._src.logger import get_logger, log_debug, log_error, log_info, log_warning
 from warp._src.texture import Texture1D, Texture2D, Texture3D, texture1d_t, texture2d_t, texture3d_t
 from warp._src.types import LAUNCH_MAX_DIMS, Array, LaunchBounds, array_t, launch_bounds_t, type_repr
@@ -3479,17 +3480,8 @@ class ModuleBuilder:
     def __init__(self, module, options, hasher=None, *, target: str | None = None):
         # None means backend-neutral analysis, such as resolving deferred wp.static() expressions.
         self.target = target
-        self.functions = {}
-        self.wp_grad_targets = set()  # Functions requested by wp.grad() in this build.
-        self.structs = {}
-        self.native_types = {}
         self.options = options
         self.module = module
-        self.deferred_functions = []
-        self.fatbins = {}  # map from <some identifier> to fatbins, to add at link time
-        self.ltoirs = {}  # map from lto symbol to lto binary
-        self.ltoirs_decl = {}  # map from lto symbol to lto forward declaration
-        self.shared_memory_bytes = {}  # map from lto symbol to shared memory requirements
 
         if hasher is None:
             hasher = ModuleHasher(module._get_live_kernels(), options)
@@ -3499,8 +3491,38 @@ class ModuleBuilder:
         for kernel_hash, kernel in hasher.unique_kernels.items():
             kernel.hash = kernel_hash
 
-        # build all unique kernels
         self.kernels = hasher.get_unique_kernels()
+
+        # Whether the LTO-backed builtins that functions call get their adjoint LTOs, see lto_enable_backward().
+        # A builder without kernels only serves to infer types.
+        self.function_adjoint_ltos = bool(self.kernels) and all(
+            (options | kernel.options)["enable_backward"] for kernel in self.kernels
+        )
+        self._build()
+        if any(adj.emits_adjoint() for adj in self.adjoints_without_adjoint_ltos):
+            # The adjoint of a function whose builtins left out adjoint LTOs is emitted after all. Build
+            # everything again instead of patching that function in place: its callers were built against
+            # it, and a second build matches one that knew what reaches the function from the start.
+            self.function_adjoint_ltos = True
+            self._build()
+
+    def _build(self):
+        """Build the kernels and every function they reach, starting from an empty builder state."""
+        self.functions: dict[Function, None] = {}  # functions built so far, callees before callers (ordered set)
+        self.wp_grad_targets: set[Function] = set()  # Functions requested by wp.grad() in this build.
+        self.structs: dict[warp._src.codegen.Struct, None] = {}  # structs to emit, in dependency order (ordered set)
+        self.native_types: dict[type, None] = {}  # native types whose layout the generated code checks (ordered set)
+        self.deferred_functions: list[Function] = []  # custom gradient and replay functions, built after the kernels
+        self.fatbins: dict[str, bytes] = {}  # map from library name to fatbin, to add at link time
+        self.ltoirs: dict[str, bytes] = {}  # map from lto symbol to lto binary
+        self.ltoirs_decl: dict[str, str] = {}  # map from lto symbol to lto forward declaration
+        self.shared_memory_bytes: dict[str, int] = {}  # map from lto symbol to shared memory requirements
+        # adjoints of the code whose LTO-backed builtins left out adjoint LTOs
+        self.adjoints_without_adjoint_ltos: set[warp._src.codegen.Adjoint] = set()
+        # errors that only apply to a function if its adjoint is emitted, see adjoint_unsupported()
+        self.adjoint_errors: list[tuple[warp._src.codegen.Adjoint, Exception]] = []
+
+        # build all unique kernels
         for kernel in self.kernels:
             self.build_kernel(kernel)
 
@@ -3510,6 +3532,11 @@ class ModuleBuilder:
 
         # propagate used_by_backward_kernel now that the full call graph is known
         self._propagate_used_by_backward_kernel()
+
+        # a function's adjoint is emitted or not as of now, which decides whether its errors apply
+        for adj, error in self.adjoint_errors:
+            if adj.emits_adjoint():
+                raise error
 
         # propagate callee replay/reverse shared-memory needs into backward-kernel sizing
         self._propagate_backward_shared_memory()
@@ -3646,6 +3673,31 @@ class ModuleBuilder:
                 if callback is not None:
                     self.deferred_functions.append(callback)
 
+    def lto_enable_backward(self, adj: warp._src.codegen.Adjoint) -> bool:
+        """Return whether LTO-backed builtins called from ``adj`` need their adjoint LTOs.
+
+        A kernel answers with its own ``enable_backward`` setting, which :meth:`build_kernel`
+        stores in ``used_by_backward_kernel``. All functions share one answer, because what
+        reaches a function is only known once the whole module is built.
+        """
+        if self._is_kernel(adj):
+            return adj.used_by_backward_kernel
+        return self.function_adjoint_ltos
+
+    def adjoint_unsupported(self, adj: warp._src.codegen.Adjoint, error: Exception) -> None:
+        """Take an error that only applies if the adjoint of ``adj`` is emitted.
+
+        A kernel knows, so its error is raised now. A function only knows once the whole module
+        is built, so :meth:`_build` raises its error then, if the function's adjoint is emitted.
+        """
+        if self._is_kernel(adj):
+            raise error from None
+        self.adjoint_errors.append((adj, adj.with_location(error)))
+
+    def _is_kernel(self, adj: warp._src.codegen.Adjoint) -> bool:
+        # match kernels by identity: the overloads of a generic @wp.func do not set is_user_function
+        return any(kernel.adj is adj for kernel in self.kernels)
+
     def _propagate_used_by_backward_kernel(self):
         # build_function() memoizes, so a helper built from a forward-only path before a backward
         # kernel reaches it keeps its callees stubbed; re-propagate across the graph to a fixpoint.
@@ -3740,15 +3792,17 @@ class ModuleBuilder:
         # registers a function only after its callees finished building, so self.functions
         # insertion order is topological, and kernels are roots
         folded = set()
+        # this pass changes no tile storage, so one memo serves every call edge
+        forward_totals = {}
         for adj in adjs:
             required = adj.max_required_extra_shared_memory_backward
             for callee in adj.called_user_functions:
                 if callee.custom_replay_func is not None:
-                    replay = callee.custom_replay_func.adj.get_total_required_shared()
+                    replay = callee.custom_replay_func.adj.get_total_required_shared(forward_totals)
                 else:
-                    replay = callee.adj.get_total_required_shared()
+                    replay = callee.adj.get_total_required_shared(forward_totals)
                 if callee.custom_grad_func is not None:
-                    reverse = callee.custom_grad_func.adj.get_total_required_shared()
+                    reverse = callee.custom_grad_func.adj.get_total_required_shared(forward_totals)
                 elif callee.adj not in folded:
                     # fail loudly instead of silently under-reserving
                     raise RuntimeError(
@@ -4584,13 +4638,16 @@ class Module:
         # scan for function calls and kernel-local function bindings. ``reference_nodes`` shares
         # a single AST traversal with Adjoint.get_references; it also yields Name/Attribute
         # nodes, which this dependency scan ignores.
-        for node in syntax.reference_nodes:
+        call_funcs = {}
+        for node, key in zip(syntax.reference_nodes, syntax.reference_keys, strict=True):
             if type(node) is ast.Call:
                 if isinstance(node.func, ast.Name) and node.func.id in local_variables:
                     continue
                 try:
                     # try to resolve the function
-                    func = warp._src.codegen.resolve_reference_call_func(adj, node, callable_arg_values)
+                    func = warp._src.codegen.resolve_reference_call_func_once(
+                        adj, node, key, call_funcs, callable_arg_values
+                    )
 
                     # if this is a user-defined function, add a module reference
                     if isinstance(func, warp._src.context.Function) and func.module is not None:
@@ -5487,6 +5544,7 @@ def _capture_alloc_tag():
         return "(python)"
 
     array_info = ""
+    callsite = get_warp_function_callsite()
     while frame is not None:
         co = frame.f_code
         if not array_info and co.co_name == "__init__" and warp._src.types.is_array(frame.f_locals.get("self")):
@@ -5505,11 +5563,12 @@ def _capture_alloc_tag():
 
         package = (frame.f_globals.get("__package__") or "").split(".")
         if package[0] != "warp" or (len(package) > 1 and package[1] == "examples"):
+            filename, lineno, function = callsite or (co.co_filename, frame.f_lineno, co.co_name)
             parts = []
             if array_info:
                 parts.append(array_info)
-            parts.append(f"{os.path.basename(co.co_filename)}:{frame.f_lineno}")
-            parts.append(f"{co.co_name}()")
+            parts.append(f"{os.path.basename(filename)}:{lineno}")
+            parts.append(f"{function}()")
             return " : ".join(parts)
 
         frame = frame.f_back
@@ -7763,6 +7822,11 @@ class Runtime:
 
             self.core.wp_mesh_set_velocities_host.argtypes = [ctypes.c_uint64, warp._src.types.array_t]
             self.core.wp_mesh_set_velocities_device.argtypes = [ctypes.c_uint64, warp._src.types.array_t]
+
+            self.core.wp_mesh_get_points_ptr_host.argtypes = [ctypes.c_uint64]
+            self.core.wp_mesh_get_points_ptr_host.restype = ctypes.c_uint64
+            self.core.wp_mesh_get_velocities_ptr_host.argtypes = [ctypes.c_uint64]
+            self.core.wp_mesh_get_velocities_ptr_host.restype = ctypes.c_uint64
 
             # Hash grid (type arg matches HashGridTypeId enum in hashgrid.cpp)
             self.core.wp_hash_grid_create_host.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
@@ -10375,6 +10439,7 @@ def zeros(
     return arr
 
 
+@warp_function
 def zeros_like(
     src: Array,
     device: DeviceLike = None,
@@ -10437,6 +10502,7 @@ def ones(
     )
 
 
+@warp_function
 def ones_like(
     src: Array,
     device: DeviceLike = None,
@@ -10536,6 +10602,7 @@ def full(
     return arr
 
 
+@warp_function
 def full_like(
     src: Array,
     value: Any,
@@ -10565,6 +10632,7 @@ def full_like(
     return arr
 
 
+@warp_function
 def clone(
     src: warp.array,
     device: DeviceLike = None,
@@ -10594,7 +10662,7 @@ def clone(
 
 def empty(
     shape: int | tuple[int, ...] | list[int] | None = None,
-    dtype=float,
+    dtype: type = float,
     device: DeviceLike = None,
     requires_grad: bool = False,
     pinned: bool = False,
@@ -10644,6 +10712,7 @@ def empty(
     return arr
 
 
+@warp_function
 def empty_like(
     src: Array,
     device: DeviceLike = None,
@@ -10690,6 +10759,7 @@ def empty_like(
     return arr
 
 
+@warp_function
 def from_numpy(
     arr: np.ndarray,
     dtype: type | None = None,
@@ -11987,19 +12057,21 @@ class _ResolvedBlockDim(int):
     """Mark an already-resolved block dimension passed through internal replay paths."""
 
 
-def _resolve_launch_block_dim(device: Device, block_dim: int | None) -> int:
+def _resolve_launch_block_dim(device: Device, block_dim: int | None, *, enable_cpu_blocks: bool | None = None) -> int:
     """Resolve a requested launch block dimension for ``device``.
 
     CPU block dimensions greater than one are opt-in and capped at the CUDA
     architectural maximum used by the cooperative scheduler. CUDA resolution
     retains its existing default and non-positive-value behavior.
+
+    ``enable_cpu_blocks`` overrides the current configuration so paired launches
+    can retain the CPU execution policy captured when their wrapper was created.
     """
     if isinstance(block_dim, _ResolvedBlockDim):
         return int(block_dim)
 
-    default = 1 if device.is_cpu else 256
     if block_dim is None or block_dim <= 0:
-        return default
+        block_dim = 256
 
     if not device.is_cpu:
         return block_dim
@@ -12007,7 +12079,10 @@ def _resolve_launch_block_dim(device: Device, block_dim: int | None) -> int:
     if block_dim > 1024:
         raise ValueError(f"block_dim must be at most 1024 on CPU, got {block_dim}")
 
-    if block_dim == 1 or not warp.config.enable_cpu_blocks:
+    if enable_cpu_blocks is None:
+        enable_cpu_blocks = warp.config.enable_cpu_blocks
+
+    if block_dim == 1 or not enable_cpu_blocks:
         return 1
 
     if getattr(runtime, "clang_sanitizer", "") == "address":
@@ -12019,6 +12094,7 @@ def _resolve_launch_block_dim(device: Device, block_dim: int | None) -> int:
     return block_dim
 
 
+@warp_function(sequence_parameters=("inputs", "outputs", "adj_inputs", "adj_outputs"))
 def launch(
     kernel,
     dim: int | Sequence[int],
@@ -12072,10 +12148,11 @@ def launch(
           ``@wp.kernel(grid_stride=False)`` and ``max_blocks > 0`` raises
           a ``RuntimeError``.
         block_dim: The requested number of threads per block. An omitted or
-          non-positive value defaults to 1 on CPU and 256 on CUDA. Explicit CPU
-          values from 2 through 1024 are honored when
-          :attr:`warp.config.enable_cpu_blocks` is ``True`` and otherwise
-          resolve to 1.
+          non-positive value defaults to 256 on CUDA. On CPU, it defaults to
+          256 when :attr:`warp.config.enable_cpu_blocks` is ``True`` and to 1
+          otherwise. Explicit CPU values from 2 through 1024 are honored when
+          the setting is enabled and otherwise resolve to 1. An explicit 1
+          selects one logical thread per block on either device.
     """
 
     init()
@@ -12432,8 +12509,17 @@ def launch(
     # record on tape if one is active
     if runtime.tape and record_tape:
         # record file, lineno, func as metadata
-        frame = inspect.currentframe().f_back
-        caller = {"file": frame.f_code.co_filename, "lineno": frame.f_lineno, "func": frame.f_code.co_name}
+        callsite = get_warp_function_callsite()
+        if callsite is None:
+            frame = inspect.currentframe().f_back
+            try:
+                # Disabled overrides leave forwarding wrappers on the stack.
+                while frame.f_globals.get("__name__") == "warp._src.function_dispatch":
+                    frame = frame.f_back
+                callsite = frame.f_code.co_filename, frame.f_lineno, frame.f_code.co_name
+            finally:
+                del frame
+        caller = {"file": callsite[0], "lineno": callsite[1], "func": callsite[2]}
         runtime.tape.record_launch(
             kernel, dim, max_blocks, inputs, outputs, device, block_dim, metadata={"caller": caller}
         )
@@ -12443,6 +12529,7 @@ def launch(
             runtime.tape._check_kernel_array_access(kernel, fwd_args)
 
 
+@warp_function(sequence_parameters=("inputs", "outputs", "adj_inputs", "adj_outputs"), signature=launch)
 def launch_tiled(*args, **kwargs):
     """A helper method for launching a grid with an extra trailing dimension equal to the block size.
 
@@ -12472,7 +12559,8 @@ def launch_tiled(*args, **kwargs):
     The required ``block_dim`` argument is appended to the launch dimensions.
     On CPU, values from 2 through 1024 are effective only when
     :attr:`warp.config.enable_cpu_blocks` is ``True``; otherwise they resolve
-    to 1. ``None`` and non-positive values select the per-device default.
+    to 1. ``None`` and non-positive values select 256 on CUDA, and 256 on CPU
+    when the setting is enabled or 1 when it is disabled.
     """
 
     # promote dim to a list in case it was passed as a scalar or tuple
@@ -12490,8 +12578,8 @@ def launch_tiled(*args, **kwargs):
     else:
         device = runtime.get_device(kwargs.get("device", args[6] if len(args) > 6 else None))
 
-    # Resolve before adding the trailing lane dimension. In particular, a
-    # non-positive CPU request must append 1 rather than making the launch empty.
+    # Resolve before adding the trailing lane dimension so non-positive requests
+    # append the effective block size rather than making the launch empty.
     kwargs["block_dim"] = _resolve_launch_block_dim(device, kwargs["block_dim"])
 
     dim = _canonicalize_dim(kwargs["dim"])
@@ -12977,8 +13065,8 @@ def force_load(
         if loaded:
             return loaded
 
-        # A fresh CPU preload must match an ordinary launch, whose omitted
-        # block_dim defaults to one. CUDA retains the module-level default;
+        # A fresh CPU preload must match an ordinary launch's default under
+        # enable_cpu_blocks. CUDA retains the module-level default;
         # compile-only clients use it to select a non-default specialization.
         default = None if d.is_cpu else m.options["block_dim"]
         return [_resolve_launch_block_dim(d, default)]
@@ -13583,6 +13671,18 @@ def _get_apic_capture_for_device(device: Device) -> APICapture | None:
     if apic_capture is not None and apic_capture.device == device:
         return apic_capture
     return None
+
+
+def _raise_if_cpu_capturing(device: Device, op_name: str) -> None:
+    """Raise :exc:`NotImplementedError` if a CPU graph capture is recording on ``device``.
+
+    CPU graph capture is record-only: a host operation without an APIC record would run once, at record time,
+    against capture-time data, and never re-run on replay.
+    """
+    if device.is_cpu and _get_apic_capture_for_device(device) is not None:
+        raise NotImplementedError(
+            f"{op_name} cannot be recorded during CPU graph capture; call it before capture_begin()"
+        )
 
 
 def capture_begin(
@@ -15293,6 +15393,9 @@ def _copy_caller_location() -> tuple[str, int] | tuple[None, None]:
     Used to attribute ``verify_autograd_array_access`` warnings to the user's
     call site; returns ``(None, None)`` if no such frame exists.
     """
+    callsite = get_warp_function_callsite()
+    if callsite is not None:
+        return callsite[:2]
     src_dir = os.path.dirname(__file__) + os.sep
     frame = sys._getframe(1)
     while frame is not None and frame.f_code.co_filename.startswith(src_dir):
@@ -15302,6 +15405,7 @@ def _copy_caller_location() -> tuple[str, int] | tuple[None, None]:
     return frame.f_code.co_filename, frame.f_lineno
 
 
+@warp_function
 def copy(
     dest: warp.array,
     src: warp.array,

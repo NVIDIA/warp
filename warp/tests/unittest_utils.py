@@ -186,6 +186,46 @@ def get_test_devices(mode: str | None = None):
     return devices
 
 
+CUTILE_SKIP_REASON = "Requires cuda.tile_preview and a supported tileiras"
+"""Skip message shared by every test that needs the cuTile foreign-function toolchain."""
+
+CUTILE_WINDOWS_SKIP_REASON = "cuTile compiles fail intermittently on Windows while cleaning up temporary toolkit links"
+"""Skip message for tests that compile cuTile kernels on Windows.
+
+On Windows, ``cuda.tile_preview`` works around ``tileiras`` not finding nvJitLink in the pip CUDA
+toolkit by hard-linking the toolkit into a temporary directory for every compile. Deleting that
+directory can fail while a linked executable such as ``ptxas.exe`` is still in use, and the error
+fails the compile. Remove these skips once ``cuda.tile_preview`` tolerates that cleanup failure.
+"""
+
+
+@functools.cache
+def cutile_available() -> bool:
+    """Return True if ``cuda.tile`` and ``cuda.tile_preview`` are importable (no GPU or ``tileiras`` needed)."""
+    try:
+        return all(importlib.util.find_spec(m) is not None for m in ("cuda.tile", "cuda.tile_preview"))
+    except (ImportError, ValueError):
+        return False
+
+
+@functools.cache
+def cutile_toolchain_available() -> bool:
+    """Return True if ``cuda.tile_preview`` is importable and a supported ``tileiras`` is findable.
+
+    ``tileiras`` is resolved the way the bridge resolves it (``WARP_TILEIR_TOOLCHAIN``, the
+    ``nvidia-cuda-tileiras`` wheel, then ``PATH``) and must meet the bridge's release floor.
+    """
+    if not cutile_available():
+        return False
+    import warp._src.cutile as _cutile  # noqa: PLC0415
+
+    try:
+        _cutile._check_tileiras_release(_cutile._find_tileiras())
+    except RuntimeError:
+        return False
+    return True
+
+
 def get_cuda_test_devices(mode=None):
     devices = get_test_devices(mode=mode)
     return [d for d in devices if d.is_cuda]
@@ -490,6 +530,40 @@ def run_python_subprocess(
         raise
 
 
+def _get_importable_test_id(test: unittest.TestCase) -> str:
+    """Return the test ID with a ``__main__`` module replaced by its importable name.
+
+    Running a test file by path names its module ``__main__``, which a child
+    interpreter cannot import. Recover the module name from ``python -m`` or
+    from the file's location relative to the directory holding the ``warp``
+    package. Return the test ID unchanged when neither is available.
+    """
+    test_id = test.id()
+    main_prefix = "__main__."
+    if not test_id.startswith(main_prefix):
+        return test_id
+
+    main_module = sys.modules["__main__"]
+    main_spec = getattr(main_module, "__spec__", None)
+    if main_spec is not None and main_spec.name:
+        module_name = main_spec.name
+    else:
+        main_file = getattr(main_module, "__file__", None)
+        if main_file is None:
+            return test_id
+        package_parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        try:
+            relative_path = os.path.relpath(os.path.abspath(main_file), package_parent)
+        except ValueError:
+            # Windows paths on different drives have no relative path.
+            return test_id
+        if relative_path.startswith(os.pardir):
+            return test_id
+        module_name = os.path.splitext(relative_path)[0].replace(os.sep, ".")
+
+    return f"{module_name}.{test_id[len(main_prefix) :]}"
+
+
 def run_test_in_subprocess(
     test: unittest.TestCase,
     *,
@@ -516,7 +590,7 @@ def run_test_in_subprocess(
         so the caller can execute the test body there.
     """
 
-    test_id = test.id()
+    test_id = _get_importable_test_id(test)
     isolation_env = "WARP_ISOLATED_TEST_ID"
     if os.environ.get(isolation_env) == test_id:
         return False

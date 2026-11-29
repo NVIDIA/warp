@@ -1422,11 +1422,18 @@ def is_regular_builtin_callable_target(func):
     they need special codegen behavior that cannot be represented by replacing a
     callable parameter with a direct function call.
 
+    User functions registered as extra overloads of a built-in, such as the jet
+    overloads added by :class:`warp.JetSpace`, do not disqualify it: a call
+    through the parameter resolves among all overloads like a direct call to the
+    built-in, and a matching user overload is emitted as a regular user function
+    call.
+
     Args:
         func: Function object to check.
 
     Returns:
-        ``True`` if every overload of ``func`` is supported as a function target.
+        ``True`` if every built-in overload of ``func`` is supported as a function
+        target.
     """
 
     if not isinstance(func, warp._src.context.Function) or not func.is_builtin():
@@ -1434,9 +1441,11 @@ def is_regular_builtin_callable_target(func):
 
     overloads = getattr(func, "overloads", None) or (func,)
     for overload in overloads:
+        if not overload.is_builtin():
+            continue
+
         if (
-            not overload.is_builtin()
-            or overload.variadic
+            overload.variadic
             or overload.dispatch_func is not None
             or overload.lto_dispatch_func is not None
             or overload.skip_replay
@@ -1681,6 +1690,16 @@ def resolve_reference_call_func(adj, call_node, callable_arg_values=None):
     elif isinstance(func, warp._src.context.GradWrapper):
         func = func.func
 
+    return func
+
+
+def resolve_reference_call_func_once(adj, call_node, key, call_funcs, callable_arg_values):
+    """Resolve the function called by ``call_node``, once per callee name ``key`` in ``call_funcs``."""
+    if key in call_funcs:
+        return call_funcs[key]
+    func = resolve_reference_call_func(adj, call_node, callable_arg_values)
+    if key is not None:
+        call_funcs[key] = func
     return func
 
 
@@ -1984,13 +2003,37 @@ class _NonUnrolledConstantRange(NamedTuple):
         return f"{iterator} {comparison} {self.start}"
 
 
+def _dotted_name(node) -> str | None:
+    """Return ``"a.b.c"`` for a ``Name``-rooted attribute chain, else ``None``."""
+    parts = []
+    while type(node) is ast.Attribute:
+        parts.append(node.attr)
+        node = node.value
+    if type(node) is not ast.Name:
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
 class _TreeSyntax:
     """Syntax-only facts about a function tree: pure functions of the tree, so shareable across adjoints."""
 
-    __slots__ = ("assigned_name_ids", "assignment_call_dims", "assignment_call_name_ids", "reference_nodes")
+    __slots__ = (
+        "assigned_name_ids",
+        "assignment_call_dims",
+        "assignment_call_name_ids",
+        "reference_keys",
+        "reference_nodes",
+    )
 
     def __init__(self, tree):
         self.reference_nodes = tuple(iter_ast_nodes_of_types(tree, ast.Name, ast.Attribute, ast.Call, ast.Assign))
+        # per node, the dotted name it resolves (a call's callee); scans resolve each one once, so
+        # resolution must depend on nothing else from the node
+        self.reference_keys = tuple(
+            _dotted_name(node.func if type(node) is ast.Call else node) if type(node) is not ast.Assign else None
+            for node in self.reference_nodes
+        )
         names = set()
         # Unpacking arity of direct assignment calls, for ``wp.tid()`` dimension inference, and
         # their bare callee names, so ``get_references()`` only resolves tid aliases when needed.
@@ -2055,6 +2098,39 @@ def _store_shared_source(code, entry):
             del _shared_function_sources[_key]
 
     _shared_function_sources[key] = (weakref.ref(code, _remove), entry)
+
+
+class AdjointUnsupportedError(TypeError):
+    """Raised by an ``lto_dispatch_func`` that cannot build adjoint LTOs for the call it was given.
+
+    The error only reaches the user if the adjoint of the calling code is emitted, see
+    :meth:`Adjoint.lto_dispatch`.
+    """
+
+
+class LtoDispatchOptions(Mapping):
+    """Options for an ``lto_dispatch_func`` that note whether it was told to skip adjoint LTOs.
+
+    Not every dispatch has adjoint LTOs to build. Reading ``enable_backward``, or iterating
+    over the options, counts as asking.
+    """
+
+    def __init__(self, options: dict[str, Any]):
+        self._options = options
+        self.skipped_backward = False
+        """Whether the dispatch asked for ``enable_backward`` and the answer was ``False``."""
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "enable_backward" and not self._options[key]:
+            self.skipped_backward = True
+        return self._options[key]
+
+    def __iter__(self) -> Iterator[str]:
+        self.skipped_backward = not self._options["enable_backward"]
+        return iter(self._options)
+
+    def __len__(self) -> int:
+        return len(self._options)
 
 
 class Adjoint:
@@ -2212,10 +2288,11 @@ class Adjoint:
         # Derived from ``adj.tree``; reset if the tree is mutated after it is populated.
         adj._syntax = None
 
-    # allocate extra space for a function call that requires its
+    # allocate extra space for a builtin call that requires its
     # own shared memory space, we treat shared memory as a stack
-    # where each function pushes and pops space off, the extra
-    # quantity is the 'roofline' amount required for the entire kernel
+    # where each call pushes and pops space off, the extra
+    # quantity is the 'roofline' amount required for the entire kernel;
+    # user-function calls are added by get_total_required_shared()
     def alloc_shared_extra(adj, num_bytes):
         adj.max_required_extra_shared_memory = max(adj.max_required_extra_shared_memory, num_bytes)
 
@@ -2237,8 +2314,20 @@ class Adjoint:
     # returns the total number of bytes for a function
     # based on it's own requirements + worst case
     # requirements of any dependent functions
-    def get_total_required_shared(adj):
-        return adj.get_own_required_shared() + adj.max_required_extra_shared_memory
+    def get_total_required_shared(adj, memo=None):
+        # callee frames are read here rather than at the call site: a tile returned by a callee shares its
+        # type with the caller's variable, so the caller can still move it to shared storage afterwards
+        if memo is None:
+            # per traversal by default, so a callee is walked once and no total outlives a storage change;
+            # pass one memo to several calls only when no storage can change between them
+            memo = {}
+        total = memo.get(adj)
+        if total is None:
+            extra = adj.max_required_extra_shared_memory
+            for callee in adj.called_user_functions:
+                extra = max(extra, callee.adj.get_total_required_shared(memo))
+            total = memo[adj] = adj.get_own_required_shared() + extra
+        return total
 
     # backward counterpart of get_total_required_shared();
     # callee frames come from ModuleBuilder._propagate_backward_shared_memory
@@ -2466,16 +2555,9 @@ class Adjoint:
 
         except Exception as original_exc:
             try:
-                lineno = adj.lineno + adj.fun_lineno
-                line = adj.source_lines[adj.lineno]
-                msg = f'Error while parsing function "{adj.fun_name}" at {adj.filename}:{lineno}:\n{line}\n'
-
-                # Combine the new message with the original exception's arguments
-                new_args = (";".join([msg] + [str(a) for a in original_exc.args]),)
-
                 # Enhance the original exception with parser context before re-raising.
                 # 'from None' is used to suppress Python's chained exceptions for a cleaner error output.
-                raise type(original_exc)(*new_args).with_traceback(original_exc.__traceback__) from None
+                raise adj.with_location(original_exc).with_traceback(original_exc.__traceback__) from None
             finally:
                 adj.builder = None
 
@@ -2483,9 +2565,7 @@ class Adjoint:
             for a in adj.args:
                 if isinstance(a.type, Struct):
                     builder.build_struct_recursive(a.type)
-                elif warp._src.types.matches_array_class(a.type, warp._src.types.array) and isinstance(
-                    a.type.dtype, Struct
-                ):
+                elif warp._src.types.is_array(a.type) and isinstance(a.type.dtype, Struct):
                     builder.build_struct_recursive(a.type.dtype)
 
             # release builder reference for GC
@@ -3040,6 +3120,59 @@ class Adjoint:
 
         return func, bound_args, bound_arg_nodes
 
+    def emits_adjoint(adj) -> bool:
+        """Return whether the adjoint of this function is generated.
+
+        A custom gradient replaces the generated adjoint of its function, and a function that
+        calls ``wp.grad()`` has none. Whether a kernel with the backward pass enabled or
+        ``wp.grad()`` reaches the function is only final once
+        :class:`~warp._src.context.ModuleBuilder` has built the whole module.
+
+        This does not describe a kernel, whose adjoint follows its ``enable_backward`` option.
+        """
+        if adj.skip_reverse_codegen or adj.custom_reverse_mode:
+            return False
+        return (adj.used_by_backward_kernel or adj.force_adjoint_codegen) and not adj.uses_grad_call
+
+    def with_location(adj, error: Exception) -> Exception:
+        """Return a copy of ``error`` whose message starts with the line of this code being built."""
+        lineno = adj.lineno + adj.fun_lineno
+        line = adj.source_lines[adj.lineno]
+        msg = f'Error while parsing function "{adj.fun_name}" at {adj.filename}:{lineno}:\n{line}\n'
+        return type(error)(";".join([msg] + [str(a) for a in error.args]))
+
+    def lto_dispatch_options(adj) -> LtoDispatchOptions:
+        """Return the options for a builtin's ``lto_dispatch_func`` called while building this code.
+
+        These are the builder options with ``enable_backward`` replaced by whether this code's
+        adjoint can be emitted, which decides whether the dispatch builds adjoint LTOs. The module
+        option alone misses a kernel's own ``enable_backward``.
+        """
+        # builds without a module builder only infer types and metadata, and their code is not compiled
+        enable_backward = adj.builder is not None and adj.builder.lto_enable_backward(adj)
+        return LtoDispatchOptions(adj.builder_options | {"enable_backward": enable_backward})
+
+    def lto_dispatch(adj, func, return_type, output_list, bound_args):
+        """Return the result of a builtin's ``lto_dispatch_func`` for a call in this code.
+
+        A dispatch that cannot build the adjoint LTOs it is asked for raises
+        :class:`AdjointUnsupportedError`. That only matters if the adjoint of this code is emitted,
+        so the builder gets the error and the dispatch runs again without adjoint LTOs.
+        """
+        options = adj.lto_dispatch_options()
+        args = (func.input_types, return_type, output_list, bound_args)
+        try:
+            dispatched = func.lto_dispatch_func(*args, options=options, builder=adj.builder)
+        except AdjointUnsupportedError as refusal:
+            adj.builder.adjoint_unsupported(adj, TypeError(*refusal.args))
+            options = LtoDispatchOptions(adj.builder_options | {"enable_backward": False})
+            dispatched = func.lto_dispatch_func(*args, options=options, builder=adj.builder)
+
+        # only a dispatch that asked can have left out adjoint LTOs
+        if adj.builder is not None and options.skipped_backward:
+            adj.builder.adjoints_without_adjoint_ltos.add(adj)
+        return dispatched
+
     def add_call(
         adj,
         func,
@@ -3091,14 +3224,24 @@ class Adjoint:
                 if type(raw) in warp._src.types.scalar_types:
                     raw = raw.value
                 if isinstance(raw, builtins.int) or (isinstance(raw, builtins.float) and not math.isnan(raw)):
-                    # Repurpose the original arg variable: change its type to
-                    # the 64-bit target and clear its constant so it emits as
-                    # an uninitialized variable of the correct type, avoiding
-                    # compiler warnings from narrowing a 64-bit literal.
-                    arg.type = func.value_type
-                    arg.constant = None
-                    adj.add_forward(f"var_{arg} = {constant_str(func.value_type(raw))};")
-                    return return_value(arg)
+                    # A literal argument's Var belongs to this call alone, so
+                    # repurpose it as the 64-bit output: it then never emits a
+                    # narrowing constant initializer. Any other constant Var
+                    # (a named or global constant, an unrolled loop index) is
+                    # shared through the symbol table, and retyping it would
+                    # change every other use, e.g. `BINS - 1` after
+                    # `wp.float64(BINS)`; give the result its own Var instead.
+                    arg_node = next(iter(bound_arg_nodes.values()), None)
+                    owned_literal = isinstance(arg_node, ast.Constant) or (
+                        isinstance(arg_node, ast.UnaryOp)
+                        and isinstance(arg_node.op, ast.USub)
+                        and isinstance(arg_node.operand, ast.Constant)
+                    )
+                    output = arg if owned_literal else adj.add_var(func.value_type)
+                    output.type = func.value_type
+                    output.constant = None
+                    adj.add_forward(f"var_{output} = {constant_str(func.value_type(raw))};")
+                    return return_value(output)
 
         # if it is a user-function then build it recursively
         if not func_is_builtin:
@@ -3174,8 +3317,8 @@ class Adjoint:
         extra_shared_memory = 0
         func_arg_names = tuple(bound_args.keys())
         if func.lto_dispatch_func is not None:
-            func_args, template_args, _ltoirs, extra_shared_memory = func.lto_dispatch_func(
-                func.input_types, return_type, output_list, bound_args, options=adj.builder_options, builder=adj.builder
+            func_args, template_args, _ltoirs, extra_shared_memory = adj.lto_dispatch(
+                func, return_type, output_list, bound_args
             )
         elif func.dispatch_func is not None:
             func_args, template_args = func.dispatch_func(func.input_types, return_type, bound_args)
@@ -3384,13 +3527,10 @@ class Adjoint:
                 for statement in reversed(reverse_prelude):
                     adj.add_reverse(statement)
 
-        # update our smem roofline requirements based on any
-        # shared memory required by the dependent function call
-        if not func_is_builtin:
-            adj.alloc_shared_extra(func.adj.get_total_required_shared() + extra_shared_memory)
-        else:
-            adj.alloc_shared_extra(extra_shared_memory)
-        # user-function callee frames are folded in post-build by ModuleBuilder._propagate_backward_shared_memory
+        # update our smem roofline requirements based on any shared memory required by the builtin;
+        # user-function callee frames are added by get_total_required_shared() in the forward pass
+        # and folded in post-build by ModuleBuilder._propagate_backward_shared_memory in the backward pass
+        adj.alloc_shared_extra(extra_shared_memory)
         # x2: the builtin's adjoint needs LTO workspace too; matches the previous blanket backward sizing
         adj.alloc_shared_extra_backward(extra_shared_memory * 2)
 
@@ -4255,6 +4395,10 @@ class Adjoint:
                 # Native members are primal context, including when reached
                 # through a Warp struct. Their placeholder adjoints stay inactive.
                 if warp._src.types.is_native_type(aggregate_type) or adj.type_contains_native_value(attr_type):
+                    return attr
+                # Skip placeholder adjoints for descriptor fields to preserve the
+                # shape and pointer used for gradient writes to the adjoint array.
+                if is_array(aggregate_type):
                     return attr
                 if adj.is_differentiable_value_type(strip_reference(attr_type)):
                     adj.add_reverse(f"{aggregate.emit_adj()}.{attr_var.label} += {adj_cast}{attr.emit_adj()};")
@@ -6396,6 +6540,20 @@ class Adjoint:
                 else:
                     adj.add_builtin_call("assign_inplace", [target, *indices, rhs])
 
+        elif isinstance(target_type, Struct) and not is_reference(target.type) and isinstance(lhs.value, ast.Name):
+            # A local struct value supports subscript assignment only through an
+            # ``assign_copy`` overload registered for it, such as a forward-mode
+            # jet. The copy is rebound to the assigned name only: after ``b = a``
+            # both names share one variable, and ``b[i] = x`` must leave ``a`` alone.
+            try:
+                out = adj.add_builtin_call("assign_copy", [target, *indices, rhs])
+            except WarpCodegenError as e:
+                raise WarpCodegenError(
+                    f"Can only subscript assign array, vector, quaternion, transformation, and matrix types, "
+                    f"or structs with a matching 'assign_copy' overload, got {type_repr(target_type)}: {e}"
+                ) from e
+            adj.symbols[lhs.value.id] = out
+
         else:
             raise WarpCodegenError(
                 f"Can only subscript assign array, vector, quaternion, transformation, and matrix types, got {target_type}"
@@ -7457,8 +7615,17 @@ class Adjoint:
             tid_aliases = resolve_reference_tid_aliases(adj, local_variables)
         tid_func = warp._src.context.builtin_functions["tid"]
         callable_arg_values = getattr(adj, "callable_arg_values", None) or {}
-        # Shared single traversal (see syntax()); resolved here at hash time.
-        for node in syntax.reference_nodes:
+        # Shared single traversal (see syntax()); resolved here at hash time. A dotted name resolves
+        # to the same object throughout a scan, as the module hash assumes until code generation,
+        # so each is resolved once.
+        resolved_names = set()
+        call_funcs = {}
+        for node, key in zip(syntax.reference_nodes, syntax.reference_keys, strict=True):
+            if key is not None and type(node) is not ast.Call:
+                if key in resolved_names:
+                    continue
+                resolved_names.add(key)
+
             if isinstance(node, ast.Name) and node.id not in local_variables:
                 # look up in closure/global variables
                 obj = adj.resolve_external_reference(node.id)
@@ -7476,7 +7643,7 @@ class Adjoint:
                     if func is None and node.func.id in tid_aliases:
                         func = tid_func
                 else:
-                    func = resolve_reference_call_func(adj, node, callable_arg_values)
+                    func = resolve_reference_call_func_once(adj, node, key, call_funcs, callable_arg_values)
 
                 if func is tid_func:
                     call_dim = assignment_call_dims.get(node)
@@ -7633,13 +7800,16 @@ static CUDA_CALLABLE void adj_{name}({reverse_args})
 {{
 {reverse_body}}}
 
-// Required when compiling adjoints.
-CUDA_CALLABLE {name} add(const {name}& a, const {name}& b)
+// Required when compiling adjoints. Struct helpers are static: a generated
+// struct may be instantiated in more than one translation unit that is later
+// linked into one program (e.g. two Warp foreign functions sharing a struct),
+// so they must not be strong external symbols.
+static CUDA_CALLABLE {name} add(const {name}& a, const {name}& b)
 {{
 {add_body}
 }}
 
-CUDA_CALLABLE void adj_atomic_add({name}* p, {name} t)
+static CUDA_CALLABLE void adj_atomic_add({name}* p, {name} t)
 {{
 {atomic_add_body}}}
 
@@ -7664,38 +7834,38 @@ tile_struct_member_ops_template = """
 tile_struct_helpers_template = """
 // Required by tile templates. The overloads are found by ADL when tile.h is
 // instantiated with a generated struct type.
-CUDA_CALLABLE void adj_add(const {name}& a, const {name}& b, {name}& adj_a, {name}& adj_b, const {name}& adj_ret)
+static CUDA_CALLABLE void adj_add(const {name}& a, const {name}& b, {name}& adj_a, {name}& adj_b, const {name}& adj_ret)
 {{
     adj_a += adj_ret;
     adj_b += adj_ret;
 }}
 
-CUDA_CALLABLE {name} sub(const {name}& a, const {name}& b)
+static CUDA_CALLABLE {name} sub(const {name}& a, const {name}& b)
 {{
     {name} ret = a;
     ret -= b;
     return ret;
 }}
 
-CUDA_CALLABLE void adj_sub(const {name}& a, const {name}& b, {name}& adj_a, {name}& adj_b, const {name}& adj_ret)
+static CUDA_CALLABLE void adj_sub(const {name}& a, const {name}& b, {name}& adj_a, {name}& adj_b, const {name}& adj_ret)
 {{
     adj_a += adj_ret;
     adj_b -= adj_ret;
 }}
 
-CUDA_CALLABLE {name} atomic_add({name}* p, {name} t)
+static CUDA_CALLABLE {name} atomic_add({name}* p, {name} t)
 {{
     {name} old {{}};
 {atomic_add_forward_body}
     return old;
 }}
 
-CUDA_CALLABLE {name} tile_atomic_add_value({name}* p, {name} t)
+static CUDA_CALLABLE {name} tile_atomic_add_value({name}* p, {name} t)
 {{
     return atomic_add(p, t);
 }}
 
-CUDA_CALLABLE {name} tile_adj_atomic_add_value({name}* p, {name} t)
+static CUDA_CALLABLE {name} tile_adj_atomic_add_value({name}* p, {name} t)
 {{
     // Tile adjoint struct atomics accumulate only for side effects; callers
     // currently ignore the returned old value, so avoid a second atomic here.
@@ -7705,14 +7875,14 @@ CUDA_CALLABLE {name} tile_adj_atomic_add_value({name}* p, {name} t)
 }}
 
 #if defined(__CUDA_ARCH__)
-CUDA_CALLABLE {name} warp_shuffle_down({name} val, int offset, int mask)
+static CUDA_CALLABLE {name} warp_shuffle_down({name} val, int offset, int mask)
 {{
     {name} ret {{}};
 {shuffle_down_body}
     return ret;
 }}
 
-CUDA_CALLABLE {name} warp_shuffle_xor({name} val, int lane_mask)
+static CUDA_CALLABLE {name} warp_shuffle_xor({name} val, int lane_mask)
 {{
     {name} ret {{}};
 {shuffle_xor_body}
@@ -7768,12 +7938,12 @@ cuda_kernel_template_forward = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{forward_name}(
     {forward_args})
 {{
-{forward_smem_spilling_str}{line_directive}    wp::tile_shared_storage_t tile_mem;
+{forward_smem_spilling_str}{line_directive}    {forward_tile_storage_str}
 
 {line_directive}    const size_t _idx = static_cast<size_t>(blockIdx.z * gridDim.y + blockIdx.y) * static_cast<size_t>(gridDim.x * blockDim.x) + static_cast<size_t>(blockIdx.x * blockDim.x + threadIdx.x);
 {line_directive}    if (_idx >= dim.size) return;
             // reset shared memory allocator
-{line_directive}    wp::tile_shared_storage_t::init();
+{line_directive}    {forward_tile_reset_str}
 
 {forward_body}{line_directive}}}
 
@@ -7784,12 +7954,12 @@ cuda_kernel_template_backward = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{backward_name}(
     {reverse_args})
 {{
-{backward_smem_spilling_str}{line_directive}    wp::tile_shared_storage_t tile_mem;
+{backward_smem_spilling_str}{line_directive}    {backward_tile_storage_str}
 
 {line_directive}    const size_t _idx = static_cast<size_t>(blockIdx.z * gridDim.y + blockIdx.y) * static_cast<size_t>(gridDim.x * blockDim.x) + static_cast<size_t>(blockIdx.x * blockDim.x + threadIdx.x);
 {line_directive}    if (_idx >= dim.size) return;
             // reset shared memory allocator
-{line_directive}    wp::tile_shared_storage_t::init();
+{line_directive}    {backward_tile_reset_str}
 
 {reverse_body}{line_directive}}}
 
@@ -7800,14 +7970,14 @@ cuda_kernel_template_forward_grid_stride = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{forward_name}(
     {forward_args})
 {{
-{forward_smem_spilling_str}{line_directive}    wp::tile_shared_storage_t tile_mem;
+{forward_smem_spilling_str}{line_directive}    {forward_tile_storage_str}
 
 {line_directive}    for (size_t _idx = static_cast<size_t>(blockDim.x) * static_cast<size_t>(blockIdx.x) + static_cast<size_t>(threadIdx.x);
 {line_directive}         _idx < dim.size;
 {line_directive}         _idx += static_cast<size_t>(blockDim.x) * static_cast<size_t>(gridDim.x))
     {{
             // reset shared memory allocator
-{line_directive}        wp::tile_shared_storage_t::init();
+{line_directive}        {forward_tile_reset_str}
 
 {forward_body}{line_directive}    }}
 {line_directive}}}
@@ -7819,14 +7989,14 @@ cuda_kernel_template_backward_grid_stride = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{backward_name}(
     {reverse_args})
 {{
-{backward_smem_spilling_str}{line_directive}    wp::tile_shared_storage_t tile_mem;
+{backward_smem_spilling_str}{line_directive}    {backward_tile_storage_str}
 
 {line_directive}    for (size_t _idx = static_cast<size_t>(blockDim.x) * static_cast<size_t>(blockIdx.x) + static_cast<size_t>(threadIdx.x);
 {line_directive}         _idx < dim.size;
 {line_directive}         _idx += static_cast<size_t>(blockDim.x) * static_cast<size_t>(gridDim.x))
     {{
             // reset shared memory allocator
-{line_directive}        wp::tile_shared_storage_t::init();
+{line_directive}        {backward_tile_reset_str}
 
 {reverse_body}{line_directive}    }}
 {line_directive}}}
@@ -8391,7 +8561,7 @@ def codegen_func_forward(adj, func_type="kernel", device="cpu", grid_stride=Fals
         lines += ["// argument vars\n"]
 
         for var in adj.args:
-            lines += [f"{var.ctype()} {var.emit()} = _wp_args->{var.label};\n"]
+            lines += [f"{var.ctype()} {var.emit()} = _wp_args->{var.emit()};\n"]
 
     # primal vars
     lines += ["//---------\n"]
@@ -8449,10 +8619,10 @@ def codegen_func_reverse(adj, func_type="kernel", device="cpu", grid_stride=Fals
         lines += ["// argument vars\n"]
 
         for var in adj.args:
-            lines += [f"{var.ctype()} {var.emit()} = _wp_args->{var.label};\n"]
+            lines += [f"{var.ctype()} {var.emit()} = _wp_args->{var.emit()};\n"]
 
         for var in adj.args:
-            lines += [f"{var.ctype()} {var.emit_adj()} = _wp_adj_args->{var.label};\n"]
+            lines += [f"{var.ctype()} {var.emit_adj()} = _wp_adj_args->{var.emit()};\n"]
 
     # primal vars
     lines += ["//---------\n"]
@@ -8675,9 +8845,7 @@ def codegen_func(
             # - force_adjoint_codegen is True (set by warp.grad() to ensure adjoint exists)
             # Note: Functions using warp.grad() won't have their adjoints called anyway
             # (the reverse call is skipped in add_call), so we can skip generating them.
-            should_generate_adjoint = adj.used_by_backward_kernel or adj.force_adjoint_codegen
-            should_generate_adjoint = should_generate_adjoint and not adj.uses_grad_call
-            if should_generate_adjoint:
+            if adj.emits_adjoint():
                 reverse_body = codegen_func_reverse(adj, func_type="function", device=device)
             else:
                 reverse_body = "\t// reverse mode disabled (no backward-enabled kernel depends on this function)\n"
@@ -8832,8 +9000,10 @@ def codegen_kernel(kernel, device, options):
     args_struct = ""
     if device == "cpu":
         args_struct = f"struct wp_args_{kernel.get_mangled_name()} {{\n"
+        # Field names use the emitted var_ names so that argument names that are
+        # C++ keywords or macros, such as `new` or `NAN`, stay valid (GH-2427).
         for i in adj.args:
-            args_struct += f"    {i.ctype()} {i.label};\n"
+            args_struct += f"    {i.ctype()} {i.emit()};\n"
         args_struct += "};\n"
 
     # Build line directive for function definition (subtract 1 to account for 1-indexing of AST line numbers)
@@ -8918,7 +9088,7 @@ def codegen_kernel(kernel, device, options):
         ]
         for arg in contiguous_args:
             dtype = Var.dtype_to_ctype(arg.type.dtype)
-            forward_lines.append(f"        wp_contiguous_args.{arg.label}.strides[0] = sizeof({dtype});")
+            forward_lines.append(f"        wp_contiguous_args.{arg.emit()}.strides[0] = sizeof({dtype});")
         forward_lines.extend(("        _wp_args = &wp_contiguous_args;", "    }"))
         forward_array_setup = "\n".join(forward_lines)
 
@@ -8932,8 +9102,8 @@ def codegen_kernel(kernel, device, options):
         ]
         for arg in contiguous_args:
             dtype = Var.dtype_to_ctype(arg.type.dtype)
-            backward_lines.append(f"        wp_contiguous_args.{arg.label}.strides[0] = sizeof({dtype});")
-            backward_lines.append(f"        wp_contiguous_adj_args.{arg.label}.strides[0] = sizeof({dtype});")
+            backward_lines.append(f"        wp_contiguous_args.{arg.emit()}.strides[0] = sizeof({dtype});")
+            backward_lines.append(f"        wp_contiguous_adj_args.{arg.emit()}.strides[0] = sizeof({dtype});")
         backward_lines.extend(
             (
                 "        _wp_args = &wp_contiguous_args;",
@@ -8974,6 +9144,12 @@ def codegen_kernel(kernel, device, options):
         and adj.get_total_required_shared() == 0
     ):
         forward_smem_spilling_str = "    WP_ENABLE_SMEM_SPILLING();\n"
+
+    # The tile allocator keeps per-thread offsets in static shared memory, so only entry points that use it get one.
+    forward_tile_storage_str = forward_tile_reset_str = ""
+    if adj.get_total_required_shared() > 0:
+        forward_tile_storage_str = "wp::tile_shared_storage_t tile_mem;"
+        forward_tile_reset_str = "wp::tile_shared_storage_t::init();"
 
     # Generate cluster_dims string for CUDA kernels.
     # 1 is the implicit default and is treated as a no-op so that
@@ -9025,6 +9201,8 @@ def codegen_kernel(kernel, device, options):
             "cluster_dims_str": cluster_dims_str,
             "max_registers_str": max_registers_str,
             "forward_smem_spilling_str": forward_smem_spilling_str,
+            "forward_tile_storage_str": forward_tile_storage_str,
+            "forward_tile_reset_str": forward_tile_reset_str,
         }
     )
     template += template_forward
@@ -9057,11 +9235,17 @@ def codegen_kernel(kernel, device, options):
             and adj.get_total_required_shared_backward() == 0
         ):
             backward_smem_spilling_str = "    WP_ENABLE_SMEM_SPILLING();\n"
+        backward_tile_storage_str = backward_tile_reset_str = ""
+        if adj.get_total_required_shared_backward() > 0:
+            backward_tile_storage_str = "wp::tile_shared_storage_t tile_mem;"
+            backward_tile_reset_str = "wp::tile_shared_storage_t::init();"
         template_fmt_args.update(
             {
                 "reverse_args": indent(reverse_args),
                 "reverse_body": reverse_body,
                 "backward_smem_spilling_str": backward_smem_spilling_str,
+                "backward_tile_storage_str": backward_tile_storage_str,
+                "backward_tile_reset_str": backward_tile_reset_str,
             }
         )
         template += template_backward
@@ -9093,9 +9277,9 @@ def codegen_module(kernel, device, options):
             backward_conditions = []
             for arg in contiguous_args:
                 dtype = Var.dtype_to_ctype(arg.type.dtype)
-                forward_conditions.append(f"_wp_args->{arg.label}.strides[0] == (int)sizeof({dtype})")
-                backward_conditions.append(f"_wp_args->{arg.label}.strides[0] == (int)sizeof({dtype})")
-                backward_conditions.append(f"_wp_adj_args->{arg.label}.strides[0] == (int)sizeof({dtype})")
+                forward_conditions.append(f"_wp_args->{arg.emit()}.strides[0] == (int)sizeof({dtype})")
+                backward_conditions.append(f"_wp_args->{arg.emit()}.strides[0] == (int)sizeof({dtype})")
+                backward_conditions.append(f"_wp_adj_args->{arg.emit()}.strides[0] == (int)sizeof({dtype})")
 
             # Read independent packed stride checks eagerly. A short-circuit chain can
             # make LLVM classify the contiguous task loop as cold and prevent inlining.

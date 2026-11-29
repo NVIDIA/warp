@@ -53,6 +53,7 @@ from warp.tests.unittest_utils import (
     get_test_devices_with_cuda_graph_module_load,
     get_test_devices_with_graph_capture_allocation,
     get_test_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+    suppress_native_error_output,
 )
 
 
@@ -99,7 +100,7 @@ def shift_indices_kernel(indices: wp.array[wp.int32], shift: wp.int32, modulus: 
 
 
 @wp.kernel
-def bvh_query_aabb_hits(bvh: wp.uint64, lower: wp.vec3, upper: wp.vec3, hits: wp.array(dtype=wp.int32)):
+def bvh_query_aabb_hits(bvh: wp.uint64, lower: wp.vec3, upper: wp.vec3, hits: wp.array[wp.int32]):
     # Marks hits[i] = 1 for every BVH primitive whose bounds overlap [lower, upper].
     query = wp.bvh_query_aabb(bvh, lower, upper)
     index = int(0)
@@ -2290,7 +2291,7 @@ def test_cuda_source_enabled_capture_load_from_bytes(test, device):
 
     filename = next(iter(modules))
     modules[filename] = b"intentionally invalid CUDA module"
-    with test.assertRaisesRegex(RuntimeError, "SHA-256 check"):
+    with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, "SHA-256 check"):
         wp.capture_load_from_bytes(wrp_data, modules, device=device)
 
 
@@ -2314,9 +2315,12 @@ def test_cuda_source_fallback_reports_missing_source(test, device):
             binary_file.write(b"intentionally invalid CUDA module")
         os.remove(os.path.join(modules_dir, artifact["source_filename"]))
 
-        with test.assertRaisesRegex(
-            RuntimeError,
-            r"packaged binary.*SHA-256 check.*generated source.*was not found",
+        with (
+            suppress_native_error_output(),
+            test.assertRaisesRegex(
+                RuntimeError,
+                r"packaged binary.*SHA-256 check.*generated source.*was not found",
+            ),
         ):
             wp.capture_load(path, device=device)
 
@@ -4495,7 +4499,10 @@ def test_capture_graph_branch_save_rejected_cpu(test, device):
                 record()
             with tempfile.TemporaryDirectory() as tmpdir:
                 path = os.path.join(tmpdir, "graph_branch_should_not_save")
-                with test.assertRaisesRegex(RuntimeError, r"wp\.capture_if\(\) or wp\.capture_while\(\)"):
+                with (
+                    suppress_native_error_output(),
+                    test.assertRaisesRegex(RuntimeError, r"wp\.capture_if\(\) or wp\.capture_while\(\)"),
+                ):
                     wp.capture_save(outer.graph, path)
                 test.assertFalse(os.path.exists(path + ".wrp"))
 
@@ -6334,7 +6341,7 @@ def test_capture_with_bvh_refit_save_rejected(test, device):
     with tempfile.TemporaryDirectory() as tmpdir:
         path = os.path.join(tmpdir, "bvh_refit_should_not_save")
         # The error must name the offending op so it is actionable.
-        with test.assertRaisesRegex(RuntimeError, r"wp\.Bvh\.refit\(\)"):
+        with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, r"wp\.Bvh\.refit\(\)"):
             wp.capture_save(capture.graph, path)
         # A rejected save must not leave a .wrp behind (an empty _modules dir may
         # remain, as on any failed capture_save).
@@ -6359,11 +6366,100 @@ def test_capture_with_bvh_rebuild_save_rejected(test, device):
     with tempfile.TemporaryDirectory() as tmpdir:
         path = os.path.join(tmpdir, "bvh_rebuild_should_not_save")
         # The error must name the offending op so it is actionable.
-        with test.assertRaisesRegex(RuntimeError, r"wp\.Bvh\.rebuild\(\)"):
+        with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, r"wp\.Bvh\.rebuild\(\)"):
             wp.capture_save(capture.graph, path)
         # A rejected save must not leave a .wrp behind (an empty _modules dir may
         # remain, as on any failed capture_save).
         test.assertFalse(os.path.exists(path + ".wrp"))
+
+
+def _make_triangle_mesh(device):
+    points = wp.array([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], dtype=wp.vec3, device=device)
+    velocities = wp.zeros(3, dtype=wp.vec3, device=device)
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+    return wp.Mesh(points=points, indices=indices, velocities=velocities)
+
+
+def _assert_capture_save_rejected(test, graph, name, pattern):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, name)
+        with test.assertRaisesRegex(RuntimeError, pattern):
+            wp.capture_save(graph, path)
+        test.assertFalse(os.path.exists(path + ".wrp"))
+
+
+def test_capture_with_mesh_refit_save_rejected(test, device):
+    """Reject saving a graph that records a mesh refit, which replays against a process-local mesh handle."""
+    mesh = _make_triangle_mesh(device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        mesh.refit()
+
+    _assert_capture_save_rejected(test, capture.graph, "mesh_refit_should_not_save", r"wp\.Mesh\.refit\(\)")
+
+
+def test_capture_with_mesh_points_save_rejected(test, device):
+    """Reject saving a graph that records a mesh points assignment."""
+    mesh = _make_triangle_mesh(device)
+    new_points = wp.clone(mesh.points)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        mesh.points = new_points
+
+    _assert_capture_save_rejected(test, capture.graph, "mesh_points_should_not_save", r"wp\.Mesh\.points")
+
+
+def test_capture_with_mesh_velocities_save_rejected(test, device):
+    """Reject saving a graph that records a mesh velocities assignment."""
+    mesh = _make_triangle_mesh(device)
+    new_velocities = wp.clone(mesh.velocities)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        mesh.velocities = new_velocities
+
+    _assert_capture_save_rejected(test, capture.graph, "mesh_velocities_should_not_save", r"wp\.Mesh\.velocities")
+
+
+def _make_rebuildable_voxel_volume(device):
+    return wp.Volume.allocate_by_voxels(
+        wp.array([[0, 0, 0]], dtype=wp.int32, device=device),
+        voxel_size=1.0,
+        device=device,
+        rebuildable=True,
+        max_active_voxels=2,
+        max_leaf_nodes=2,
+        max_lower_nodes=2,
+        max_upper_nodes=2,
+    )
+
+
+def test_capture_with_volume_rebuild_save_rejected(test, device):
+    """Reject saving a graph that records a volume rebuild, which replays against a process-local volume handle."""
+    volume = _make_rebuildable_voxel_volume(device)
+    points = wp.array([[1, 2, 3]], dtype=wp.int32, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        volume.rebuild(points)
+
+    _assert_capture_save_rejected(test, capture.graph, "volume_rebuild_should_not_save", r"wp\.Volume\.rebuild\(\)")
+
+
+def test_capture_with_volume_get_voxels_save_rejected(test, device):
+    """Reject saving a graph that records a volume voxel query."""
+    volume = _make_rebuildable_voxel_volume(device)
+    voxels = wp.zeros((2, 3), dtype=wp.int32, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        volume.get_voxels(out=voxels)
+
+    _assert_capture_save_rejected(
+        test, capture.graph, "volume_get_voxels_should_not_save", r"wp\.Volume\.get_voxels\(\)"
+    )
 
 
 def test_discarded_bvh_op_does_not_block_save(test, device):
@@ -6438,6 +6534,36 @@ add_function_test(
 )
 add_function_test(
     TestApic,
+    "test_capture_with_mesh_refit_save_rejected",
+    test_capture_with_mesh_refit_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_mesh_points_save_rejected",
+    test_capture_with_mesh_points_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_mesh_velocities_save_rejected",
+    test_capture_with_mesh_velocities_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_volume_rebuild_save_rejected",
+    test_capture_with_volume_rebuild_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_volume_get_voxels_save_rejected",
+    test_capture_with_volume_get_voxels_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
     "test_discarded_bvh_op_does_not_block_save",
     test_discarded_bvh_op_does_not_block_save,
     devices=[d for d in devices if d.is_cpu],
@@ -6454,23 +6580,28 @@ add_function_test(
     test_apic_native_save_reports_hashgrid_serialization_unsupported,
     devices=[d for d in devices if d.is_cpu],
 )
+# The APIC loader writes the next three rejections directly to stderr, which CheckOutput
+# can capture as stdout on Windows.
 add_function_test(
     TestApic,
     "test_capture_load_rejects_empty_conditional_branches_with_operations",
     test_capture_load_rejects_empty_conditional_branches_with_operations,
     devices=[d for d in devices if d.is_cpu],
+    check_output=False,
 )
 add_function_test(
     TestApic,
     "test_capture_load_rejects_memtile_span_overflow",
     test_capture_load_rejects_memtile_span_overflow,
     devices=[d for d in devices if d.is_cpu],
+    check_output=False,
 )
 add_function_test(
     TestApic,
     "test_capture_load_rejects_zero_memtile_srcsize",
     test_capture_load_rejects_zero_memtile_srcsize,
     devices=[d for d in devices if d.is_cpu],
+    check_output=False,
 )
 add_function_test(
     TestApic,
@@ -6581,11 +6712,14 @@ add_function_test(
     test_capture_save_binary_only_cuda_module,
     devices=[d for d in devices_with_cuda_graph_module_load if d.is_cuda],
 )
+# The CUDA module loader writes the rejected PTX diagnostics directly to stderr, which
+# CheckOutput can capture as stdout on Windows.
 add_function_test(
     TestApic,
     "test_capture_save_binary_only_after_source_fallback",
     test_capture_save_binary_only_after_source_fallback,
     devices=[d for d in devices_with_cuda_graph_module_load if d.is_cuda],
+    check_output=False,
 )
 add_function_test(
     TestApic,

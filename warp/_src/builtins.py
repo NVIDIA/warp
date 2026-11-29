@@ -13,7 +13,7 @@ import numpy as np
 
 import warp._src.build
 import warp._src.context
-from warp._src.codegen import Var, get_arg_value
+from warp._src.codegen import AdjointUnsupportedError, Var, get_arg_value
 from warp._src.logger import log_warning
 from warp._src.types import *
 from warp._src.types import _BvhQueryAabb, _BvhQueryCapsule, _BvhQueryRay, _BvhQuerySphere, _MeshQuerySphere
@@ -134,6 +134,70 @@ add_builtin(
         -1 if ``x`` < 0 and 1 otherwise.""",
     group="Scalar Math",
     is_differentiable=False,
+)
+
+add_builtin(
+    "value",
+    input_types={"x": Float},
+    value_func=sametypes_create_value_func(Float),
+    doc="""Return the value of a scalar jet without its derivatives, or a plain float unchanged.
+
+    .. admonition:: Experimental
+
+        Forward-mode jets are experimental and subject to change without a formal deprecation
+        cycle. See :func:`warp.JetSpace`.
+
+    Comparisons such as ``a < b`` are not defined on jets, so a function written
+    generically over plain floats and jets compares ``wp.value(a) < wp.value(b)``
+    instead. A branch chosen this way carries the derivative of the branch taken.
+
+    The signatures listed here take plain floats. Each space
+    ``J = wp.JetSpace(...)`` or ``J = wp.JetSpace2(...)`` adds one that takes a
+    scalar jet of that space, an instance of ``J.scalar`` such as ``J.seed(1.5)``
+    (not the space ``J`` itself), and returns its ``value`` field.
+
+    The result carries no forward-mode derivatives, but ``wp.value()`` is not a
+    stop-gradient: in reverse mode it is the identity, so a :class:`warp.Tape` or
+    :func:`warp.grad` still differentiates through it.
+
+    Args:
+        x: A ``float16``, ``float32`` or ``float64`` scalar, or a scalar jet
+            (an instance of ``J.scalar`` for a jet space ``J``).
+
+    Returns:
+        ``x`` itself for a plain float, otherwise the jet's ``value`` field,
+        a plain float of the jet's dtype.
+
+    Example:
+
+        Branch on a value in a function that takes plain floats and scalar jets alike:
+
+        .. testcode::
+
+            J = wp.JetSpace(1)
+
+            @wp.func
+            def ramp_squared(x: Any):
+                if wp.value(x) > 0.0:
+                    return x * x
+                return 0.0 * x
+
+            @wp.kernel
+            def ramp_kernel(out: wp.array[float]):
+                x = J.seed(1.5)
+                y = ramp_squared(x)  # a jet
+                out[0] = wp.value(y)  # its value, a plain float
+                out[1] = y.grad[0]  # its derivative, d(x**2)/dx = 2x
+                out[2] = ramp_squared(1.5)  # the same function on a plain float
+
+            out = wp.zeros(3, dtype=float)
+            wp.launch(ramp_kernel, dim=1, outputs=[out])
+            print(out.numpy())
+
+        .. testoutput::
+
+            [2.25 3.   2.25]""",
+    group="Scalar Math",
 )
 
 add_builtin(
@@ -6782,9 +6846,11 @@ add_builtin(
     Quaternion values are supported with ``preserve_type=True``. Use
     :func:`~warp.untile` to convert the tile back to per-thread values.
 
-    Every thread of the block must reach this call. On CPU the effective block width is
-    ``1``, so the tile has a single element regardless of the requested ``block_dim`` -
-    see :ref:`CPU Tile Semantics <cpu_tile_semantics>`.
+    Every thread of the block must reach this call. On CPU, the effective block width
+    is ``1`` when :attr:`warp.config.enable_cpu_blocks` is ``False``, so scalar inputs
+    produce a one-element tile. When enabled, the block width defaults to 256 and
+    honors explicit block dimensions; the tile's trailing dimension follows that
+    effective width. See :ref:`CPU Tile Semantics <cpu_tile_semantics>`.
 
     Args:
         x: A per-thread local value, e.g. scalar, vector, or matrix.
@@ -14904,7 +14970,7 @@ add_builtin(
 )
 
 
-def zeros_value_func(arg_types: Mapping[str, type], arg_values: Mapping[str, Any]):
+def fixedarray_value_func(arg_types: Mapping[str, type], arg_values: Mapping[str, Any]):
     if arg_types is None:
         return fixedarray(dtype=Scalar)
 
@@ -14912,12 +14978,12 @@ def zeros_value_func(arg_types: Mapping[str, type], arg_values: Mapping[str, Any
     shape = extract_tuple(arg_values["shape"], as_constant=True)
 
     if None in shape:
-        raise RuntimeError("the `shape` argument must be specified as a constant when zero-initializing an array")
+        raise RuntimeError("the `shape` argument must be specified as a constant when creating a fixed-size array")
 
     return fixedarray(dtype=dtype, shape=shape)
 
 
-def zeros_dispatch_func(input_types: Mapping[str, type], return_type: Any, args: Mapping[str, Var]):
+def fixedarray_dispatch_func(input_types: Mapping[str, type], return_type: Any, args: Mapping[str, Var]):
     # We're in the codegen stage where we emit the code calling the built-in.
     # Further validate the given argument values if needed and map them
     # to the underlying C++ function's runtime and template params.
@@ -14933,11 +14999,49 @@ def zeros_dispatch_func(input_types: Mapping[str, type], return_type: Any, args:
 
 
 add_builtin(
+    "empty",
+    input_types={"shape": tuple[int, ...], "dtype": Any},
+    value_func=fixedarray_value_func,
+    export_func=lambda input_types: {},
+    dispatch_func=fixedarray_dispatch_func,
+    native_func="fixedarray_empty",
+    doc="""Create a fixed-size array of the given shape and dtype, leaving its data uninitialized.
+
+    Use it instead of :func:`~warp._src.lang.zeros` when every element is written before being read.
+
+    .. warning::
+
+        Use it with caution: reading an element before it is written is undefined behavior.""",
+    group="Utility",
+    export=False,
+    is_differentiable=False,
+)
+
+add_builtin(
+    "empty",
+    input_types={"shape": int, "dtype": Any},
+    value_func=fixedarray_value_func,
+    export_func=lambda input_types: {},
+    dispatch_func=fixedarray_dispatch_func,
+    native_func="fixedarray_empty",
+    doc="""Create a fixed-size array of the given length and dtype, leaving its data uninitialized.
+
+    Use it instead of :func:`~warp._src.lang.zeros` when every element is written before being read.
+
+    .. warning::
+
+        Use it with caution: reading an element before it is written is undefined behavior.""",
+    group="Utility",
+    export=False,
+    is_differentiable=False,
+)
+
+add_builtin(
     "zeros",
     input_types={"shape": tuple[int, ...], "dtype": Any},
-    value_func=zeros_value_func,
+    value_func=fixedarray_value_func,
     export_func=lambda input_types: {},
-    dispatch_func=zeros_dispatch_func,
+    dispatch_func=fixedarray_dispatch_func,
     native_func="fixedarray_zeros",
     doc="Create a zero-initialized fixed-size array of the given shape and dtype.",
     group="Utility",
@@ -14948,9 +15052,9 @@ add_builtin(
 add_builtin(
     "zeros",
     input_types={"shape": int, "dtype": Any},
-    value_func=zeros_value_func,
+    value_func=fixedarray_value_func,
     export_func=lambda input_types: {},
-    dispatch_func=zeros_dispatch_func,
+    dispatch_func=fixedarray_dispatch_func,
     native_func="fixedarray_zeros",
     doc="Create a zero-initialized fixed-size array of the given length and dtype.",
     group="Utility",
@@ -18519,12 +18623,14 @@ def tile_matmul_lto_dispatch_func(
             "Allowed 'out' dtypes are float16, float32, and float64."
         )
     if options["enable_backward"] and (a.type.dtype == bfloat16 or b.type.dtype == bfloat16):
-        raise TypeError(
+        raise AdjointUnsupportedError(
             "tile_matmul() does not support bfloat16 'a' or 'b' tiles when the backward pass is enabled. "
             "Allowed accumulator dtypes are float16, float32, and float64 (the backward pass uses 'a' "
-            "and 'b' as accumulators for adjA and adjB). If gradients are not needed, set "
-            "`enable_backward=False` on the kernel's module, e.g. "
-            "`wp.set_module_options({'enable_backward': False})`."
+            "and 'b' as accumulators for adjA and adjB). If gradients are not needed, disable the backward pass "
+            "for the kernel, e.g. `@wp.kernel(enable_backward=False)`, or for its module, e.g. "
+            "`wp.set_module_options({'enable_backward': False})`. A `@wp.func` that calls tile_matmul() with "
+            "such tiles needs the backward pass disabled for every kernel that calls it, and cannot be "
+            "differentiated with wp.grad()."
         )
 
     if (
@@ -18769,11 +18875,15 @@ add_builtin(
     This is a cooperative operation, so every thread in the block must call it.
 
     ``a``, ``b``, and ``out`` may independently use ``float16``, ``float32``, or
-    ``float64``. Accumulation uses the dtype of ``out``. Currently, ``a`` and ``b`` may
-    also use ``bfloat16`` when backward compilation is disabled with the module option
-    ``enable_backward=False``. Apart from the ``M``, ``N``, and ``K`` extents having to
-    agree, the shapes are unconstrained, but large tiles may exhaust shared memory or
-    fail to compile the cuBLASDx kernel.
+    ``float64``. Accumulation uses the dtype of ``out``.
+
+    Currently, ``a`` and ``b`` may also use ``bfloat16``, but such a product cannot be
+    differentiated. Disable the backward pass for the calling kernel with
+    ``@wp.kernel(enable_backward=False)`` or the module option ``enable_backward=False``.
+
+    Apart from the ``M``, ``N``, and ``K`` extents having to agree, the shapes are
+    unconstrained, but large tiles may exhaust shared memory or fail to compile the
+    cuBLASDx kernel.
 
     Tile data is migrated to shared memory when necessary.
 
@@ -19464,6 +19574,153 @@ add_builtin(
 
 
 ##
+## Symmetric indefinite factorization
+##
+def tile_ldlt_value_func(arg_types, arg_values):
+    if arg_types is None:
+        return (
+            tile(dtype=Float, shape=tuple[int, int]),
+            tile(dtype=int32, shape=tuple[int]),
+            tile(dtype=int32, shape=tuple[int]),
+        )
+    a = arg_types["A"]
+    if not is_tile(a):
+        raise TypeError(f"tile_ldlt() argument must be a tile, got {a!r}")
+    if len(a.shape) != 2 or a.shape[0] != a.shape[1] or a.shape[0] < 1:
+        raise ValueError("tile_ldlt() argument must be a nonempty square 2D tile")
+    if a.dtype not in (float32, float64):
+        raise TypeError("tile_ldlt() argument must be a tile of float32 or float64 entries")
+    return (
+        tile(dtype=a.dtype, shape=a.shape, storage="shared"),
+        tile(dtype=int32, shape=(a.shape[0],), storage="shared"),
+        tile(dtype=int32, shape=(1,), storage="shared"),
+    )
+
+
+def tile_ldlt_dispatch_func(arg_types, return_type, return_values, arg_values, options, builder):
+    a = arg_values["A"]
+    a.type.storage = "shared"
+    upper = _tile_cholesky_extract_fill_mode(arg_values, "tile_ldlt")
+    scratch_bytes = 0
+    if options["output_arch"] is None:
+        scalar_size = type_size_in_bytes(a.type.dtype)
+        scratch_bytes = 4 * scalar_size
+        if options["enable_backward"]:
+            n = a.type.shape[0]
+            scratch_bytes = max(scratch_bytes, ((n * n * scalar_size + 15) // 16 + 2 * ((4 * n + 15) // 16)) * 16)
+    return ((a,), [upper], [], scratch_bytes)
+
+
+add_builtin(
+    "tile_ldlt",
+    input_types={"A": tile(dtype=Float, shape=tuple[int, int]), "fill_mode": str},
+    defaults={"fill_mode": "lower"},
+    value_func=tile_ldlt_value_func,
+    lto_dispatch_func=tile_ldlt_dispatch_func,
+    adjoint_uses_template_args=True,
+    doc="""Compute a Bunch-Kaufman factorization of a real symmetric square tile.
+
+    Factor the symmetric matrix defined by the selected triangle of ``A`` without
+    modifying ``A``; the other triangle is ignored. This is a cooperative operation,
+    so every thread in the block must call it.
+
+    Automatic differentiation of the packed factors holds the recorded permutation
+    and diagonal-block choices fixed. Pivot indices and status are nondifferentiable.
+    Gradients are undefined for singular inputs or at boundaries where the pivot or
+    block choices change. Only the selected input triangle receives gradients; each
+    off-diagonal input represents both symmetric matrix entries. On CUDA, a kernel
+    compiled with backward support reserves additional static shared memory for the
+    adjoint, which can limit the tile size. See :ref:`tile_shared_memory_budget` for
+    how to budget shared memory and for forward-only options.
+
+    Args:
+        A: A nonempty real tile with ``shape=(N, N)`` and dtype ``float32`` or
+            ``float64``, with finite entries in the selected triangle.
+        fill_mode: Compile-time triangle selector, ``"lower"`` or ``"upper"``.
+
+    Returns:
+        A tuple ``(ld, pivots, info)`` of tiles with dense shared storage:
+
+        * ``ld``: The packed factors, with ``shape=(N, N)`` and the dtype of ``A``.
+          For ``fill_mode="lower"``, they satisfy ``P @ A @ P.T = L @ D @ L.T``, where
+          ``L`` is unit lower triangular and ``D`` is symmetric block diagonal with
+          1-by-1 and 2-by-2 blocks. The diagonal of ``ld`` holds the diagonal of ``D``.
+          For each 2-by-2 block starting at ``k``, ``ld[k+1, k]`` holds its off-diagonal
+          entry, and ``L[k+1, k]`` is zero. All other strict lower entries hold ``L``,
+          which is already in permuted row order, so it needs no further row swaps.
+          The upper triangle of ``ld`` is zero. For ``fill_mode="upper"``, the storage
+          is transposed: ``ld`` holds ``U = L.T`` and the upper triangle of ``D``,
+          satisfying ``P @ A @ P.T = U.T @ D @ U``, and the lower triangle is zero.
+        * ``pivots``: An ``int32`` tile with ``shape=(N,)`` that encodes the symmetric
+          swaps and block sizes for either fill mode. Decode it in increasing index
+          order. If ``pivots[k] >= 0``, interchange rows and columns ``k`` and
+          ``pivots[k]`` and advance by one, which denotes a 1-by-1 diagonal block.
+          Otherwise, ``pivots[k] == pivots[k+1] == -(p+1)`` denotes a 2-by-2 block:
+          interchange rows and columns ``k+1`` and ``p``, then advance by two. Apply
+          the swaps to an identity permutation to construct ``P``.
+        * ``info``: An ``int32`` tile with ``shape=(1,)``. Zero indicates success. A
+          positive value ``i`` identifies the first exactly zero 1-by-1 pivot
+          ``D[i-1, i-1]``. Factorization completes for singular inputs, but the
+          factors cannot then be used for a nonsingular solve. This status does not
+          estimate conditioning.
+
+    Example:
+
+        Factor a KKT matrix and check its inertia from the diagonal of ``D``. For this
+        matrix every pivot is 1-by-1, so ``P`` follows from the swaps directly.
+
+        .. testsetup::
+
+            __name__ = "warp_docs_tile_ldlt"
+
+        .. testcode::
+
+            @wp.kernel
+            def factor_kernel(
+                a: wp.array2d[float],
+                factors: wp.array2d[float],
+                pivots: wp.array[int],
+                status: wp.array[int],
+            ):
+                ld, p, info = wp.tile_ldlt(wp.tile_load(a, shape=(4, 4)))
+                wp.tile_store(factors, ld)
+                wp.tile_store(pivots, p)
+                wp.tile_store(status, info)
+
+            # [[0, C], [C.T, H]] with two constraints and two primal variables
+            a_np = np.array(
+                [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 4.0, 1.0], [0.0, 1.0, 1.0, 3.0]],
+                dtype=np.float32,
+            )
+            a = wp.array(a_np)
+            factors = wp.zeros((4, 4), dtype=float)
+            pivots = wp.zeros(4, dtype=int)
+            status = wp.zeros(1, dtype=int)
+
+            # one full warp cooperates on the factorization
+            wp.launch_tiled(factor_kernel, dim=1, inputs=[a], outputs=[factors, pivots, status], block_dim=32)
+
+            ld = factors.numpy()
+            swaps = pivots.numpy()
+            perm = np.arange(4)
+            for k in range(4):  # all pivots are 1-by-1 here
+                perm[[k, swaps[k]]] = perm[[swaps[k], k]]
+
+            ell = np.tril(ld, -1) + np.eye(4)
+            reconstructed = ell @ np.diag(np.diag(ld)) @ ell.T
+            print(status.numpy()[0], np.allclose(reconstructed, a_np[np.ix_(perm, perm)], atol=1e-5))
+            print((np.diag(ld) > 0).sum(), (np.diag(ld) < 0).sum())
+
+        .. testoutput::
+
+            0 True
+            2 2""",
+    group="Tile Primitives",
+    export=False,
+)
+
+
+##
 ## Cholesky
 ##
 def _tile_cholesky_generic_value_func(inplace: bool, arg_types, arg_values):
@@ -19472,7 +19729,12 @@ def _tile_cholesky_generic_value_func(inplace: bool, arg_types, arg_values):
             return None
         return tile(dtype=Float, shape=tuple[int, int])
 
-    if len(arg_types) > 2:
+    if inplace:
+        if len(arg_types) > 3:
+            raise TypeError(
+                f"tile_cholesky_inplace() takes 1 positional argument and 2 optional arguments but {len(arg_types)} were given"
+            )
+    elif len(arg_types) > 2:
         raise TypeError(
             f"tile_cholesky() takes 1 positional argument and 1 optional argument but {len(arg_types)} were given"
         )
@@ -19515,6 +19777,16 @@ def _tile_cholesky_extract_fill_mode(arg_values, func_name="tile_cholesky"):
     return fill_mode_str == "upper"
 
 
+def _tile_cholesky_extract_zero_opposite(arg_values):
+    """Extract zero_opposite from arg_values (``tile_cholesky_inplace`` only)."""
+    var = arg_values.get("zero_opposite")
+    if var is None:
+        return True
+    if not hasattr(var, "constant") or var.constant is None:
+        raise ValueError("tile_cholesky_inplace() zero_opposite must be a compile-time constant")
+    return builtins.bool(var.constant)
+
+
 def _tile_cholesky_generic_lto_dispatch_func(
     inplace: bool,
     arg_types: Mapping[str, type],
@@ -19525,6 +19797,10 @@ def _tile_cholesky_generic_lto_dispatch_func(
     builder: warp._src.context.ModuleBuilder,
 ):
     upper = _tile_cholesky_extract_fill_mode(arg_values)
+    if inplace:
+        template_args = [upper, _tile_cholesky_extract_zero_opposite(arg_values)]
+    else:
+        template_args = [upper]
     a = arg_values["A"]
     # force source tile to shared memory
     a.type.storage = "shared"
@@ -19553,8 +19829,8 @@ def _tile_cholesky_generic_lto_dispatch_func(
         # CPU/no-MathDx/disabled dispatch -- falls into the cooperative scalar
         # branch via wp_is_null_func<Fwd>.
         if inplace:
-            return ((0, a), [upper], [], 0)
-        return ((0, 0, 0, a, out), [upper], [], 0)
+            return ((0, a), template_args, [], 0)
+        return ((0, 0, 0, a, out), template_args, [], 0)
     else:
         solver = "potrf"
         solver_enum = cusolver_function_map[solver]
@@ -19594,7 +19870,7 @@ def _tile_cholesky_generic_lto_dispatch_func(
 
         if inplace:
             var = Var(lto_symbol, str, False, True, False)
-            return ((var, a), [upper], [lto_code_data], 0)
+            return ((var, a), template_args, [lto_code_data], 0)
 
         # for out-of-place Cholesky, build backward LTOs for adjoint
         # we need a GEMM and two trsm solves for the adjoint
@@ -19658,7 +19934,7 @@ def _tile_cholesky_generic_lto_dispatch_func(
         else:
             var_gemm = 0
             var_trsm = 0
-        result = ((var_fwd, var_gemm, var_trsm, a, out), [upper], lto_list, 0)
+        result = ((var_fwd, var_gemm, var_trsm, a, out), template_args, lto_list, 0)
         return result
 
 
@@ -19753,8 +20029,8 @@ add_builtin(
 
 add_builtin(
     "tile_cholesky_inplace",
-    input_types={"A": tile(dtype=Float, shape=tuple[int, int]), "fill_mode": str},
-    defaults={"fill_mode": "lower"},
+    input_types={"A": tile(dtype=Float, shape=tuple[int, int]), "fill_mode": str, "zero_opposite": builtins.bool},
+    defaults={"fill_mode": "lower", "zero_opposite": True},
     value_func=tile_cholesky_inplace_generic_value_func,
     lto_dispatch_func=tile_cholesky_inplace_generic_lto_dispatch_func,
     variadic=True,
@@ -19763,7 +20039,8 @@ add_builtin(
     With ``fill_mode="lower"`` the lower triangle of ``A`` is replaced by
     the factor ``L`` such that ``L @ L^T = A`` and the upper triangle is set to zero;
     with ``fill_mode="upper"`` the upper triangle is replaced by ``U`` such that
-    ``U^T @ U = A`` and the lower triangle is set to zero. Only the triangle selected by
+    ``U^T @ U = A`` and the lower triangle is set to zero. With ``zero_opposite=False``
+    the opposite triangle is left unchanged instead. Only the triangle selected by
     ``fill_mode`` is read. ``fill_mode`` must be a compile-time constant.
 
     Supported dtypes, the positive-definiteness requirement, and backend selection match
@@ -19777,7 +20054,13 @@ add_builtin(
     Args:
         A: A square, symmetric positive-definite tile with ``shape=(N, N)``, overwritten
             by the factor.
-        fill_mode: ``"lower"`` or ``"upper"``. Must be a compile-time constant.""",
+        fill_mode: ``"lower"`` or ``"upper"``. Must be a compile-time constant.
+        zero_opposite: Whether to zero the triangle opposite ``fill_mode``. If ``False``,
+            that triangle keeps its input values, which saves a pass over the tile. Use
+            this only when the factor is passed to solves with the same ``fill_mode``,
+            such as :func:`~warp.tile_cholesky_solve`, which read only that triangle, and
+            not to operations that read the whole tile, such as :func:`~warp.tile_matmul`.
+            Must be a compile-time constant.""",
     group="Tile Primitives",
     export=False,
     is_differentiable=False,
