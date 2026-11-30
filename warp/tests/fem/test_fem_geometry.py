@@ -1122,6 +1122,70 @@ def test_deformed_geometry_2d(test, device):
         test.assertTrue(deformed_geo_auto.supports_cell_lookup(device))
 
 
+def _simplex_lattice(n, dim):
+    if dim == 2:
+        # Barycentric coordinates
+        return [(1.0 - (i + j) / n, i / n, j / n) for i in range(n + 1) for j in range(n + 1 - i)]
+    return [(i / n, j / n, k / n) for i in range(n + 1) for j in range(n + 1 - i) for k in range(n + 1 - i - j)]
+
+
+def test_deformed_geometry_curved_cell_bounds(test, device):
+    rng = np.random.default_rng(123)
+
+    with wp.ScopedDevice(device):
+        for dim in (2, 3):
+            if dim == 2:
+                positions, vidx = _gen_trimesh(3, 3)
+                geo = fem.Trimesh2D(tri_vertex_indices=vidx, positions=positions)
+                h = 1.0 / 3.0
+                dense_res = 20
+            else:
+                positions, vidx = _gen_tetmesh(2, 2, 2)
+                geo = fem.Tetmesh(tet_vertex_indices=vidx, positions=positions)
+                h = 0.5
+                dense_res = 12
+
+            vec_type = wp.types.vector(length=dim, dtype=float)
+            dense_coords = np.array(_simplex_lattice(dense_res, dim), dtype=np.float32)
+            cell_count = geo.cell_count()
+            sample_count = len(dense_coords)
+
+            # Curve cubic cells by moving the edge and face nodes; the vertices stay in place
+            space = fem.make_polynomial_space(geo, degree=3, dtype=vec_type)
+            displacement = rng.uniform(-h, h, size=(space.node_count(), dim))
+            displacement[: geo.vertex_count()] = 0.0
+
+            field = space.make_field()
+            field.dof_values = wp.array(displacement, dtype=vec_type)
+            deformed_geo = field.make_deformed_geometry(relative=True)
+
+            lower = wp.empty(cell_count, dtype=wp.vec3)
+            upper = wp.empty(cell_count, dtype=wp.vec3)
+            wp.launch(
+                deformed_geo.compute_cell_bounds,
+                dim=cell_count,
+                inputs=[deformed_geo.cell_arg_value(device)],
+                outputs=[lower, upper],
+            )
+
+            # Positions on a dense lattice of each deformed cell
+            points = wp.array(np.tile(dense_coords, (cell_count, 1, 1)), dtype=Coords)
+            weights = wp.ones((cell_count, sample_count), dtype=float)
+            dense_quadrature = fem.ExplicitQuadrature(fem.Cells(deformed_geo), points, weights)
+            dense_pos = wp.empty(cell_count * sample_count, dtype=vec_type)
+            fem.interpolate(_identity_position, dest=dense_pos, at=dense_quadrature)
+            dense_pos = dense_pos.numpy().reshape(cell_count, sample_count, dim)
+
+            tol = 1.0e-5
+            np.testing.assert_array_less(lower.numpy()[:, :dim] - tol, dense_pos.min(axis=1))
+            np.testing.assert_array_less(dense_pos.max(axis=1), upper.numpy()[:, :dim] + tol)
+
+
+@integrand
+def _identity_position(s: Sample, domain: Domain):
+    return domain(s)
+
+
 def test_deformed_geometry_codimensional(test, device):
     N = 3
 
@@ -1338,6 +1402,12 @@ add_function_test(
 )
 add_function_test(TestFemGeometry, "test_deformed_geometry", test_deformed_geometry, devices=devices)
 add_function_test(TestFemGeometry, "test_deformed_geometry_2d", test_deformed_geometry_2d, devices=devices)
+add_function_test(
+    TestFemGeometry,
+    "test_deformed_geometry_curved_cell_bounds",
+    test_deformed_geometry_curved_cell_bounds,
+    devices=devices,
+)
 add_function_test(
     TestFemGeometry, "test_deformed_geometry_codimensional", test_deformed_geometry_codimensional, devices=devices
 )

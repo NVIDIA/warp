@@ -215,15 +215,14 @@ class Triangle(PrototypeElement):
     def instantiate_quadrature(order: int, family: QuadratureFamily | None):
         if family is not None:
             # Duffy transformation from square to triangle
-            point_count = _point_count_from_order(order=order + 1, family=family)
-            gauss_1d, weights_1d = quadrature_1d(point_count=point_count, family=family)
+            # The Jacobian (1 - x) adds one degree along x only, so each axis gets its own 1D rule
+            gauss_x, weights_x = quadrature_1d(_point_count_from_order(order=order + 1, family=family), family)
+            gauss_y, weights_y = quadrature_1d(_point_count_from_order(order=order, family=family), family)
 
-            coords = [(1.0 - x - y + x * y, x, y * (1.0 - x)) for x in gauss_1d for y in gauss_1d]
+            coords = [(1.0 - x - y + x * y, x, y * (1.0 - x)) for x in gauss_x for y in gauss_y]
 
             # Scale weight by 2.0 so that they sum up to 1
-            weights = [
-                2.0 * wx * (1.0 - x) * wy for x, wx in zip(gauss_1d, weights_1d, strict=True) for wy in weights_1d
-            ]
+            weights = [2.0 * wx * (1.0 - x) * wy for x, wx in zip(gauss_x, weights_x, strict=True) for wy in weights_y]
 
             return coords, weights
 
@@ -1799,20 +1798,20 @@ class Tetrahedron(PrototypeElement):
             return list(coords), list(weights)
         if family is not None and family != "xiao_gimbutas":
             # Duffy transformation from cube to tetrahedron
-            # The Jacobian (1 - x)^2 (1 - y) adds up to two degrees to the integrand
-            point_count = _point_count_from_order(order=order + 2, family=family)
-            gauss_1d, weights_1d = quadrature_1d(point_count=point_count, family=family)
+            # The Jacobian (1 - x)^2 (1 - y) adds two degrees along x and one along y,
+            # so each axis gets its own 1D rule
+            gauss_x, weights_x = quadrature_1d(_point_count_from_order(order=order + 2, family=family), family)
+            gauss_y, weights_y = quadrature_1d(_point_count_from_order(order=order + 1, family=family), family)
+            gauss_z, weights_z = quadrature_1d(_point_count_from_order(order=order, family=family), family)
 
-            coords = [
-                (x, y * (1.0 - x), z * (1.0 - x) * (1.0 - y)) for x in gauss_1d for y in gauss_1d for z in gauss_1d
-            ]
+            coords = [(x, y * (1.0 - x), z * (1.0 - x) * (1.0 - y)) for x in gauss_x for y in gauss_y for z in gauss_z]
 
             # Scale weight by 6.0 so that they sum up to 1
             weights = [
                 6.0 * wx * wy * wz * (1.0 - x) * (1.0 - x) * (1.0 - y)
-                for x, wx in zip(gauss_1d, weights_1d, strict=True)
-                for y, wy in zip(gauss_1d, weights_1d, strict=True)
-                for wz in weights_1d
+                for x, wx in zip(gauss_x, weights_x, strict=True)
+                for y, wy in zip(gauss_y, weights_y, strict=True)
+                for wz in weights_z
             ]
 
             return coords, weights
