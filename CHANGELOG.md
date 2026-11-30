@@ -126,9 +126,6 @@
 
 ### Changed
 
-- **Breaking:** Update the saved API Capture (APIC) graph format (`.wrp`) to version 20 so loaded graphs can replay
-  strided and indexed array fills and sparse matrix compression. Recapture graphs saved in earlier formats before
-  loading them in Warp 1.20.
 - **Breaking:** Raise `NotImplementedError` during CPU graph capture when constructing a CPU-backed `wp.Mesh` or
   `wp.Bvh`, or allocating a non-rebuildable CPU volume with `wp.Volume.allocate_by_tiles()` or
   `wp.Volume.allocate_by_voxels()`. Earlier versions built these objects immediately during capture and skipped the
@@ -154,6 +151,9 @@
   ([GH-2222](https://github.com/NVIDIA/warp/issues/2222)).
 - Speed up the `warp.optim.linear` solvers on CPU, and improve the `float32` accuracy of batched CPU solves
   ([GH-2242](https://github.com/NVIDIA/warp/issues/2242)).
+- Update the saved API Capture (APIC) graph format (`.wrp`) to version 20 so loaded graphs can replay strided and
+  indexed array fills and sparse matrix compression. As before, load a saved graph only with the Warp version that saved
+  it, and recapture graphs saved by earlier versions.
 - Speed up CUDA reads and writes for aligned arrays of types such as `wp.vec4` and `wp.quat`. This applies to loads of
   16-byte elements with 4-byte components and to stores of elements that are at least 16 bytes, such as `wp.mat44` and
   `wp.spatial_vector`. Both the array address and its strides must be aligned, which can exclude some PyTorch views. Set
