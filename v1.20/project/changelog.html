@@ -687,9 +687,6 @@ modules will live under <code class="docutils literal notranslate"><span class="
 <section id="changed">
 <h3>Changed<a class="headerlink" href="#changed" title="Link to this heading">#</a></h3>
 <ul class="simple">
-<li><p><strong>Breaking:</strong> Update the saved API Capture (APIC) graph format (<code class="docutils literal notranslate"><span class="pre">.wrp</span></code>) to version 20 so loaded graphs can replay
-strided and indexed array fills and sparse matrix compression. Recapture graphs saved in earlier formats before
-loading them in Warp 1.20.</p></li>
 <li><p><strong>Breaking:</strong> Raise <code class="docutils literal notranslate"><span class="pre">NotImplementedError</span></code> during CPU graph capture when constructing a CPU-backed <code class="docutils literal notranslate"><span class="pre">wp.Mesh</span></code> or
 <code class="docutils literal notranslate"><span class="pre">wp.Bvh</span></code>, or allocating a non-rebuildable CPU volume with <code class="docutils literal notranslate"><span class="pre">wp.Volume.allocate_by_tiles()</span></code> or
 <code class="docutils literal notranslate"><span class="pre">wp.Volume.allocate_by_voxels()</span></code>. Earlier versions built these objects immediately during capture and skipped the
@@ -715,6 +712,9 @@ of always running <code class="docutils literal notranslate"><span class="pre">m
 (<a class="reference external" href="https://github.com/NVIDIA/warp/issues/2222">GH-2222</a>).</p></li>
 <li><p>Speed up the <code class="docutils literal notranslate"><span class="pre">warp.optim.linear</span></code> solvers on CPU, and improve the <code class="docutils literal notranslate"><span class="pre">float32</span></code> accuracy of batched CPU solves
 (<a class="reference external" href="https://github.com/NVIDIA/warp/issues/2242">GH-2242</a>).</p></li>
+<li><p>Update the saved API Capture (APIC) graph format (<code class="docutils literal notranslate"><span class="pre">.wrp</span></code>) to version 20 so loaded graphs can replay strided and
+indexed array fills and sparse matrix compression. As before, load a saved graph only with the Warp version that saved
+it, and recapture graphs saved by earlier versions.</p></li>
 <li><p>Speed up CUDA reads and writes for aligned arrays of types such as <code class="docutils literal notranslate"><span class="pre">wp.vec4</span></code> and <code class="docutils literal notranslate"><span class="pre">wp.quat</span></code>. This applies to loads of
 16-byte elements with 4-byte components and to stores of elements that are at least 16 bytes, such as <code class="docutils literal notranslate"><span class="pre">wp.mat44</span></code> and
 <code class="docutils literal notranslate"><span class="pre">wp.spatial_vector</span></code>. Both the array address and its strides must be aligned, which can exclude some PyTorch views. Set
