@@ -8,7 +8,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>warp.geometry.self_intersect_tri_tri &#8212; Warp 1.21.0.dev0</title>
+    <title>warp.geometry.intersect_tri_tri_self &#8212; Warp 1.21.0.dev0</title>
   
   
   
@@ -48,7 +48,7 @@
     <script src="../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../_static/clipboard.min.js?v=a7894cd8"></script>
     <script src="../../_static/copybutton.js?v=fd10adb8"></script>
-    <script>DOCUMENTATION_OPTIONS.pagename = 'api_reference/_generated/warp.geometry.self_intersect_tri_tri';</script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'api_reference/_generated/warp.geometry.intersect_tri_tri_self';</script>
     <script>
         DOCUMENTATION_OPTIONS.theme_version = '0.24.0';
         DOCUMENTATION_OPTIONS.theme_switcher_json_url = 'https://nvidia.github.io/warp/versions.json';
@@ -493,7 +493,7 @@
     
     <li class="breadcrumb-item"><a href="../warp_geometry.html" class="nav-link">warp.geometry</a></li>
     
-    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">warp.geometry.self_intersect_tri_tri</span></li>
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">warp.geometry.intersect_tri_tri_self</span></li>
   </ul>
 </nav>
 </div>
@@ -510,11 +510,11 @@
 <div id="searchbox"></div>
                 <article class="bd-article">
                   
-  <section id="warp-geometry-self-intersect-tri-tri">
-<h1>warp.geometry.self_intersect_tri_tri<a class="headerlink" href="#warp-geometry-self-intersect-tri-tri" title="Link to this heading">#</a></h1>
+  <section id="warp-geometry-intersect-tri-tri-self">
+<h1>warp.geometry.intersect_tri_tri_self<a class="headerlink" href="#warp-geometry-intersect-tri-tri-self" title="Link to this heading">#</a></h1>
 <dl class="py function">
-<dt class="sig sig-object py" id="warp.geometry.self_intersect_tri_tri">
-<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">self_intersect_tri_tri</span></span><span class="sig-paren">(</span>
+<dt class="sig sig-object py" id="warp.geometry.intersect_tri_tri_self">
+<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">intersect_tri_tri_self</span></span><span class="sig-paren">(</span>
 
 <dl>
 <dd><em class="sig-param"><span class="n"><span class="pre">a0</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="warp.vec3f.html#warp.vec3f" title="warp.vec3f"><span class="pre">vec3f</span></a></span></em>,</dd>
@@ -528,7 +528,7 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">tol</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="warp.float64.html#warp.float64" title="warp.float64"><span class="pre">float64</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">float64(1e-06)</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><span class="pre">bool</span></a></span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/intersect.py#L809-L865"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.geometry.self_intersect_tri_tri" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><span class="pre">bool</span></a></span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/intersect.py#L809-L865"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.geometry.intersect_tri_tri_self" title="Link to this definition">#</a></dt>
 <dd><ul class="wp-function-tags"><li class="wp-function-tag" data-wp-tag="kernel" data-wp-value="true"><span class="wp-function-tag-name">Kernel</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag" data-wp-tag="python" data-wp-value="true"><span class="wp-function-tag-name">Python</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag visually-hidden" data-wp-tag="differentiable" data-wp-value="false"><span class="wp-function-tag-name">Differentiable</span><span class="wp-function-tag-value visually-hidden">: false</span></li></ul><p>Test whether two triangles intersect beyond their topologically shared boundary.</p>
 <p>Adjacency is established only by equal vertex IDs, not by equal coordinates.
 With no shared IDs, this delegates to <a class="reference internal" href="warp.geometry.intersect_tri_tri.html#warp.geometry.intersect_tri_tri" title="warp.geometry.intersect_tri_tri"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.geometry.intersect_tri_tri()</span></code></a>
@@ -576,7 +576,7 @@ duplicate face; <code class="docutils literal notranslate"><span class="pre">Fal
 
 <dl class="py function">
 <dt class="sig sig-object py">
-<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">self_intersect_tri_tri</span></span><span class="sig-paren">(</span>
+<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">intersect_tri_tri_self</span></span><span class="sig-paren">(</span>
 
 <dl>
 <dd><em class="sig-param"><span class="n"><span class="pre">a0</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="warp.vec3d.html#warp.vec3d" title="warp.vec3d"><span class="pre">vec3d</span></a></span></em>,</dd>
@@ -591,12 +591,12 @@ duplicate face; <code class="docutils literal notranslate"><span class="pre">Fal
 </dl>
 
 <span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><span class="pre">bool</span></a></span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/intersect.py#L868-L881"><span class="viewcode-link"><span class="pre">[source]</span></span></a></dt>
-<dd><ul class="wp-function-tags"><li class="wp-function-tag" data-wp-tag="kernel" data-wp-value="true"><span class="wp-function-tag-name">Kernel</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag" data-wp-tag="python" data-wp-value="true"><span class="wp-function-tag-name">Python</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag visually-hidden" data-wp-tag="differentiable" data-wp-value="false"><span class="wp-function-tag-name">Differentiable</span><span class="wp-function-tag-value visually-hidden">: false</span></li></ul><p>Double-precision overload of <a class="reference internal" href="#warp.geometry.self_intersect_tri_tri" title="warp.geometry.self_intersect_tri_tri"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.geometry.self_intersect_tri_tri()</span></code></a>.</p>
+<dd><ul class="wp-function-tags"><li class="wp-function-tag" data-wp-tag="kernel" data-wp-value="true"><span class="wp-function-tag-name">Kernel</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag" data-wp-tag="python" data-wp-value="true"><span class="wp-function-tag-name">Python</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag visually-hidden" data-wp-tag="differentiable" data-wp-value="false"><span class="wp-function-tag-name">Differentiable</span><span class="wp-function-tag-value visually-hidden">: false</span></li></ul><p>Double-precision overload of <a class="reference internal" href="#warp.geometry.intersect_tri_tri_self" title="warp.geometry.intersect_tri_tri_self"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.geometry.intersect_tri_tri_self()</span></code></a>.</p>
 </dd></dl>
 
 <dl class="py function">
 <dt class="sig sig-object py">
-<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">self_intersect_tri_tri</span></span><span class="sig-paren">(</span>
+<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">intersect_tri_tri_self</span></span><span class="sig-paren">(</span>
 
 <dl>
 <dd><em class="sig-param"><span class="n"><span class="pre">a0</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="warp.vec3f.html#warp.vec3f" title="warp.vec3f"><span class="pre">vec3f</span></a></span></em>,</dd>
@@ -611,12 +611,12 @@ duplicate face; <code class="docutils literal notranslate"><span class="pre">Fal
 </dl>
 
 <span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><span class="pre">bool</span></a></span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/intersect.py#L884-L897"><span class="viewcode-link"><span class="pre">[source]</span></span></a></dt>
-<dd><ul class="wp-function-tags"><li class="wp-function-tag" data-wp-tag="kernel" data-wp-value="true"><span class="wp-function-tag-name">Kernel</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag" data-wp-tag="python" data-wp-value="true"><span class="wp-function-tag-name">Python</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag visually-hidden" data-wp-tag="differentiable" data-wp-value="false"><span class="wp-function-tag-name">Differentiable</span><span class="wp-function-tag-value visually-hidden">: false</span></li></ul><p>Float32 tolerance overload; see <a class="reference internal" href="#warp.geometry.self_intersect_tri_tri" title="warp.geometry.self_intersect_tri_tri"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.geometry.self_intersect_tri_tri()</span></code></a>.</p>
+<dd><ul class="wp-function-tags"><li class="wp-function-tag" data-wp-tag="kernel" data-wp-value="true"><span class="wp-function-tag-name">Kernel</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag" data-wp-tag="python" data-wp-value="true"><span class="wp-function-tag-name">Python</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag visually-hidden" data-wp-tag="differentiable" data-wp-value="false"><span class="wp-function-tag-name">Differentiable</span><span class="wp-function-tag-value visually-hidden">: false</span></li></ul><p>Float32 tolerance overload; see <a class="reference internal" href="#warp.geometry.intersect_tri_tri_self" title="warp.geometry.intersect_tri_tri_self"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.geometry.intersect_tri_tri_self()</span></code></a>.</p>
 </dd></dl>
 
 <dl class="py function">
 <dt class="sig sig-object py">
-<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">self_intersect_tri_tri</span></span><span class="sig-paren">(</span>
+<span class="sig-prename descclassname"><span class="pre">warp.geometry.</span></span><span class="sig-name descname"><span class="pre">intersect_tri_tri_self</span></span><span class="sig-paren">(</span>
 
 <dl>
 <dd><em class="sig-param"><span class="n"><span class="pre">a0</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="warp.vec3d.html#warp.vec3d" title="warp.vec3d"><span class="pre">vec3d</span></a></span></em>,</dd>
@@ -631,7 +631,7 @@ duplicate face; <code class="docutils literal notranslate"><span class="pre">Fal
 </dl>
 
 <span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><span class="pre">bool</span></a></span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/intersect.py#L900-L913"><span class="viewcode-link"><span class="pre">[source]</span></span></a></dt>
-<dd><ul class="wp-function-tags"><li class="wp-function-tag" data-wp-tag="kernel" data-wp-value="true"><span class="wp-function-tag-name">Kernel</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag" data-wp-tag="python" data-wp-value="true"><span class="wp-function-tag-name">Python</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag visually-hidden" data-wp-tag="differentiable" data-wp-value="false"><span class="wp-function-tag-name">Differentiable</span><span class="wp-function-tag-value visually-hidden">: false</span></li></ul><p>Float32 tolerance overload; see <a class="reference internal" href="#warp.geometry.self_intersect_tri_tri" title="warp.geometry.self_intersect_tri_tri"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.geometry.self_intersect_tri_tri()</span></code></a>.</p>
+<dd><ul class="wp-function-tags"><li class="wp-function-tag" data-wp-tag="kernel" data-wp-value="true"><span class="wp-function-tag-name">Kernel</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag" data-wp-tag="python" data-wp-value="true"><span class="wp-function-tag-name">Python</span><span class="wp-function-tag-value visually-hidden">: true</span></li><li class="wp-function-tag visually-hidden" data-wp-tag="differentiable" data-wp-value="false"><span class="wp-function-tag-name">Differentiable</span><span class="wp-function-tag-value visually-hidden">: false</span></li></ul><p>Float32 tolerance overload; see <a class="reference internal" href="#warp.geometry.intersect_tri_tri_self" title="warp.geometry.intersect_tri_tri_self"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.geometry.intersect_tri_tri_self()</span></code></a>.</p>
 </dd></dl>
 
 </section>
@@ -685,7 +685,7 @@ duplicate face; <code class="docutils literal notranslate"><span class="pre">Fal
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.geometry.self_intersect_tri_tri"><code class="docutils literal notranslate"><span class="pre">self_intersect_tri_tri()</span></code></a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.geometry.intersect_tri_tri_self"><code class="docutils literal notranslate"><span class="pre">intersect_tri_tri_self()</span></code></a></li>
 </ul>
   </nav></div>
 
