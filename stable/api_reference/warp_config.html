@@ -1,5 +1,4 @@
 
-
 <!DOCTYPE html>
 
 
@@ -9,7 +8,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>warp.config &#8212; Warp 1.19.0</title>
+    <title>warp.config &#8212; Warp 1.20.0</title>
   
   
   
@@ -28,8 +27,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../_static/styles/theme.css?digest=cb8930eaaf36d9849b67" rel="stylesheet" />
-<link href="../_static/styles/pydata-sphinx-theme.css?digest=cb8930eaaf36d9849b67" rel="stylesheet" />
+  <link href="../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/nvidia-sphinx-theme.css?v=933278ad" />
@@ -37,23 +36,23 @@
     <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=ca94f457" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../_static/scripts/fontawesome.js?digest=cb8930eaaf36d9849b67"></script>
+  <script defer src="../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=cb8930eaaf36d9849b67" />
-<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=cb8930eaaf36d9849b67" />
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
 
 
 
-    <script src="../_static/documentation_options.js?v=39391842"></script>
+    <script src="../_static/documentation_options.js?v=1382df98"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
     <script src="../_static/copybutton.js?v=fd10adb8"></script>
     <script>DOCUMENTATION_OPTIONS.pagename = 'api_reference/warp_config';</script>
     <script>
-        DOCUMENTATION_OPTIONS.theme_version = '0.21.0';
+        DOCUMENTATION_OPTIONS.theme_version = '0.24.0';
         DOCUMENTATION_OPTIONS.theme_switcher_json_url = 'https://nvidia.github.io/warp/versions.json';
-        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.19';
+        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.20';
         DOCUMENTATION_OPTIONS.show_version_warning_banner =
             true;
         </script>
@@ -65,12 +64,13 @@
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
     <link rel="next" title="warp.config.LaunchArrayAccessMode" href="_generated/warp.config.LaunchArrayAccessMode.html" />
-    <link rel="prev" title="warp.build_experimental.add_native_type" href="_generated/warp.build_experimental.add_native_type.html" />
+    <link rel="prev" title="warp.autograd.jacobian_plot" href="_generated/warp.autograd.jacobian_plot.html" />
 
 
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.19.0" />
+  <meta name="docsearch:version" content="1.20.0" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -123,7 +123,7 @@
   
     <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
 <div class="bd-header__inner bd-page-width">
-  <button class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
     <span class="fa-solid fa-bars"></span>
   </button>
   
@@ -147,11 +147,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.19.0 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.19.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.19.0</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a></div>
     
@@ -191,7 +191,7 @@
         <div class="navbar-item navbar-persistent--container">
           
 
-<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
@@ -202,15 +202,15 @@
         <div class="navbar-item">
 
 <div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
-  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
-    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
-    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
-    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
   </button>
   <ul class="dropdown-menu dropdown-menu-end">
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
   </ul>
 </div></div>
       
@@ -247,7 +247,7 @@
   
     <div class="navbar-persistent--mobile">
 
-<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
@@ -256,7 +256,7 @@
   
 
   
-    <button class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page">
+    <button type="button" class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page" aria-expanded="false" aria-controls="pst-secondary-sidebar-modal">
       <span class="fa-solid fa-outdent"></span>
     </button>
   
@@ -270,7 +270,7 @@
       
       
       
-      <dialog id="pst-primary-sidebar-modal"></dialog>
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
       <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
         
 
@@ -291,11 +291,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.19.0 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.19.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.19.0</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a>
 
@@ -340,15 +340,15 @@
           <div class="navbar-item">
 
 <div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
-  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
-    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
-    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
-    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
   </button>
   <ul class="dropdown-menu dropdown-menu-end">
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
   </ul>
 </div></div>
         
@@ -396,7 +396,10 @@
 <li class="toctree-l1"><a class="reference internal" href="../user_guide/compatibility.html">Compatibility &amp; Support</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../user_guide/basics.html">Basics</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../user_guide/runtime.html">Runtime</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../user_guide/differentiability.html">Differentiability</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/differentiability.html">Differentiability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../user_guide/forward_mode_jets.html">Forward-mode jets</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/programming_model.html">Programming Model</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/programming_model/generics.html">Generics</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/programming_model/tiles.html">Tiles</a></li>
@@ -407,6 +410,8 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/interoperability.html">Interoperability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/pytorch.html">PyTorch Interoperability</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/jax.html">JAX Interoperability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/array_function_overrides.html">Array Function Overrides</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/cutile.html">cuTile Python Interoperability</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/execution_and_performance.html">Execution and Performance</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -430,8 +435,8 @@
 <ul class="current nav bd-sidenav">
 <li class="toctree-l1"><a class="reference internal" href="warp.html">warp</a></li>
 <li class="toctree-l1"><a class="reference internal" href="warp_autograd.html">warp.autograd</a></li>
-<li class="toctree-l1"><a class="reference internal" href="warp_build_experimental.html">warp.build_experimental</a></li>
-<li class="toctree-l1 current active"><a class="current reference internal" href="#">warp.config</a></li>
+<li class="toctree-l1 current active"><a aria-current="page" class="current reference internal" href="#">warp.config</a></li>
+<li class="toctree-l1"><a class="reference internal" href="warp_experimental.html">warp.experimental</a></li>
 <li class="toctree-l1"><a class="reference internal" href="warp_fem.html">warp.fem</a></li>
 <li class="toctree-l1"><a class="reference internal" href="warp_geometry.html">warp.geometry</a></li>
 <li class="toctree-l1"><a class="reference internal" href="warp_optim.html">warp.optim</a></li>
@@ -482,7 +487,7 @@
     
     <li class="breadcrumb-item breadcrumb-home">
       <a href="../index.html" class="nav-link" aria-label="Home">
-        <i class="fa-solid fa-home"></i>
+        <i class="fa-solid fa-house"></i>
       </a>
     </li>
     <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">warp.config</span></li>
@@ -592,32 +597,38 @@ setting documentation for details.</p>
 <tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.deterministic_max_records.html#warp.config.deterministic_max_records" title="warp.config.deterministic_max_records"><code class="xref py py-obj docutils literal notranslate"><span class="pre">deterministic_max_records</span></code></a></p></td>
 <td><p>Default per-target, per-thread record bound for deterministic atomics.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_backward.html#warp.config.enable_backward" title="warp.config.enable_backward"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_backward</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_array_function_overrides.html#warp.config.enable_array_function_overrides" title="warp.config.enable_array_function_overrides"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_array_function_overrides</span></code></a></p></td>
+<td><p>Enable <code class="docutils literal notranslate"><span class="pre">__warp_function__</span></code> overrides for supported Warp host APIs.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_backward.html#warp.config.enable_backward" title="warp.config.enable_backward"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_backward</span></code></a></p></td>
 <td><p>Enable compilation of kernel backward passes.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_cpu_blocks.html#warp.config.enable_cpu_blocks" title="warp.config.enable_cpu_blocks"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_cpu_blocks</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_cpu_blocks.html#warp.config.enable_cpu_blocks" title="warp.config.enable_cpu_blocks"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_cpu_blocks</span></code></a></p></td>
 <td><p>Enable experimental CPU kernel launches with more than one logical thread per block.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_graph_capture_module_load_by_default.html#warp.config.enable_graph_capture_module_load_by_default" title="warp.config.enable_graph_capture_module_load_by_default"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_graph_capture_module_load_by_default</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_graph_capture_module_load_by_default.html#warp.config.enable_graph_capture_module_load_by_default" title="warp.config.enable_graph_capture_module_load_by_default"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_graph_capture_module_load_by_default</span></code></a></p></td>
 <td><p>Enable automatic module loading before graph capture.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_mathdx_fft.html#warp.config.enable_mathdx_fft" title="warp.config.enable_mathdx_fft"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mathdx_fft</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_mathdx_fft.html#warp.config.enable_mathdx_fft" title="warp.config.enable_mathdx_fft"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mathdx_fft</span></code></a></p></td>
 <td><p>Use libmathdx (cuFFTDx) for <a class="reference internal" href="../language_reference/_generated/warp.tile_fft.html#warp._src.lang.tile_fft" title="warp._src.lang.tile_fft"><code class="xref py py-func docutils literal notranslate"><span class="pre">tile_fft</span></code></a> and <a class="reference internal" href="../language_reference/_generated/warp.tile_ifft.html#warp._src.lang.tile_ifft" title="warp._src.lang.tile_ifft"><code class="xref py py-func docutils literal notranslate"><span class="pre">tile_ifft</span></code></a> on GPU when available.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_mathdx_gemm.html#warp.config.enable_mathdx_gemm" title="warp.config.enable_mathdx_gemm"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mathdx_gemm</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_mathdx_gemm.html#warp.config.enable_mathdx_gemm" title="warp.config.enable_mathdx_gemm"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mathdx_gemm</span></code></a></p></td>
 <td><p>Use libmathdx (cuBLASDx) for tile_matmul on GPU when available.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_mathdx_solver.html#warp.config.enable_mathdx_solver" title="warp.config.enable_mathdx_solver"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mathdx_solver</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_mathdx_solver.html#warp.config.enable_mathdx_solver" title="warp.config.enable_mathdx_solver"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mathdx_solver</span></code></a></p></td>
 <td><p>Use libmathdx (cuSolverDx) for tile solver ops on GPU when available.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_mempools_at_init.html#warp.config.enable_mempools_at_init" title="warp.config.enable_mempools_at_init"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mempools_at_init</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_mempools_at_init.html#warp.config.enable_mempools_at_init" title="warp.config.enable_mempools_at_init"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_mempools_at_init</span></code></a></p></td>
 <td><p>Enable CUDA memory pools during device initialization when supported.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_tiles_in_stack_memory.html#warp.config.enable_tiles_in_stack_memory" title="warp.config.enable_tiles_in_stack_memory"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_tiles_in_stack_memory</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_tiles_in_stack_memory.html#warp.config.enable_tiles_in_stack_memory" title="warp.config.enable_tiles_in_stack_memory"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_tiles_in_stack_memory</span></code></a></p></td>
 <td><p>Use stack memory instead of static memory for tile allocations on the CPU.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_vector_component_overwrites.html#warp.config.enable_vector_component_overwrites" title="warp.config.enable_vector_component_overwrites"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_vector_component_overwrites</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.enable_vector_component_overwrites.html#warp.config.enable_vector_component_overwrites" title="warp.config.enable_vector_component_overwrites"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_vector_component_overwrites</span></code></a></p></td>
 <td><p>Allow multiple writes to vector/matrix/quaternion components.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.config.enable_wide_array_access.html#warp.config.enable_wide_array_access" title="warp.config.enable_wide_array_access"><code class="xref py py-obj docutils literal notranslate"><span class="pre">enable_wide_array_access</span></code></a></p></td>
+<td><p>Load and store array elements as 8- or 16-byte words on CUDA devices when the array is aligned.</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.config.kernel_cache_dir.html#warp.config.kernel_cache_dir" title="warp.config.kernel_cache_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">kernel_cache_dir</span></code></a></p></td>
 <td><p>Directory path for storing compiled kernel cache.</p></td>
@@ -699,12 +710,12 @@ setting documentation for details.</p>
                   
 <div class="prev-next-area">
     <a class="left-prev"
-       href="_generated/warp.build_experimental.add_native_type.html"
+       href="_generated/warp.autograd.jacobian_plot.html"
        title="previous page">
       <i class="fa-solid fa-angle-left"></i>
       <div class="prev-next-info">
         <p class="prev-next-subtitle">previous</p>
-        <p class="prev-next-title">warp.build_experimental.add_native_type</p>
+        <p class="prev-next-title">warp.autograd.jacobian_plot</p>
       </div>
     </a>
     <a class="right-next"
@@ -725,7 +736,7 @@ setting documentation for details.</p>
 
 
               
-                <dialog id="pst-secondary-sidebar-modal"></dialog>
+                <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
                 <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
 
 
@@ -745,7 +756,7 @@ setting documentation for details.</p>
 
   
   <div class="tocsection editthispage">
-    <a href="https://github.com/NVIDIA/warp/edit/release-1.19/docs/api_reference/warp_config.rst">
+    <a href="https://github.com/NVIDIA/warp/edit/release-1.20/docs/api_reference/warp_config.rst">
       <i class="fa-solid fa-pencil"></i>
       
       
@@ -772,8 +783,8 @@ setting documentation for details.</p>
   
 
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../_static/scripts/bootstrap.js?digest=cb8930eaaf36d9849b67"></script>
-<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=cb8930eaaf36d9849b67"></script>
+  <script defer src="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
 
 
   <footer class="bd-footer">

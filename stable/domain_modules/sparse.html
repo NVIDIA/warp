@@ -1,5 +1,4 @@
 
-
 <!DOCTYPE html>
 
 
@@ -9,7 +8,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>Sparse Matrices &#8212; Warp 1.19.0</title>
+    <title>Sparse Matrices &#8212; Warp 1.20.0</title>
   
   
   
@@ -28,8 +27,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../_static/styles/theme.css?digest=cb8930eaaf36d9849b67" rel="stylesheet" />
-<link href="../_static/styles/pydata-sphinx-theme.css?digest=cb8930eaaf36d9849b67" rel="stylesheet" />
+  <link href="../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/nvidia-sphinx-theme.css?v=933278ad" />
@@ -37,23 +36,23 @@
     <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=ca94f457" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../_static/scripts/fontawesome.js?digest=cb8930eaaf36d9849b67"></script>
+  <script defer src="../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=cb8930eaaf36d9849b67" />
-<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=cb8930eaaf36d9849b67" />
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
 
 
 
-    <script src="../_static/documentation_options.js?v=39391842"></script>
+    <script src="../_static/documentation_options.js?v=1382df98"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
     <script src="../_static/copybutton.js?v=fd10adb8"></script>
     <script>DOCUMENTATION_OPTIONS.pagename = 'domain_modules/sparse';</script>
     <script>
-        DOCUMENTATION_OPTIONS.theme_version = '0.21.0';
+        DOCUMENTATION_OPTIONS.theme_version = '0.24.0';
         DOCUMENTATION_OPTIONS.theme_switcher_json_url = 'https://nvidia.github.io/warp/versions.json';
-        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.19';
+        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.20';
         DOCUMENTATION_OPTIONS.show_version_warning_banner =
             true;
         </script>
@@ -69,8 +68,9 @@
 
 
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.19.0" />
+  <meta name="docsearch:version" content="1.20.0" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -123,7 +123,7 @@
   
     <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
 <div class="bd-header__inner bd-page-width">
-  <button class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
     <span class="fa-solid fa-bars"></span>
   </button>
   
@@ -147,11 +147,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.19.0 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.19.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.19.0</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a></div>
     
@@ -191,7 +191,7 @@
         <div class="navbar-item navbar-persistent--container">
           
 
-<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
@@ -202,15 +202,15 @@
         <div class="navbar-item">
 
 <div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
-  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
-    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
-    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
-    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
   </button>
   <ul class="dropdown-menu dropdown-menu-end">
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
   </ul>
 </div></div>
       
@@ -247,7 +247,7 @@
   
     <div class="navbar-persistent--mobile">
 
-<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
@@ -256,7 +256,7 @@
   
 
   
-    <button class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page">
+    <button type="button" class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page" aria-expanded="false" aria-controls="pst-secondary-sidebar-modal">
       <span class="fa-solid fa-outdent"></span>
     </button>
   
@@ -270,7 +270,7 @@
       
       
       
-      <dialog id="pst-primary-sidebar-modal"></dialog>
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
       <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
         
 
@@ -291,11 +291,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.19.0 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.19.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.19.0</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a>
 
@@ -340,15 +340,15 @@
           <div class="navbar-item">
 
 <div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
-  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
-    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
-    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
-    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
   </button>
   <ul class="dropdown-menu dropdown-menu-end">
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
   </ul>
 </div></div>
         
@@ -396,7 +396,10 @@
 <li class="toctree-l1"><a class="reference internal" href="../user_guide/compatibility.html">Compatibility &amp; Support</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../user_guide/basics.html">Basics</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../user_guide/runtime.html">Runtime</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../user_guide/differentiability.html">Differentiability</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/differentiability.html">Differentiability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../user_guide/forward_mode_jets.html">Forward-mode jets</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/programming_model.html">Programming Model</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/programming_model/generics.html">Generics</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/programming_model/tiles.html">Tiles</a></li>
@@ -407,6 +410,8 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/interoperability.html">Interoperability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/pytorch.html">PyTorch Interoperability</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/jax.html">JAX Interoperability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/array_function_overrides.html">Array Function Overrides</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../user_guide/interoperability/cutile.html">cuTile Python Interoperability</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../user_guide/execution_and_performance.html">Execution and Performance</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -430,8 +435,8 @@
 <ul class="nav bd-sidenav">
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp.html">warp</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_autograd.html">warp.autograd</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_build_experimental.html">warp.build_experimental</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_config.html">warp.config</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_experimental.html">warp.experimental</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_fem.html">warp.fem</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_geometry.html">warp.geometry</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_optim.html">warp.optim</a></li>
@@ -442,7 +447,7 @@
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">Domain Modules</span></p>
 <ul class="current nav bd-sidenav">
-<li class="toctree-l1 current active"><a class="current reference internal" href="#">Sparse Matrices</a></li>
+<li class="toctree-l1 current active"><a aria-current="page" class="current reference internal" href="#">Sparse Matrices</a></li>
 <li class="toctree-l1"><a class="reference internal" href="fem.html">FEM Toolkit</a></li>
 <li class="toctree-l1"><a class="reference internal" href="render.html">Rendering</a></li>
 </ul>
@@ -482,7 +487,7 @@
     
     <li class="breadcrumb-item breadcrumb-home">
       <a href="../index.html" class="nav-link" aria-label="Home">
-        <i class="fa-solid fa-home"></i>
+        <i class="fa-solid fa-house"></i>
       </a>
     </li>
     <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">Sparse Matrices</span></li>
@@ -665,19 +670,12 @@ and <code class="docutils literal notranslate"><span class="pre">values</span></
 <code class="docutils literal notranslate"><span class="pre">A.nnz_sync()</span></code> and slice the row, column, and value arrays to the returned count.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>The <a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.nnz_sync" title="warp.sparse.BsrMatrix.nnz_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.nnz_sync()</span></code></a> method starts a synchronous transfer of
-<code class="docutils literal notranslate"><span class="pre">offsets[nrow]</span></code> from the device offsets array to the host and updates the
+<p>The <a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.nnz_sync" title="warp.sparse.BsrMatrix.nnz_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.nnz_sync()</span></code></a> method copies <code class="docutils literal notranslate"><span class="pre">offsets[nrow]</span></code> from the
+device offsets array to the host, waits for the copy to finish, and updates the
 nnz upper bound. For compact matrices, this is the active stored block count.
 For padded matrices, this is the total row-capacity storage size, not
 necessarily the active block count. Warp reuses the transfer resources
 allocated by previous calls on the same matrix.</p>
-</div>
-<div class="deprecated">
-<p><span class="versionmodified deprecated">Deprecated since version 1.10: </span><a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.copy_nnz_async" title="warp.sparse.BsrMatrix.copy_nnz_async"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.copy_nnz_async()</span></code></a> starts an asynchronous transfer but will be
-removed in a future release. The pending transfer can be unsafe when matrix
-topology updates use multiple streams or when it is captured and replayed in
-a CUDA graph, potentially producing a stale host-side count. Prefer
-<a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.nnz_sync" title="warp.sparse.BsrMatrix.nnz_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.nnz_sync()</span></code></a> when the exact host-side count is required.</p>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
@@ -924,6 +922,69 @@ exporting and rebuilding the triplets. Use <a class="reference internal" href=".
 </pre></div>
 </div>
 </section>
+<section id="differentiating-matrix-operations">
+<h3>Differentiating Matrix Operations<a class="headerlink" href="#differentiating-matrix-operations" title="Link to this heading">#</a></h3>
+<p>Matrix-vector and matrix-matrix products recorded on a <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape" title="warp.Tape"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.Tape</span></code></a> propagate gradients in the backward
+pass. Gradients with respect to a matrix are accumulated into the <code class="docutils literal notranslate"><span class="pre">grad</span></code> array of its <code class="docutils literal notranslate"><span class="pre">values</span></code>, at the
+stored blocks only, since the sparsity pattern itself is not differentiable:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">A</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">requires_grad</span> <span class="o">=</span> <span class="kc">True</span>
+<span class="n">x</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">x_np</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+<span class="k">with</span> <span class="n">wp</span><span class="o">.</span><span class="n">Tape</span><span class="p">()</span> <span class="k">as</span> <span class="n">tape</span><span class="p">:</span>
+    <span class="n">y</span> <span class="o">=</span> <span class="n">bsr_mv</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span>              <span class="c1"># y = A @ x</span>
+    <span class="n">C</span> <span class="o">=</span> <span class="n">bsr_mm</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">B</span><span class="p">)</span>              <span class="c1"># C = A @ B</span>
+    <span class="o">...</span>                           <span class="c1"># compute a scalar loss from y and C</span>
+
+<span class="n">tape</span><span class="o">.</span><span class="n">backward</span><span class="p">(</span><span class="n">loss</span><span class="p">)</span>
+<span class="c1"># x.grad, A.values.grad and B.values.grad (if B.values.requires_grad) now hold the gradients</span>
+</pre></div>
+</div>
+<p>Gradients also flow to the input <code class="docutils literal notranslate"><span class="pre">y</span></code> of <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_mv()</span></code></a> and the input <code class="docutils literal notranslate"><span class="pre">z</span></code> of <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mm.html#warp.sparse.bsr_mm" title="warp.sparse.bsr_mm"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_mm()</span></code></a> when <code class="docutils literal notranslate"><span class="pre">beta</span></code>
+is nonzero. Differentiating a <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mm.html#warp.sparse.bsr_mm" title="warp.sparse.bsr_mm"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_mm()</span></code></a> product whose output aliases one of its operands, such as
+<code class="docutils literal notranslate"><span class="pre">A</span> <span class="pre">&#64;=</span> <span class="pre">B</span></code>, raises a <a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#NotImplementedError" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">NotImplementedError</span></code></a>.</p>
+<p>Recorded products read their matrix operands by reference, like any other kernel input on the tape, so do
+not modify a matrix in place before <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape.backward" title="warp.Tape.backward"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Tape.backward()</span></code></a>. This includes rebuilding its
+topology with functions such as <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_set_from_triplets.html#warp.sparse.bsr_set_from_triplets" title="warp.sparse.bsr_set_from_triplets"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_set_from_triplets()</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_assign.html#warp.sparse.bsr_assign" title="warp.sparse.bsr_assign"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_assign()</span></code></a>.
+<a class="reference internal" href="../api_reference/_generated/warp.config.verify_autograd_array_access.html#warp.config.verify_autograd_array_access" title="warp.config.verify_autograd_array_access"><code class="xref py py-attr docutils literal notranslate"><span class="pre">warp.config.verify_autograd_array_access</span></code></a> reports overwritten values arrays. The one exception is
+<a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mm.html#warp.sparse.bsr_mm" title="warp.sparse.bsr_mm"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_mm()</span></code></a> itself. While a tape is recording, a product that rebuilds the topology of <code class="docutils literal notranslate"><span class="pre">z</span></code> first moves
+<code class="docutils literal notranslate"><span class="pre">z</span></code> to new <code class="docutils literal notranslate"><span class="pre">offsets</span></code>, <code class="docutils literal notranslate"><span class="pre">columns</span></code> and <code class="docutils literal notranslate"><span class="pre">row_counts</span></code> arrays, so code that holds on to those arrays
+across the call sees new objects.</p>
+</section>
+<section id="batches-of-vectors">
+<h3>Batches of Vectors<a class="headerlink" href="#batches-of-vectors" title="Link to this heading">#</a></h3>
+<p><a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_mv()</span></code></a> also multiplies one matrix with many vectors at once. Store the vectors as the
+rows of a contiguous 2D array, for example of shape <code class="docutils literal notranslate"><span class="pre">(count,</span> <span class="pre">A.shape[1])</span></code>, and the result has
+one row per vector:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">warp.sparse</span><span class="w"> </span><span class="kn">import</span> <span class="n">bsr_mv</span>
+
+<span class="n">X</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">8</span><span class="p">,</span> <span class="n">A</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">A</span><span class="o">.</span><span class="n">scalar_type</span><span class="p">)</span>
+<span class="n">Y</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">8</span><span class="p">,</span> <span class="n">A</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">A</span><span class="o">.</span><span class="n">scalar_type</span><span class="p">)</span>
+<span class="n">bsr_mv</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">X</span><span class="p">,</span> <span class="n">Y</span><span class="p">)</span>  <span class="c1"># Y[r] = A @ X[r] for every row r</span>
+<span class="n">bsr_mv</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">X</span><span class="p">,</span> <span class="n">Y</span><span class="p">,</span> <span class="n">algorithm</span><span class="o">=</span><span class="s2">"columns"</span><span class="p">)</span>  <span class="c1"># pin a strategy</span>
+</pre></div>
+</div>
+<p>Reading each matrix row once for several vectors is often, but not always, faster than separate
+products. The <code class="docutils literal notranslate"><span class="pre">algorithm</span></code> argument selects the kernel strategy: <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> (the default) chooses
+one, and <code class="docutils literal notranslate"><span class="pre">&quot;loop&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code> pin one, which helps when the best choice for a
+workload is known. Pass <code class="docutils literal notranslate"><span class="pre">work_buffer</span></code> to reuse scratch storage across calls, for example inside
+a captured graph.</p>
+<p><code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> uses <code class="docutils literal notranslate"><span class="pre">&quot;loop&quot;</span></code> for a single vector, for <code class="docutils literal notranslate"><span class="pre">transpose</span></code>, for products recorded on a tape
+with operands that require gradients (the other strategies are forward-only and raise in that
+case), and on CUDA for block shapes other than 1x1 and 3x3, which were not benchmarked. Otherwise
+it picks <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> on the CPU and for CSR matrices on CUDA, and for 3x3 BSR matrices on CUDA
+<code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> up to four vectors and <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code> beyond. <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">bsr_mv()</span></code></a> decides on every call and
+never synchronizes, so it works inside captured graphs but cannot see how many entries each row
+actually stores; the stored count of a compact matrix is only an upper bound on the host. Short
+rows favor <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code>, but CSR matrices with long or irregular rows (more than about 16 entries)
+are often several times faster with <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code> pinned for four or more vectors.</p>
+<p>Prepared operators such as <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.optim.linear.MultiRHSOperator</span></code></a> and
+<a class="reference internal" href="../api_reference/_generated/warp.optim.linear.KrylovSolve.html#warp.optim.linear.KrylovSolve" title="warp.optim.linear.KrylovSolve"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.optim.linear.KrylovSolve</span></code></a> decide once at construction, where they may read
+back <a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.mean_row_count_sync" title="warp.sparse.BsrMatrix.mean_row_count_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.mean_row_count_sync()</span></code></a>. On CUDA, CSR matrices with more than 16
+blocks per row then use <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code> from four vectors. The choice stays fixed, including
+for smaller capacities from <code class="docutils literal notranslate"><span class="pre">with_nrhs</span></code>. The rule was fitted to finite-element and
+irregular matrices and may change between releases.</p>
+</section>
 <section id="kernel-level-utilities">
 <h3>Kernel-level utilities<a class="headerlink" href="#kernel-level-utilities" title="Link to this heading">#</a></h3>
 <p>The following Warp functions are available for use in kernels:</p>
@@ -954,6 +1015,69 @@ padded slack storage.</p>
 <p>While primarily intended for sparse matrices, these solvers also work with dense linear operators provided as 2D Warp arrays.
 Custom operators can be implemented using the <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.LinearOperator.html#warp.optim.linear.LinearOperator" title="warp.optim.linear.LinearOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.optim.linear.LinearOperator</span></code></a> interface.</p>
 <p>For a complete listing of all sparse matrix functions and their signatures, see the <a class="reference internal" href="../api_reference/warp_sparse.html"><span class="doc">warp.sparse</span></a> API reference.</p>
+</section>
+<section id="prepared-krylov-solves">
+<h2>Prepared Krylov solves<a class="headerlink" href="#prepared-krylov-solves" title="Link to this heading">#</a></h2>
+<p><a class="reference internal" href="../api_reference/_generated/warp.optim.linear.KrylovSolve.html#warp.optim.linear.KrylovSolve" title="warp.optim.linear.KrylovSolve"><code class="xref py py-class docutils literal notranslate"><span class="pre">KrylovSolve</span></code></a> allocates its workspace once and then solves many
+right-hand sides (RHSs) against the same system with <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.cg_function.html#warp.optim.linear.cg" title="warp.optim.linear.cg"><code class="xref py py-func docutils literal notranslate"><span class="pre">cg()</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.cr_function.html#warp.optim.linear.cr" title="warp.optim.linear.cr"><code class="xref py py-func docutils literal notranslate"><span class="pre">cr()</span></code></a>,
+<a class="reference internal" href="../api_reference/_generated/warp.optim.linear.bicgstab_function.html#warp.optim.linear.bicgstab" title="warp.optim.linear.bicgstab"><code class="xref py py-func docutils literal notranslate"><span class="pre">bicgstab()</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.gmres_function.html#warp.optim.linear.gmres" title="warp.optim.linear.gmres"><code class="xref py py-func docutils literal notranslate"><span class="pre">gmres()</span></code></a>. It suits solves nested inside another
+algorithm and CUDA graph replay:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">warp.optim.linear</span><span class="w"> </span><span class="kn">import</span> <span class="n">KrylovSolve</span>
+
+<span class="n">action</span> <span class="o">=</span> <span class="n">KrylovSolve</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">nrhs</span><span class="o">=</span><span class="mi">24</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"cg"</span><span class="p">,</span>
+                     <span class="n">working_dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">tol</span><span class="o">=</span><span class="mf">0.01</span><span class="p">,</span> <span class="n">maxiter</span><span class="o">=</span><span class="mi">25</span><span class="p">)</span>
+<span class="n">action</span><span class="o">.</span><span class="n">solve</span><span class="p">(</span><span class="n">rhs</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
+<span class="c1"># action.converged, action.absolute_residual, ... stay on device.</span>
+</pre></div>
+</div>
+<p>The functional solvers keep every algorithmic option; a prepared solve adds what
+a reusable object needs:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">solve(rhs,</span> <span class="pre">out,</span> <span class="pre">x0=None)</span></code> takes contiguous <code class="docutils literal notranslate"><span class="pre">(nrhs,</span> <span class="pre">n)</span></code> arrays, or
+<code class="docutils literal notranslate"><span class="pre">(n,)</span></code> when <code class="docutils literal notranslate"><span class="pre">nrhs</span> <span class="pre">==</span> <span class="pre">1</span></code>, in the system’s scalar dtype and device. A solve
+starts from zero unless <code class="docutils literal notranslate"><span class="pre">x0</span></code> gives an initial guess; <code class="docutils literal notranslate"><span class="pre">solve(rhs,</span> <span class="pre">out,</span> <span class="pre">out)</span></code>
+warm starts from the previous solution. Exact in-place aliasing is
+supported; partially overlapping views are rejected before any output is
+written.</p></li>
+<li><p>Acceptance compares the residual with <code class="docutils literal notranslate"><span class="pre">max(tol</span> <span class="pre">*</span> <span class="pre">||b||,</span> <span class="pre">atol)</span></code>, as in the
+functional solvers, except that <code class="docutils literal notranslate"><span class="pre">atol</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">0.0</span></code> instead of
+<code class="docutils literal notranslate"><span class="pre">tol</span></code>. The solvers raise <code class="docutils literal notranslate"><span class="pre">atol</span></code> to a safety floor of 1e-18 for a float32
+working dtype and 1e-36 for float64, so <code class="docutils literal notranslate"><span class="pre">atol=0.0</span></code> means a relative
+tolerance only, apart from a zero RHS, and the reported <code class="docutils literal notranslate"><span class="pre">tolerance</span></code>
+includes the floor.</p></li>
+<li><p>Several RHSs iterate together as independent systems sharing one operator, so
+each reports the batch’s scheduled iteration count. This is not a coupled
+block method. Sparse matrices apply all RHSs with the batched
+<a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.sparse.bsr_mv()</span></code></a>; <code class="docutils literal notranslate"><span class="pre">algorithm</span></code> pins its kernel strategy.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">update()</span></code> makes in-place value changes to a sparse matrix visible, copying
+them into the <code class="docutils literal notranslate"><span class="pre">working_dtype</span></code> matrix when that differs. <code class="docutils literal notranslate"><span class="pre">solve()</span></code> does
+this on every call.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">with_nrhs(k)</span></code> prepares a smaller capacity that shares the workspace. The
+two must not run concurrently.</p></li>
+<li><p>The device arrays <code class="docutils literal notranslate"><span class="pre">iterations</span></code>, <code class="docutils literal notranslate"><span class="pre">absolute_residual</span></code>,
+<code class="docutils literal notranslate"><span class="pre">relative_residual</span></code>, <code class="docutils literal notranslate"><span class="pre">tolerance</span></code> and <code class="docutils literal notranslate"><span class="pre">converged</span></code> describe each RHS of
+the latest call. <code class="docutils literal notranslate"><span class="pre">stats</span></code> (total iterations, maximum iterations, failed
+RHSs, solved RHSs) and <code class="docutils literal notranslate"><span class="pre">residual_maxima</span></code> accumulate until
+<code class="docutils literal notranslate"><span class="pre">reset_stats()</span></code>, which leaves the latest per-RHS diagnostics untouched.
+Nonfinite norms fail acceptance. <code class="docutils literal notranslate"><span class="pre">solve()</span></code> also returns the device arrays
+<code class="docutils literal notranslate"><span class="pre">(iterations,</span> <span class="pre">residual_sq,</span> <span class="pre">tolerance_sq)</span></code>; <code class="docutils literal notranslate"><span class="pre">diagnostics=False</span></code> skips the
+per-RHS bookkeeping for short, frequent solves.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">residual</span></code> selects the residual that is reported and used for acceptance:
+<code class="docutils literal notranslate"><span class="pre">&quot;recurrence&quot;</span></code> reports the solver’s own estimate at no extra cost, and
+<code class="docutils literal notranslate"><span class="pre">&quot;fresh&quot;</span></code> recomputes <code class="docutils literal notranslate"><span class="pre">||A</span> <span class="pre">x</span> <span class="pre">-</span> <span class="pre">b||</span></code> with the
+source system and precision, which validates mixed-precision or truncated
+solves at the cost of one batched product per call.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">M</span></code> is a fixed linear preconditioner, either a single-system operator or a
+prepared operator with independent RHS partitions, such as a
+<a class="reference internal" href="../api_reference/_generated/warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">MultiRHSOperator</span></code></a> or an FSAI application prepared for several RHSs. When
+the preconditioner is partitioned, pass a matching <code class="docutils literal notranslate"><span class="pre">M=</span></code> to <code class="docutils literal notranslate"><span class="pre">with_nrhs</span></code>.</p>
+<p>Construct and warm up actions outside CUDA graph capture. Prepared replay
+performs no host convergence checks or work-array allocations. Eager calls
+from different CUDA streams are ordered automatically, but captured graphs
+that share one workspace must not execute concurrently. Reverse-mode
+derivatives through prepared solves are not supplied.</p>
 </section>
 </section>
 
@@ -994,7 +1118,7 @@ Custom operators can be implemented using the <a class="reference internal" href
 
 
               
-                <dialog id="pst-secondary-sidebar-modal"></dialog>
+                <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
                 <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
 
 
@@ -1014,10 +1138,13 @@ Custom operators can be implemented using the <a class="reference internal" href
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#repeated-fixed-topology-value-assembly">Repeated Fixed-Topology Value Assembly</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#converting-back-to-coo-format">Converting back to COO Format</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#matrix-operations">Matrix Operations</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#differentiating-matrix-operations">Differentiating Matrix Operations</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#batches-of-vectors">Batches of Vectors</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#kernel-level-utilities">Kernel-level utilities</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#iterative-linear-solvers">Iterative Linear Solvers</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepared-krylov-solves">Prepared Krylov solves</a></li>
 </ul>
   </nav></div>
 
@@ -1025,7 +1152,7 @@ Custom operators can be implemented using the <a class="reference internal" href
 
   
   <div class="tocsection editthispage">
-    <a href="https://github.com/NVIDIA/warp/edit/release-1.19/docs/domain_modules/sparse.rst">
+    <a href="https://github.com/NVIDIA/warp/edit/release-1.20/docs/domain_modules/sparse.rst">
       <i class="fa-solid fa-pencil"></i>
       
       
@@ -1052,8 +1179,8 @@ Custom operators can be implemented using the <a class="reference internal" href
   
 
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../_static/scripts/bootstrap.js?digest=cb8930eaaf36d9849b67"></script>
-<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=cb8930eaaf36d9849b67"></script>
+  <script defer src="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
 
 
   <footer class="bd-footer">

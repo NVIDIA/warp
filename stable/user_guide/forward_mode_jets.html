@@ -1,0 +1,1418 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Forward-mode jets &#8212; Warp 1.20.0</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/nvidia-sphinx-theme.css?v=933278ad" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=ca94f457" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+
+
+
+    <script src="../_static/documentation_options.js?v=1382df98"></script>
+    <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=fd10adb8"></script>
+    <script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'user_guide/forward_mode_jets';</script>
+    <script>
+        DOCUMENTATION_OPTIONS.theme_version = '0.24.0';
+        DOCUMENTATION_OPTIONS.theme_switcher_json_url = 'https://nvidia.github.io/warp/versions.json';
+        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.20';
+        DOCUMENTATION_OPTIONS.show_version_warning_banner =
+            true;
+        </script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="../_static/copy-page-source.js?v=f9064be3"></script>
+
+    <link rel="icon" href="../_static/favicon.png"/>
+
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="Programming Model" href="programming_model.html" />
+    <link rel="prev" title="Differentiability" href="differentiability.html" />
+
+
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="1.20.0" />
+  
+    
+    <script src="../_static/searchtools.js"></script>
+    <script src="../_static/language_data.js"></script>
+    <script src="../searchindex.js"></script>
+  
+
+
+  </head>
+
+  <body data-default-mode="">
+
+
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
+  
+  
+    <p class="title logo__title">Warp 1.20.0</p>
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+
+
+<div class="version-switcher__container dropdown pst-js-only">
+  <button id="pst-version-switcher-button-2"
+    type="button"
+    class="version-switcher__button btn btn-sm dropdown-toggle"
+    data-bs-toggle="dropdown"
+    aria-haspopup="listbox"
+    aria-controls="pst-version-switcher-list-2"
+    aria-label="Version switcher list"
+  >
+    Choose version  <!-- this text may get changed later by javascript -->
+    <span class="caret"></span>
+  </button>
+  <div id="pst-version-switcher-list-2"
+    class="version-switcher__menu dropdown-menu list-group-flush py-0"
+    role="listbox" aria-labelledby="pst-version-switcher-button-2">
+    <!-- dropdown will be populated by javascript on page load -->
+  </div>
+</div></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+        <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/NVIDIA/warp" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-square-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://pypi.org/project/warp-lang" title="PyPI" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-python fa-lg" aria-hidden="true"></i><span class="visually-hidden">PyPI</span></a>
+        </li>
+</ul></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+    <button type="button" class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page" aria-expanded="false" aria-controls="pst-secondary-sidebar-modal">
+      <span class="fa-solid fa-outdent"></span>
+    </button>
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
+  
+  
+    <p class="title logo__title">Warp 1.20.0</p>
+  
+</a>
+
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+
+
+<div class="version-switcher__container dropdown pst-js-only">
+  <button id="pst-version-switcher-button-3"
+    type="button"
+    class="version-switcher__button btn btn-sm dropdown-toggle"
+    data-bs-toggle="dropdown"
+    aria-haspopup="listbox"
+    aria-controls="pst-version-switcher-list-3"
+    aria-label="Version switcher list"
+  >
+    Choose version  <!-- this text may get changed later by javascript -->
+    <span class="caret"></span>
+  </button>
+  <div id="pst-version-switcher-list-3"
+    class="version-switcher__menu dropdown-menu list-group-flush py-0"
+    role="listbox" aria-labelledby="pst-version-switcher-button-3">
+    <!-- dropdown will be populated by javascript on page load -->
+  </div>
+</div></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+          <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/NVIDIA/warp" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-square-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://pypi.org/project/warp-lang" title="PyPI" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-python fa-lg" aria-hidden="true"></i><span class="visually-hidden">PyPI</span></a>
+        </li>
+</ul></div>
+        
+      </div>
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+
+
+<nav class="bd-docs-nav bd-links"
+     aria-label="Table of Contents">
+  <p class="bd-links__title" role="heading" aria-level="1">Table of Contents</p>
+  <div class="bd-toc-item navbar-nav"><p aria-level="2" class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul class="current nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="compatibility.html">Compatibility &amp; Support</a></li>
+<li class="toctree-l1"><a class="reference internal" href="basics.html">Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runtime.html">Runtime</a></li>
+<li class="toctree-l1 current active has-children"><a class="reference internal" href="differentiability.html">Differentiability</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul class="current">
+<li class="toctree-l2 current active"><a aria-current="page" class="current reference internal" href="#">Forward-mode jets</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="programming_model.html">Programming Model</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="programming_model/generics.html">Generics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="programming_model/tiles.html">Tiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="programming_model/code_generation.html">Code Generation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="programming_model/cpp_cuda_workflows.html">C++ and CUDA Workflows</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="interoperability.html">Interoperability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="interoperability/pytorch.html">PyTorch Interoperability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="interoperability/jax.html">JAX Interoperability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="interoperability/array_function_overrides.html">Array Function Overrides</a></li>
+<li class="toctree-l2"><a class="reference internal" href="interoperability/cutile.html">cuTile Python Interoperability</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="execution_and_performance.html">Execution and Performance</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="execution_and_performance/concurrency.html">Concurrency</a></li>
+<li class="toctree-l2"><a class="reference internal" href="execution_and_performance/memory_management.html">Memory Allocation and Access</a></li>
+<li class="toctree-l2"><a class="reference internal" href="execution_and_performance/profiling.html">Profiling</a></li>
+<li class="toctree-l2"><a class="reference internal" href="execution_and_performance/deterministic_execution.html">Deterministic Execution</a></li>
+<li class="toctree-l2"><a class="reference internal" href="execution_and_performance/reducing_compilation_and_startup_time.html">Reducing Compilation and Startup Time</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="configuration.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="debugging.html">Debugging</a></li>
+<li class="toctree-l1"><a class="reference internal" href="limitations.html">Limitations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="faq.html">FAQ</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Language Reference</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../language_reference/builtins.html">Built-Ins</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">API Reference</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp.html">warp</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_autograd.html">warp.autograd</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_config.html">warp.config</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_experimental.html">warp.experimental</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_fem.html">warp.fem</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_geometry.html">warp.geometry</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_optim.html">warp.optim</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_render.html">warp.render</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_sparse.html">warp.sparse</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_types.html">warp.types</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_utils.html">warp.utils</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Domain Modules</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../domain_modules/sparse.html">Sparse Matrices</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../domain_modules/fem.html">FEM Toolkit</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../domain_modules/render.html">Rendering</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Project</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../project/contribution_guide.html">Contributing to Warp</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../project/publications.html">Publications using Warp</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../project/changelog.html">Changelog</a></li>
+</ul>
+</div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+  </div>
+
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item">
+
+<nav aria-label="Breadcrumb" class="d-print-none">
+  <ul class="bd-breadcrumbs">
+    
+    <li class="breadcrumb-item breadcrumb-home">
+      <a href="../index.html" class="nav-link" aria-label="Home">
+        <i class="fa-solid fa-house"></i>
+      </a>
+    </li>
+    
+    <li class="breadcrumb-item"><a href="differentiability.html" class="nav-link">Differentiability</a></li>
+    
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">Forward-mode jets</span></li>
+  </ul>
+</nav>
+</div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+
+
+<div class="d-flex justify-content-end w-100">
+  <div class="btn-group copy-page-source pst-js-only" data-page-source-control role="group" aria-label="Page source">
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-secondary"
+      data-copy-page-source
+      data-page-source-url="../_sources/user_guide/forward_mode_jets.rst.txt"
+      disabled
+    >
+      <i class="fa-solid fa-copy" aria-hidden="true"></i>
+      <span data-copy-page-source-label>Copy source</span>
+    </button>
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split"
+      data-bs-toggle="dropdown"
+      aria-expanded="false"
+    >
+      <span class="visually-hidden">Page source options</span>
+    </button>
+    <ul class="dropdown-menu dropdown-menu-end">
+      <li>
+        <a class="dropdown-item" href="../_sources/user_guide/forward_mode_jets.rst.txt">
+          <i class="fa-solid fa-file-code" aria-hidden="true"></i>
+          View source
+        </a>
+      </li>
+    </ul>
+    <span class="visually-hidden" role="status" aria-live="polite" data-copy-page-source-status></span>
+  </div>
+  <noscript>
+    <a href="../_sources/user_guide/forward_mode_jets.rst.txt">
+      <i class="fa-solid fa-file-code" aria-hidden="true"></i> View source
+    </a>
+  </noscript>
+</div>
+</div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="forward-mode-jets">
+<span id="id1"></span><h1>Forward-mode jets<a class="headerlink" href="#forward-mode-jets" title="Link to this heading">#</a></h1>
+<div class="admonition-experimental admonition">
+<p class="admonition-title">Experimental</p>
+<p>Forward-mode jets are experimental and subject to change without a formal deprecation cycle.</p>
+</div>
+<p>A forward-mode <em>jet</em> carries a value and its derivatives along a fixed number of directions. The number of directions
+is the jet’s <em>width</em>. Pass jets to a <a class="reference internal" href="../api_reference/_generated/warp.func.html#warp.func" title="warp.func"><code class="xref py py-func docutils literal notranslate"><span class="pre">&#64;wp.func</span></code></a> to compute the value and derivatives in the same forward
+pass. With generic argument types, the same function can accept plain values and jets.</p>
+<section id="when-to-use-jets">
+<span id="jets-when-to-use"></span><h2>When to use jets<a class="headerlink" href="#when-to-use-jets" title="Link to this heading">#</a></h2>
+<p>Jets fit local derivatives with a small, fixed number of directions. First-order jets give Jacobians or directional
+derivatives. Second-order jets also give Hessians. For the gradient of a scalar loss over many inputs or a state sized
+at runtime, use <a class="reference internal" href="differentiability.html#differentiability"><span class="std std-ref">reverse mode</span></a> instead. One backward sweep gives the gradient with respect to
+all inputs.</p>
+<p>Jets are a good fit when many outputs share work. For a function with three inputs and 32 outputs, a width-3 jet carries
+the three directions through one forward pass. A row-by-row reverse-mode Jacobian takes 32 backward sweeps. Jets can
+also compute a Jacobian-vector product directly from a chosen direction.</p>
+<p>To choose between jets and reverse mode for a specific derivative, see <a class="reference internal" href="differentiability.html#choosing-a-differentiation-tool"><span class="std std-ref">Choosing a Differentiation Tool</span></a>.</p>
+</section>
+<section id="example-sums-and-differences">
+<span id="a-small-first-example"></span><h2>Example: Sums and differences<a class="headerlink" href="#example-sums-and-differences" title="Link to this heading">#</a></h2>
+<p>Consider <span class="math notranslate nohighlight">\(u = a + b\)</span> and <span class="math notranslate nohighlight">\(v = a - b\)</span> at <span class="math notranslate nohighlight">\(a = 2, b = 3\)</span>. A width-2 <a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a>
+gives one derivative direction per input. Inside the kernel, <code class="docutils literal notranslate"><span class="pre">sum_difference_space.seed()</span></code> turns the input values
+into jets and sets their <code class="docutils literal notranslate"><span class="pre">grad</span></code> fields to the two rows of the identity matrix.</p>
+<p>Read the Jacobian rows from <code class="docutils literal notranslate"><span class="pre">u.grad</span></code> and <code class="docutils literal notranslate"><span class="pre">v.grad</span></code> during the forward pass and store them in a regular output
+array. The <code class="docutils literal notranslate"><span class="pre">grad</span></code> fields belong to the jets themselves. The output array uses the default <code class="docutils literal notranslate"><span class="pre">requires_grad=False</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+
+<span class="n">sum_difference_space</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace</span><span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>  <span class="c1"># One direction per input.</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">sum_difference</span><span class="p">(</span><span class="n">jacobian</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">sum_difference_space</span><span class="o">.</span><span class="n">grad_type_scalar</span><span class="p">]):</span>
+    <span class="c1"># Coordinate directions: a.grad = (1, 0), b.grad = (0, 1).</span>
+    <span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="n">sum_difference_space</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">)</span>
+    <span class="n">u</span> <span class="o">=</span> <span class="n">a</span> <span class="o">+</span> <span class="n">b</span>
+    <span class="n">v</span> <span class="o">=</span> <span class="n">a</span> <span class="o">-</span> <span class="n">b</span>
+    <span class="n">jacobian</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">u</span><span class="o">.</span><span class="n">grad</span>
+    <span class="n">jacobian</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="n">v</span><span class="o">.</span><span class="n">grad</span>
+
+<span class="n">jacobian</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">sum_difference_space</span><span class="o">.</span><span class="n">grad_type_scalar</span><span class="p">)</span>
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">sum_difference</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">jacobian</span><span class="p">])</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"jacobian =</span><span class="se">\n</span><span class="si">{</span><span class="n">jacobian</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>jacobian =
+[[ 1.  1.]
+ [ 1. -1.]]
+</pre></div>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>Set <code class="docutils literal notranslate"><span class="pre">enable_backward=False</span></code> on <a class="reference internal" href="../api_reference/_generated/warp.kernel_decorator.html#warp.kernel" title="warp.kernel"><code class="xref py py-func docutils literal notranslate"><span class="pre">&#64;wp.kernel</span></code></a> to skip compiling the adjoint if you only need the
+forward pass. This works for kernels that compute derivatives with jets or <a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a> in the forward
+pass. Keep backward code enabled if the kernel needs to run backward on a <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape" title="warp.Tape"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Tape</span></code></a>.</p>
+</div>
+</section>
+<section id="how-jets-carry-derivatives">
+<h2>How jets carry derivatives<a class="headerlink" href="#how-jets-carry-derivatives" title="Link to this heading">#</a></h2>
+<p>A first-order jet has the form</p>
+<div class="math notranslate nohighlight">
+\[x = \text{value} + \sum_{q=1}^{w} \text{grad}_q \, \varepsilon_q\]</div>
+<p>where the <em>width</em> <span class="math notranslate nohighlight">\(w\)</span> is the number of directions and each <span class="math notranslate nohighlight">\(\varepsilon_q\)</span> is a formal infinitesimal.
+Their products vanish, so <span class="math notranslate nohighlight">\(\varepsilon_q \varepsilon_r = 0\)</span> for all <span class="math notranslate nohighlight">\(q, r\)</span>. When two jets multiply, their
+values multiply and their derivatives combine by the product rule. The coefficient <span class="math notranslate nohighlight">\(\text{grad}_q\)</span> of the
+result is its derivative along direction <span class="math notranslate nohighlight">\(q\)</span>.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">grad</span></code> field holds one derivative for each of the <span class="math notranslate nohighlight">\(w\)</span> directions, with one row for each component of a
+vector value. Seed the jets along the coordinate axes to get the usual gradient or Jacobian.
+<a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a> creates first-order jets. <a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace2</span></code></a> creates second-order jets,
+which retain the products <span class="math notranslate nohighlight">\(\varepsilon_q \varepsilon_r\)</span> and drop terms of degree three and above. A second-order
+jet carries a dense Hessian.</p>
+<ul class="simple">
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a> returns a namespace for a <em>jet space</em>, called <code class="docutils literal notranslate"><span class="pre">J</span></code> in the examples. The namespace
+contains compatible jet types that share the same derivative directions and seeding helpers such as <code class="docutils literal notranslate"><span class="pre">J.seed()</span></code>.</p></li>
+<li><p>A <em>jet type</em> describes a kind of value, such as <code class="docutils literal notranslate"><span class="pre">J.scalar</span></code> for a scalar, <code class="docutils literal notranslate"><span class="pre">J.vec2</span></code> for a two-component vector, or
+<code class="docutils literal notranslate"><span class="pre">J.mat22</span></code> for a 2x2 matrix. Inputs and intermediates of the same kind use the same type within a space.</p></li>
+<li><p>A <em>jet</em> is an instance of one of those types. The seeding helpers create jets inside a kernel. For a jet <code class="docutils literal notranslate"><span class="pre">a</span></code>,
+<code class="docutils literal notranslate"><span class="pre">a.value</span></code> and <code class="docutils literal notranslate"><span class="pre">a.grad</span></code> hold its value and derivatives. A <code class="docutils literal notranslate"><span class="pre">J.vec2</span></code> jet stores its derivatives in a
+<code class="docutils literal notranslate"><span class="pre">J.grad_type_vec2</span></code>, a plain Warp <span class="math notranslate nohighlight">\(2 \times w\)</span> matrix with one row per component.</p></li>
+</ul>
+<section id="branching-on-jet-values">
+<h3>Branching on jet values<a class="headerlink" href="#branching-on-jet-values" title="Link to this heading">#</a></h3>
+<p>To compare two scalar jets, write <code class="docutils literal notranslate"><span class="pre">wp.value(a)</span> <span class="pre">&lt;</span> <span class="pre">wp.value(b)</span></code>. The same expression works with plain floats because
+<a class="reference internal" href="../language_reference/_generated/warp.value.html#warp._src.lang.value" title="warp._src.lang.value"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.value()</span></code></a> returns either the jet’s value or the original float. The result of the
+branch carries the derivatives of the selected expression.</p>
+<p>Arithmetic overloads that accept a plain operand treat it as a constant. When selecting between jets with
+<code class="docutils literal notranslate"><span class="pre">wp.where</span></code>, use branches of the same jet type. To use a plain value as one branch, wrap it with the appropriate
+constant helper. In a <code class="docutils literal notranslate"><span class="pre">float32</span></code> space, <code class="docutils literal notranslate"><span class="pre">wp.where(wp.value(a)</span> <span class="pre">&gt;</span> <span class="pre">0.0,</span> <span class="pre">a,</span> <span class="pre">J.constant(0.0))</span></code> selects between two
+scalar jets.</p>
+</section>
+</section>
+<section id="example-inverse-kinematics">
+<span id="inverse-kinematics-example"></span><h2>Example: Inverse kinematics<a class="headerlink" href="#example-inverse-kinematics" title="Link to this heading">#</a></h2>
+<p>Consider a two-link arm in 2D. Its four degrees of freedom are the two components of <code class="docutils literal notranslate"><span class="pre">base_pos</span></code>, the
+<code class="docutils literal notranslate"><span class="pre">shoulder_angle</span></code> measured from the x-axis, and the <code class="docutils literal notranslate"><span class="pre">elbow_angle</span></code> relative to the upper arm. To bring the end of
+the arm to <code class="docutils literal notranslate"><span class="pre">target_pos</span></code>, use the difference between the end position and the target as the least-squares residual.</p>
+<p>Write <code class="docutils literal notranslate"><span class="pre">residual</span></code> with generic argument types so it accepts plain values and jets. A kernel or another
+<a class="reference internal" href="../api_reference/_generated/warp.func.html#warp.func" title="warp.func"><code class="xref py py-func docutils literal notranslate"><span class="pre">&#64;wp.func</span></code></a> can seed the inputs in a width-4 jet space, one direction per scalar component. The gradient
+of the returned jet is the residual’s Jacobian.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+
+<span class="n">J</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace</span><span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>  <span class="c1"># width 4</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">residual</span><span class="p">(</span><span class="n">base_pos</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">shoulder_angle</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">elbow_angle</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">target_pos</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">):</span>
+    <span class="c1"># Both links have unit length.</span>
+    <span class="n">elbow_pos</span> <span class="o">=</span> <span class="n">base_pos</span> <span class="o">+</span> <span class="n">wp</span><span class="o">.</span><span class="n">cos</span><span class="p">(</span><span class="n">shoulder_angle</span><span class="p">)</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span> <span class="o">+</span> <span class="n">wp</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">shoulder_angle</span><span class="p">)</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
+    <span class="n">forearm_angle</span> <span class="o">=</span> <span class="n">shoulder_angle</span> <span class="o">+</span> <span class="n">elbow_angle</span>
+    <span class="n">end_pos</span> <span class="o">=</span> <span class="n">elbow_pos</span> <span class="o">+</span> <span class="n">wp</span><span class="o">.</span><span class="n">cos</span><span class="p">(</span><span class="n">forearm_angle</span><span class="p">)</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span> <span class="o">+</span> <span class="n">wp</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">forearm_angle</span><span class="p">)</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">end_pos</span> <span class="o">-</span> <span class="n">target_pos</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">residual_jacobian</span><span class="p">(</span>
+    <span class="n">base_pos</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span>
+    <span class="n">shoulder_angle</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
+    <span class="n">elbow_angle</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
+    <span class="n">target_pos</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span>
+    <span class="n">jacobian</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">J</span><span class="o">.</span><span class="n">grad_type_vec2</span><span class="p">],</span>  <span class="c1"># a vec2 jet's gradients: 2x4 here</span>
+<span class="p">):</span>
+    <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="n">jet_base_pos</span><span class="p">,</span> <span class="n">jet_shoulder_angle</span><span class="p">,</span> <span class="n">jet_elbow_angle</span> <span class="o">=</span> <span class="n">J</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="n">base_pos</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">shoulder_angle</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">elbow_angle</span><span class="p">[</span><span class="n">tid</span><span class="p">])</span>
+    <span class="n">jet_residual</span> <span class="o">=</span> <span class="n">residual</span><span class="p">(</span><span class="n">jet_base_pos</span><span class="p">,</span> <span class="n">jet_shoulder_angle</span><span class="p">,</span> <span class="n">jet_elbow_angle</span><span class="p">,</span> <span class="n">target_pos</span><span class="p">[</span><span class="n">tid</span><span class="p">])</span>
+    <span class="n">jacobian</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">jet_residual</span><span class="o">.</span><span class="n">grad</span>
+
+<span class="n">base_pos</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">)</span>
+<span class="n">shoulder_angle</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">np</span><span class="o">.</span><span class="n">radians</span><span class="p">(</span><span class="mf">45.0</span><span class="p">)],</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+<span class="n">elbow_angle</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">np</span><span class="o">.</span><span class="n">radians</span><span class="p">(</span><span class="o">-</span><span class="mf">45.0</span><span class="p">)],</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+<span class="n">target_pos</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="o">-</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">)</span>
+<span class="n">jacobian</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">J</span><span class="o">.</span><span class="n">grad_type_vec2</span><span class="p">)</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">residual_jacobian</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">base_pos</span><span class="p">,</span> <span class="n">shoulder_angle</span><span class="p">,</span> <span class="n">elbow_angle</span><span class="p">,</span> <span class="n">target_pos</span><span class="p">],</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">jacobian</span><span class="p">])</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"jacobian =</span><span class="se">\n</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">jacobian</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="mi">4</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>jacobian =
+[[ 1.      0.     -0.7071  0.    ]
+ [ 0.      1.      1.7071  1.    ]]
+</pre></div>
+</div>
+<p>The rows correspond to the x and y components of the residual. The columns correspond to the x and y coordinates
+of the base, the shoulder angle, and the elbow angle. Expressions such as <code class="docutils literal notranslate"><span class="pre">end_pos</span> <span class="pre">-</span> <span class="pre">target_pos</span></code> and calls to
+<code class="docutils literal notranslate"><span class="pre">wp.sin()</span></code> work with jets in the same function. The target is a plain value, so Warp treats it as a constant when
+differentiating the residual.</p>
+</section>
+<section id="slots-and-seeding">
+<h2>Slots and seeding<a class="headerlink" href="#slots-and-seeding" title="Link to this heading">#</a></h2>
+<ol class="arabic simple">
+<li><p>Choose the slots. Pass one type per input to <a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a>. Supported types include scalars,
+<code class="docutils literal notranslate"><span class="pre">vec2</span></code>, <code class="docutils literal notranslate"><span class="pre">vec3</span></code>, <a class="reference internal" href="#jets-rotations"><span class="std std-ref">quaternions</span></a>, and matrices of shape <code class="docutils literal notranslate"><span class="pre">mat22</span></code>, <code class="docutils literal notranslate"><span class="pre">mat33</span></code>, <code class="docutils literal notranslate"><span class="pre">mat32</span></code>, or
+<code class="docutils literal notranslate"><span class="pre">mat23</span></code>. The default width is the total number of scalar components. For example, <code class="docutils literal notranslate"><span class="pre">(wp.vec2,</span> <span class="pre">wp.float32,</span> <span class="pre">wp.float32)</span></code>
+gives width 4. Two <code class="docutils literal notranslate"><span class="pre">vec3</span></code> endpoints of a spring give width 6.</p></li>
+<li><p>Seed the inputs. In the kernel, pass one value per slot to <code class="docutils literal notranslate"><span class="pre">J.seed()</span></code>. Each input component gets a unit seed in
+its own direction. The directions follow slot order, then component order within each slot, with matrix components
+ordered row-major.</p></li>
+<li><p>Read the derivatives. The result jet’s <code class="docutils literal notranslate"><span class="pre">value</span></code> field holds the function value and its <code class="docutils literal notranslate"><span class="pre">grad</span></code> field holds the
+Jacobian. For a vector result, each row corresponds to an output component and each column to an input component.
+Matrix jets flatten their output entries in row-major order, so a <code class="docutils literal notranslate"><span class="pre">mat22</span></code> result has four rows.</p></li>
+</ol>
+<p>Each intermediate jet carries derivatives for every direction, so wider spaces can increase register pressure and
+compilation time. For mesh contact, a local edge-edge or point-triangle constraint uses four <code class="docutils literal notranslate"><span class="pre">vec3</span></code> vertex positions,
+giving width 12.</p>
+<section id="look-up-jet-types">
+<h3>Look up jet types<a class="headerlink" href="#look-up-jet-types" title="Link to this heading">#</a></h3>
+<p>For a Warp value type <code class="docutils literal notranslate"><span class="pre">X</span></code>, the namespace provides the jet type <code class="docutils literal notranslate"><span class="pre">J.X</span></code> and the type of its <code class="docutils literal notranslate"><span class="pre">grad</span></code> field,
+<code class="docutils literal notranslate"><span class="pre">J.grad_type_X</span></code>. For example, a <code class="docutils literal notranslate"><span class="pre">vec2</span></code> value gives these types.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Type</p></th>
+<th class="head"><p>Namespace attribute</p></th>
+<th class="head"><p>Host lookup</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Jet for a <code class="docutils literal notranslate"><span class="pre">vec2</span></code> value</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">J.vec2</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">J.jet_type(wp.vec2)</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Type of its <code class="docutils literal notranslate"><span class="pre">grad</span></code> field</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">J.grad_type_vec2</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">J.grad_type(wp.vec2)</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Use the attributes inside a kernel or <a class="reference internal" href="../api_reference/_generated/warp.func.html#warp.func" title="warp.func"><code class="xref py py-func docutils literal notranslate"><span class="pre">&#64;wp.func</span></code></a>. The host lookup calls also work in annotations.
+<code class="docutils literal notranslate"><span class="pre">J.vec2</span></code> is the type of any <code class="docutils literal notranslate"><span class="pre">vec2</span></code> jet in that space, including intermediate results. Its <code class="docutils literal notranslate"><span class="pre">grad</span></code> field is a
+<span class="math notranslate nohighlight">\(2 \times w\)</span> matrix for a space of width <span class="math notranslate nohighlight">\(w\)</span>.</p>
+</section>
+<section id="construct-jets-from-components">
+<h3>Construct jets from components<a class="headerlink" href="#construct-jets-from-components" title="Link to this heading">#</a></h3>
+<p>Use jet-space helpers to construct jets from components. For example, use <code class="docutils literal notranslate"><span class="pre">J.make_vec3(a,</span> <span class="pre">b,</span> <span class="pre">c)</span></code> with three scalar
+jets or <code class="docutils literal notranslate"><span class="pre">J.make_mat33()</span></code> with three column jets in a first-order space. The ordinary <code class="docutils literal notranslate"><span class="pre">wp.vec3()</span></code> and <code class="docutils literal notranslate"><span class="pre">wp.mat33()</span></code>
+constructors expect plain values. You can also assign components of an existing jet, as in <code class="docutils literal notranslate"><span class="pre">v[i]</span> <span class="pre">=</span> <span class="pre">s</span></code> or <code class="docutils literal notranslate"><span class="pre">F[i,</span> <span class="pre">j]</span> <span class="pre">=</span> <span class="pre">s</span></code>.</p>
+</section>
+</section>
+<section id="width-and-directional">
+<h2>Width and directional<a class="headerlink" href="#width-and-directional" title="Link to this heading">#</a></h2>
+<p>To compute Jacobian-vector products (JVPs) directly, set the <code class="docutils literal notranslate"><span class="pre">width</span></code> of <a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a> to the number
+of directions you need and supply those directions explicitly. <code class="docutils literal notranslate"><span class="pre">J.seed()</span></code> is available only when the width equals
+the total number of scalar components in the slots.</p>
+<p>Pass <code class="docutils literal notranslate"><span class="pre">J.directional()</span></code> the same input values as <code class="docutils literal notranslate"><span class="pre">J.seed()</span></code>, followed by <code class="docutils literal notranslate"><span class="pre">width</span> <span class="pre">*</span> <span class="pre">len(slots)</span></code> direction values.
+For each direction, pass one value per slot in slot order, using the slot’s type. These values initialize the
+<code class="docutils literal notranslate"><span class="pre">grad</span></code> fields. The output gradients give the Jacobian times each direction vector.</p>
+<p>Suppose the shoulder angle increases as the elbow angle decreases at the same rate. Use scalar slots for
+<code class="docutils literal notranslate"><span class="pre">shoulder_angle</span></code> and <code class="docutils literal notranslate"><span class="pre">elbow_angle</span></code> and set <code class="docutils literal notranslate"><span class="pre">width=1</span></code> for the single direction <code class="docutils literal notranslate"><span class="pre">(1,</span> <span class="pre">-1)</span></code>. The default width for
+these slots is <code class="docutils literal notranslate"><span class="pre">2</span></code>. The directional derivative is the shoulder angle column of the Jacobian minus the elbow angle
+column. The forearm keeps its orientation, so the end of the arm and the elbow move by the same displacement.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">Jd</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace</span><span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">),</span> <span class="n">width</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">residual_directional_derivative</span><span class="p">(</span>
+    <span class="n">base_pos</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span>
+    <span class="n">shoulder_angle</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
+    <span class="n">elbow_angle</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
+    <span class="n">target_pos</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span>
+    <span class="n">residual_jvp</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">Jd</span><span class="o">.</span><span class="n">grad_type_vec2</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="c1"># Increase the shoulder angle and decrease the elbow angle at the same rate.</span>
+    <span class="n">jet_shoulder_angle</span><span class="p">,</span> <span class="n">jet_elbow_angle</span> <span class="o">=</span> <span class="n">Jd</span><span class="o">.</span><span class="n">directional</span><span class="p">(</span><span class="n">shoulder_angle</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">elbow_angle</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">1.0</span><span class="p">)</span>
+    <span class="n">jet_residual</span> <span class="o">=</span> <span class="n">residual</span><span class="p">(</span><span class="n">base_pos</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">jet_shoulder_angle</span><span class="p">,</span> <span class="n">jet_elbow_angle</span><span class="p">,</span> <span class="n">target_pos</span><span class="p">[</span><span class="n">tid</span><span class="p">])</span>
+    <span class="n">residual_jvp</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">jet_residual</span><span class="o">.</span><span class="n">grad</span>
+
+<span class="n">residual_jvp</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">Jd</span><span class="o">.</span><span class="n">grad_type_vec2</span><span class="p">)</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">residual_directional_derivative</span><span class="p">,</span>
+    <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">base_pos</span><span class="p">,</span> <span class="n">shoulder_angle</span><span class="p">,</span> <span class="n">elbow_angle</span><span class="p">,</span> <span class="n">target_pos</span><span class="p">],</span>
+    <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">residual_jvp</span><span class="p">],</span>
+<span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="s2">"residual_jvp ="</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">residual_jvp</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">,</span> <span class="p">:,</span> <span class="mi">0</span><span class="p">],</span> <span class="mi">4</span><span class="p">))</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>residual_jvp = [-0.7071  0.7071]
+</pre></div>
+</div>
+<section id="component-wise-seeding">
+<h3>Component-wise seeding<a class="headerlink" href="#component-wise-seeding" title="Link to this heading">#</a></h3>
+<p>To seed scalar variables individually, pass the number of scalars to the constructor, as in <code class="docutils literal notranslate"><span class="pre">wp.JetSpace(4)</span></code>.
+The width defaults to that count and can be set explicitly with <code class="docutils literal notranslate"><span class="pre">width</span></code>. Call <code class="docutils literal notranslate"><span class="pre">J.variable(x,</span> <span class="pre">direction)</span></code> to create
+a scalar jet with value <code class="docutils literal notranslate"><span class="pre">x</span></code> and a unit derivative along <code class="docutils literal notranslate"><span class="pre">direction</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">Jn</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>  <span class="c1"># four scalars, width 4</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">sum_of_cubes_gradient</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array2d</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">gradient</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">Jn</span><span class="o">.</span><span class="n">grad_type_scalar</span><span class="p">]):</span>
+    <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="n">total</span> <span class="o">=</span> <span class="n">Jn</span><span class="o">.</span><span class="n">constant</span><span class="p">(</span><span class="mf">0.0</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">4</span><span class="p">):</span>
+        <span class="n">xk</span> <span class="o">=</span> <span class="n">Jn</span><span class="o">.</span><span class="n">variable</span><span class="p">(</span><span class="n">x</span><span class="p">[</span><span class="n">tid</span><span class="p">,</span> <span class="n">k</span><span class="p">],</span> <span class="n">k</span><span class="p">)</span>
+        <span class="n">total</span> <span class="o">=</span> <span class="n">total</span> <span class="o">+</span> <span class="n">xk</span> <span class="o">*</span> <span class="n">xk</span> <span class="o">*</span> <span class="n">xk</span>
+    <span class="n">gradient</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">total</span><span class="o">.</span><span class="n">grad</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+<span class="n">gradient</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">Jn</span><span class="o">.</span><span class="n">grad_type_scalar</span><span class="p">)</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">sum_of_cubes_gradient</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">x</span><span class="p">],</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">gradient</span><span class="p">])</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="s2">"gradient ="</span><span class="p">,</span> <span class="n">gradient</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>gradient = [ 3. 12. 27. 48.]
+</pre></div>
+</div>
+</section>
+</section>
+<section id="rotations">
+<span id="jets-rotations"></span><h2>Rotations<a class="headerlink" href="#rotations" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p>For derivatives with respect to quaternion components, use a <a class="reference internal" href="../api_reference/_generated/warp.quat.html#warp.quat" title="warp.quat"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.quat</span></code></a> slot. It seeds one
+direction for each of the four components, treating them as independent.</p></li>
+<li><p>For derivatives along the rotation axes, seed a <code class="docutils literal notranslate"><span class="pre">vec3</span></code> rotation vector and use <code class="docutils literal notranslate"><span class="pre">J.exp_map()</span></code> to map it to a unit
+quaternion. The map is smooth at zero.</p></li>
+</ul>
+<p>In the following example, <code class="docutils literal notranslate"><span class="pre">theta</span></code> is a rotation vector seeded at <code class="docutils literal notranslate"><span class="pre">theta</span> <span class="pre">=</span> <span class="pre">0</span></code>. Rotating <code class="docutils literal notranslate"><span class="pre">x</span> <span class="pre">=</span> <span class="pre">(1,</span> <span class="pre">0,</span> <span class="pre">0)</span></code> gives
+the derivatives of the rotated point along the three rotation axes.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">rotation_space</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace</span><span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,))</span>  <span class="c1"># a rotation vector, width 3</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">rotation_derivative</span><span class="p">(</span><span class="n">out</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">rotation_space</span><span class="o">.</span><span class="n">grad_type_vec3</span><span class="p">]):</span>
+    <span class="n">theta</span> <span class="o">=</span> <span class="n">rotation_space</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">quat_rotate</span><span class="p">(</span><span class="n">rotation_space</span><span class="o">.</span><span class="n">exp_map</span><span class="p">(</span><span class="n">theta</span><span class="p">),</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
+    <span class="n">out</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">grad</span>  <span class="c1"># row r: derivatives of component r along the three rotation axes</span>
+
+<span class="n">out</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">rotation_space</span><span class="o">.</span><span class="n">grad_type_vec3</span><span class="p">)</span>
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">rotation_derivative</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">out</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">out</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>[[ 0.  0.  0.]
+ [ 0.  0.  1.]
+ [ 0. -1.  0.]]
+</pre></div>
+</div>
+<p>The second and third columns show that a rotation about <code class="docutils literal notranslate"><span class="pre">y</span></code> moves the point along <code class="docutils literal notranslate"><span class="pre">-z</span></code> and a rotation about <code class="docutils literal notranslate"><span class="pre">z</span></code>
+moves it along <code class="docutils literal notranslate"><span class="pre">+y</span></code>.</p>
+<section id="quaternion-operations">
+<h3>Quaternion operations<a class="headerlink" href="#quaternion-operations" title="Link to this heading">#</a></h3>
+<p>First- and second-order quaternion jets support these operations with jet or plain operands where applicable.</p>
+<ul class="simple">
+<li><p>Use <code class="docutils literal notranslate"><span class="pre">+</span></code>, <code class="docutils literal notranslate"><span class="pre">-</span></code>, negation, scaling, the Hamilton product <code class="docutils literal notranslate"><span class="pre">*</span></code>, and indexing. In a blend
+<code class="docutils literal notranslate"><span class="pre">(1</span> <span class="pre">-</span> <span class="pre">t)</span> <span class="pre">*</span> <span class="pre">q0</span> <span class="pre">+</span> <span class="pre">t</span> <span class="pre">*</span> <span class="pre">q1</span></code>, use a jet scalar for <code class="docutils literal notranslate"><span class="pre">t</span></code> and plain quaternions for the endpoints to differentiate along
+the blend parameter.</p></li>
+<li><p>Rotate vectors with <a class="reference internal" href="../language_reference/_generated/warp.quat_rotate.html#warp._src.lang.quat_rotate" title="warp._src.lang.quat_rotate"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.quat_rotate()</span></code></a> and
+<a class="reference internal" href="../language_reference/_generated/warp.quat_rotate_inv.html#warp._src.lang.quat_rotate_inv" title="warp._src.lang.quat_rotate_inv"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.quat_rotate_inv()</span></code></a>. Other quaternion functions include
+<a class="reference internal" href="../language_reference/_generated/warp.quat_inverse.html#warp._src.lang.quat_inverse" title="warp._src.lang.quat_inverse"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.quat_inverse()</span></code></a>, <a class="reference internal" href="../language_reference/_generated/warp.dot.html#warp._src.lang.dot" title="warp._src.lang.dot"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.dot()</span></code></a>,
+<a class="reference internal" href="../language_reference/_generated/warp.length.html#warp._src.lang.length" title="warp._src.lang.length"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.length()</span></code></a>, and <a class="reference internal" href="../language_reference/_generated/warp.normalize.html#warp._src.lang.normalize" title="warp._src.lang.normalize"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.normalize()</span></code></a>.</p></li>
+<li><p>Construct a quaternion with <a class="reference internal" href="../language_reference/_generated/warp.quat_from_axis_angle.html#warp._src.lang.quat_from_axis_angle" title="warp._src.lang.quat_from_axis_angle"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.quat_from_axis_angle()</span></code></a>,
+<code class="docutils literal notranslate"><span class="pre">J.make_quat()</span></code> from four scalar jets, or <code class="docutils literal notranslate"><span class="pre">J.constant_quat()</span></code> from a plain quaternion.</p></li>
+</ul>
+<p>For an intrinsic Newton step on a rotation <code class="docutils literal notranslate"><span class="pre">q0</span></code>, evaluate <code class="docutils literal notranslate"><span class="pre">J.exp_map(theta)</span> <span class="pre">*</span> <span class="pre">q0</span></code> with the jet seeded at
+<code class="docutils literal notranslate"><span class="pre">theta</span> <span class="pre">=</span> <span class="pre">0</span></code>, then update <code class="docutils literal notranslate"><span class="pre">q0</span></code> with the step from the solve. For a Newton solve using second-order quaternion jets,
+see
+<a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/examples/optim/example_quat_shape_align.py">example_quat_shape_align.py</a>,
+which runs with <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">warp.examples.optim.example_quat_shape_align</span></code>.</p>
+</section>
+</section>
+<section id="hessians">
+<span id="jets-hessians"></span><h2>Hessians<a class="headerlink" href="#hessians" title="Link to this heading">#</a></h2>
+<p>A second-order jet from <a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace2</span></code></a> carries the function value, gradient, and Hessian together.
+You can also compute the Hessian one row at a time by combining first-order jets from <a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a>
+with <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape" title="warp.Tape"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Tape</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a>. Reverse mode alone gives first derivatives in Warp.</p>
+<p>Pass the input types to <a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace2</span></code></a> and seed one value per slot as you would with
+<a class="reference internal" href="../api_reference/_generated/warp.JetSpace.html#warp.JetSpace" title="warp.JetSpace"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a>. Second-order slots can be scalars, <code class="docutils literal notranslate"><span class="pre">vec2</span></code>, <code class="docutils literal notranslate"><span class="pre">vec3</span></code>, or <code class="docutils literal notranslate"><span class="pre">quat</span></code>. The total number
+of scalar components in the slots sets the width. <code class="docutils literal notranslate"><span class="pre">JetSpace2</span></code> has no <code class="docutils literal notranslate"><span class="pre">width</span></code> argument or <code class="docutils literal notranslate"><span class="pre">directional()</span></code> helper.</p>
+<p>For a second-order scalar jet, the types of the gradient <code class="docutils literal notranslate"><span class="pre">grad</span></code> and dense Hessian <code class="docutils literal notranslate"><span class="pre">hess</span></code> are
+<code class="docutils literal notranslate"><span class="pre">J2.grad_type_scalar</span></code> and <code class="docutils literal notranslate"><span class="pre">J2.hess_type_scalar</span></code>. The following kernel reads both fields and the energy value
+from the same jet.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">J2</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace2</span><span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">))</span>  <span class="c1"># width 6</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">spring_energy</span><span class="p">(</span><span class="n">a</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">b</span><span class="p">:</span> <span class="n">Any</span><span class="p">):</span>
+    <span class="n">d</span> <span class="o">=</span> <span class="n">a</span> <span class="o">-</span> <span class="n">b</span>
+    <span class="k">return</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">length</span><span class="p">(</span><span class="n">d</span><span class="p">)</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">hessian</span><span class="p">(</span>
+    <span class="n">x0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">x1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">val</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
+    <span class="n">grad</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">J2</span><span class="o">.</span><span class="n">grad_type_scalar</span><span class="p">],</span>
+    <span class="n">hess</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">J2</span><span class="o">.</span><span class="n">hess_type_scalar</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">i</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="n">jet_x0</span><span class="p">,</span> <span class="n">jet_x1</span> <span class="o">=</span> <span class="n">J2</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="n">x0</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">x1</span><span class="p">[</span><span class="n">i</span><span class="p">])</span>
+    <span class="n">f</span> <span class="o">=</span> <span class="n">spring_energy</span><span class="p">(</span><span class="n">jet_x0</span><span class="p">,</span> <span class="n">jet_x1</span><span class="p">)</span>
+    <span class="n">val</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">f</span><span class="o">.</span><span class="n">value</span>
+    <span class="n">grad</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">f</span><span class="o">.</span><span class="n">grad</span>
+    <span class="n">hess</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">f</span><span class="o">.</span><span class="n">hess</span>
+
+<span class="c1"># A spring of rest length one, stretched to length two along x.</span>
+<span class="n">x0</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+<span class="n">x1</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+<span class="n">val</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+<span class="n">grad</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">J2</span><span class="o">.</span><span class="n">grad_type_scalar</span><span class="p">)</span>
+<span class="n">hess</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">J2</span><span class="o">.</span><span class="n">hess_type_scalar</span><span class="p">)</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">hessian</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">x0</span><span class="p">,</span> <span class="n">x1</span><span class="p">],</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">val</span><span class="p">,</span> <span class="n">grad</span><span class="p">,</span> <span class="n">hess</span><span class="p">])</span>
+
+<span class="n">second_order_hessian</span> <span class="o">=</span> <span class="n">hess</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"val ="</span><span class="p">,</span> <span class="n">val</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"grad ="</span><span class="p">,</span> <span class="n">grad</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"hess =</span><span class="se">\n</span><span class="si">{</span><span class="n">second_order_hessian</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>val = 0.5
+grad = [-1.  0.  0.  1.  0.  0.]
+hess =
+[[ 1.   0.   0.  -1.   0.   0. ]
+ [ 0.   0.5  0.   0.  -0.5  0. ]
+ [ 0.   0.   0.5  0.   0.  -0.5]
+ [-1.   0.   0.   1.   0.   0. ]
+ [ 0.  -0.5  0.   0.   0.5  0. ]
+ [ 0.   0.  -0.5  0.   0.   0.5]]
+</pre></div>
+</div>
+<section id="reverse-over-forward">
+<h3>Reverse-over-forward<a class="headerlink" href="#reverse-over-forward" title="Link to this heading">#</a></h3>
+<p><a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.JetSpace2</span></code></a> computes the dense Hessian in one forward pass. The number of Hessian entries it
+carries grows quadratically with the width. For wider jets, you can compute the Hessian one row at a time with reverse
+mode and width-1 first-order jets. Warp can differentiate the jet arithmetic and seeding helpers with
+<a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a> on a <a class="reference internal" href="../api_reference/_generated/warp.func.html#warp.func" title="warp.func"><code class="xref py py-func docutils literal notranslate"><span class="pre">&#64;wp.func</span></code></a> inside a kernel or with <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape" title="warp.Tape"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Tape</span></code></a> across kernels.</p>
+<section id="wp-grad-over-wp-jetspace">
+<h4><code class="docutils literal notranslate"><span class="pre">wp.grad</span></code> over <code class="docutils literal notranslate"><span class="pre">wp.JetSpace</span></code><a class="headerlink" href="#wp-grad-over-wp-jetspace" title="Link to this heading">#</a></h4>
+<p>For positions <span class="math notranslate nohighlight">\(x\)</span> and direction <span class="math notranslate nohighlight">\(v\)</span>, use width-1 jets to compute the scalar directional derivative
+<span class="math notranslate nohighlight">\(g(x, v)\)</span> of the energy <span class="math notranslate nohighlight">\(E(x)\)</span>. Applying <a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a> to that scalar function gives</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}\begin{aligned}
+g(x, v) &amp;= \nabla E(x)^\mathsf{T} v, \\
+\nabla_x g(x, v) &amp;= H(x)v, \qquad \nabla_v g(x, v) = \nabla E(x).
+\end{aligned}\end{split}\]</div>
+<ul class="simple">
+<li><p>The position adjoints give the Hessian-vector product. Set <span class="math notranslate nohighlight">\(v = e_j\)</span> for each input coordinate <span class="math notranslate nohighlight">\(j\)</span>.
+The product gives column <span class="math notranslate nohighlight">\(j\)</span>, which the example stores as row <span class="math notranslate nohighlight">\(j\)</span> because the Hessian is symmetric.</p></li>
+<li><p>The direction adjoints give the gradient of the energy. The example uses only the position adjoints to fill the
+Hessian.</p></li>
+</ul>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">J1</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace</span><span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">),</span> <span class="n">width</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">directional_derivative</span><span class="p">(</span><span class="n">x0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">x1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">v0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">v1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">):</span>
+    <span class="c1"># A width-1 jet along the direction (v0, v1): the scalar dE . v.</span>
+    <span class="n">jet_x0</span><span class="p">,</span> <span class="n">jet_x1</span> <span class="o">=</span> <span class="n">J1</span><span class="o">.</span><span class="n">directional</span><span class="p">(</span><span class="n">x0</span><span class="p">,</span> <span class="n">x1</span><span class="p">,</span> <span class="n">v0</span><span class="p">,</span> <span class="n">v1</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">spring_energy</span><span class="p">(</span><span class="n">jet_x0</span><span class="p">,</span> <span class="n">jet_x1</span><span class="p">)</span><span class="o">.</span><span class="n">grad</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">grad_over_jet_hessian</span><span class="p">(</span>
+    <span class="n">x0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">x1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">hess</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array3d</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">i</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">6</span><span class="p">):</span>
+        <span class="c1"># The unit direction e_j over the six coordinates.</span>
+        <span class="n">v0</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.0</span><span class="p">)</span>
+        <span class="n">v1</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.0</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">j</span> <span class="o">&lt;</span> <span class="mi">3</span><span class="p">:</span>
+            <span class="n">v0</span><span class="p">[</span><span class="n">j</span><span class="p">]</span> <span class="o">=</span> <span class="mf">1.0</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">v1</span><span class="p">[</span><span class="n">j</span> <span class="o">-</span> <span class="mi">3</span><span class="p">]</span> <span class="o">=</span> <span class="mf">1.0</span>
+        <span class="c1"># The gradient of dE . e_j with respect to (x0, x1) is row j of the Hessian.</span>
+        <span class="n">hv0</span><span class="p">,</span> <span class="n">hv1</span><span class="p">,</span> <span class="n">_v0_adj</span><span class="p">,</span> <span class="n">_v1_adj</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">directional_derivative</span><span class="p">)(</span><span class="n">x0</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">x1</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">v0</span><span class="p">,</span> <span class="n">v1</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">3</span><span class="p">):</span>
+            <span class="n">hess</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="n">hv0</span><span class="p">[</span><span class="n">k</span><span class="p">]</span>
+            <span class="n">hess</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="mi">3</span> <span class="o">+</span> <span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="n">hv1</span><span class="p">[</span><span class="n">k</span><span class="p">]</span>
+
+<span class="n">hess</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">6</span><span class="p">,</span> <span class="mi">6</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">grad_over_jet_hessian</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">x0</span><span class="p">,</span> <span class="n">x1</span><span class="p">],</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">hess</span><span class="p">])</span>
+
+<span class="n">np</span><span class="o">.</span><span class="n">testing</span><span class="o">.</span><span class="n">assert_allclose</span><span class="p">(</span><span class="n">hess</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">],</span> <span class="n">second_order_hessian</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="mf">1.0e-6</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1.0e-6</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>During each iteration the width-1 jet carries one directional derivative per scalar component. The output array
+holds all <span class="math notranslate nohighlight">\(n^2\)</span> Hessian entries for <span class="math notranslate nohighlight">\(n\)</span> inputs.</p>
+</section>
+<section id="wp-tape-over-wp-jetspace">
+<h4><code class="docutils literal notranslate"><span class="pre">wp.Tape</span></code> over <code class="docutils literal notranslate"><span class="pre">wp.JetSpace</span></code><a class="headerlink" href="#wp-tape-over-wp-jetspace" title="Link to this heading">#</a></h4>
+<p>Use a <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape" title="warp.Tape"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Tape</span></code></a> when the computation spans multiple kernel launches. Arrays can carry jets from one
+kernel to the next. Record the evaluation of the directional derivative on the tape. Each <code class="docutils literal notranslate"><span class="pre">tape.backward()</span></code> then
+gives one Hessian row in the input adjoints.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">spring_directional_derivative</span><span class="p">(</span>
+    <span class="n">x0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">x1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">v0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">v1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">out</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">i</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="n">out</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">directional_derivative</span><span class="p">(</span><span class="n">x0</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">x1</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">v0</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">v1</span><span class="p">[</span><span class="n">i</span><span class="p">])</span>
+
+<span class="n">x0</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">x1</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">out</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">hess</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">6</span><span class="p">,</span> <span class="mi">6</span><span class="p">))</span>
+
+<span class="n">tape</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">Tape</span><span class="p">()</span>
+<span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">6</span><span class="p">):</span>
+    <span class="n">e</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">6</span><span class="p">))</span>
+    <span class="n">e</span><span class="p">[:,</span> <span class="n">j</span><span class="p">]</span> <span class="o">=</span> <span class="mf">1.0</span>
+    <span class="n">v0</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">e</span><span class="p">[:,</span> <span class="p">:</span><span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+    <span class="n">v1</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">e</span><span class="p">[:,</span> <span class="mi">3</span><span class="p">:],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+    <span class="k">with</span> <span class="n">tape</span><span class="p">:</span>
+        <span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">spring_directional_derivative</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">x0</span><span class="p">,</span> <span class="n">x1</span><span class="p">,</span> <span class="n">v0</span><span class="p">,</span> <span class="n">v1</span><span class="p">],</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">out</span><span class="p">])</span>
+    <span class="c1"># The adjoints of x0 and x1 are row j of the Hessian.</span>
+    <span class="n">tape</span><span class="o">.</span><span class="n">backward</span><span class="p">(</span><span class="n">grads</span><span class="o">=</span><span class="p">{</span><span class="n">out</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)})</span>
+    <span class="n">hess</span><span class="p">[:,</span> <span class="n">j</span><span class="p">,</span> <span class="p">:</span><span class="mi">3</span><span class="p">]</span> <span class="o">=</span> <span class="n">x0</span><span class="o">.</span><span class="n">grad</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+    <span class="n">hess</span><span class="p">[:,</span> <span class="n">j</span><span class="p">,</span> <span class="mi">3</span><span class="p">:]</span> <span class="o">=</span> <span class="n">x1</span><span class="o">.</span><span class="n">grad</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+    <span class="n">tape</span><span class="o">.</span><span class="n">reset</span><span class="p">()</span>
+
+<span class="n">np</span><span class="o">.</span><span class="n">testing</span><span class="o">.</span><span class="n">assert_allclose</span><span class="p">(</span><span class="n">hess</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">second_order_hessian</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="mf">1.0e-6</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1.0e-6</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="hessian-vector-products">
+<h4>Hessian-vector products<a class="headerlink" href="#hessian-vector-products" title="Link to this heading">#</a></h4>
+<p>To compute a Hessian-vector product, seed the width-1 jet with the vector <span class="math notranslate nohighlight">\(v\)</span> and take one backward pass.
+This computes <span class="math notranslate nohighlight">\(H v\)</span> directly. The row-by-row methods above use the same calculation with coordinate vectors.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">hessian_vector_product</span><span class="p">(</span>
+    <span class="n">x0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">x1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">v0</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">v1</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">hv</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array2d</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">i</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="c1"># The gradient of dE . v with respect to the inputs is H v.</span>
+    <span class="n">hv0</span><span class="p">,</span> <span class="n">hv1</span><span class="p">,</span> <span class="n">_v0_adj</span><span class="p">,</span> <span class="n">_v1_adj</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="n">directional_derivative</span><span class="p">)(</span><span class="n">x0</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">x1</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">v0</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">v1</span><span class="p">[</span><span class="n">i</span><span class="p">])</span>
+    <span class="n">hv</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">hv0</span>
+    <span class="n">hv</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="n">hv1</span>
+
+<span class="n">v0</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+<span class="n">v1</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+<span class="n">hv</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">hessian_vector_product</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">x0</span><span class="p">,</span> <span class="n">x1</span><span class="p">,</span> <span class="n">v0</span><span class="p">,</span> <span class="n">v1</span><span class="p">],</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">hv</span><span class="p">])</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="s2">"hv ="</span><span class="p">,</span> <span class="n">hv</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="mi">6</span><span class="p">))</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>hv = [-1.  -0.5  0.   1.   0.5  0. ]
+</pre></div>
+</div>
+</section>
+</section>
+</section>
+<section id="custom-derivatives">
+<span id="jets-custom-derivatives"></span><h2>Custom derivatives<a class="headerlink" href="#custom-derivatives" title="Link to this heading">#</a></h2>
+<p>A built-in needs a jet overload to accept a jet argument. For example,
+<a class="reference internal" href="../language_reference/_generated/warp.mesh_query_point.html#warp._src.lang.mesh_query_point" title="warp._src.lang.mesh_query_point"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.mesh_query_point()</span></code></a> expects a plain query point. If you only use an
+operation to choose a branch, evaluate it on plain values. If you need derivatives through it, express the computation
+using operations that accept jets or supply a custom derivative. A custom derivative can also save work when
+differentiating each step of a computation is expensive.</p>
+<section id="example-ellipsoid-closest-point">
+<h3>Example: Ellipsoid closest point<a class="headerlink" href="#example-ellipsoid-closest-point" title="Link to this heading">#</a></h3>
+<p>For a query point <span class="math notranslate nohighlight">\(q\)</span> outside an ellipsoid with semi-axes <span class="math notranslate nohighlight">\(a\)</span>, the closest point <span class="math notranslate nohighlight">\(p\)</span> has components
+<span class="math notranslate nohighlight">\(p_i = a_i^2 q_i / (a_i^2 + t)\)</span>. To find the Lagrange multiplier <span class="math notranslate nohighlight">\(t\)</span>, solve</p>
+<div class="math notranslate nohighlight">
+\[f(t, q) = \sum_i \left( \frac{a_i q_i}{a_i^2 + t} \right)^2 - 1 = 0.\]</div>
+<section id="differentiate-each-newton-step">
+<h4>Differentiate each Newton step<a class="headerlink" href="#differentiate-each-newton-step" title="Link to this heading">#</a></h4>
+<p>Newton’s method can find the root in a few steps. The functions in this example accept both plain values and jets.
+Seed the query to compute the derivative through each Newton step.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># One derivative direction per query coordinate.</span>
+<span class="n">Jq</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">JetSpace</span><span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,))</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">ellipsoid_newton_step</span><span class="p">(</span><span class="n">query</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">axes</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">t</span><span class="p">:</span> <span class="n">Any</span><span class="p">):</span>
+    <span class="n">d</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">cw_mul</span><span class="p">(</span><span class="n">axes</span><span class="p">,</span> <span class="n">axes</span><span class="p">)</span> <span class="o">+</span> <span class="n">t</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">1.0</span><span class="p">)</span>
+    <span class="n">u</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">cw_div</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">cw_mul</span><span class="p">(</span><span class="n">axes</span><span class="p">,</span> <span class="n">query</span><span class="p">),</span> <span class="n">d</span><span class="p">)</span>
+    <span class="n">f</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">u</span><span class="p">)</span> <span class="o">-</span> <span class="mf">1.0</span>
+    <span class="n">df_dt</span> <span class="o">=</span> <span class="o">-</span><span class="mf">2.0</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">cw_div</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">t</span> <span class="o">-</span> <span class="n">f</span> <span class="o">/</span> <span class="n">df_dt</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">ellipsoid_point</span><span class="p">(</span><span class="n">query</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">axes</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">t</span><span class="p">:</span> <span class="n">Any</span><span class="p">):</span>
+    <span class="n">axes2</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">cw_mul</span><span class="p">(</span><span class="n">axes</span><span class="p">,</span> <span class="n">axes</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">wp</span><span class="o">.</span><span class="n">cw_div</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">cw_mul</span><span class="p">(</span><span class="n">axes2</span><span class="p">,</span> <span class="n">query</span><span class="p">),</span> <span class="n">axes2</span> <span class="o">+</span> <span class="n">t</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">1.0</span><span class="p">))</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">ellipsoid_point_jacobian</span><span class="p">(</span>
+    <span class="n">query</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">axes</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span>
+    <span class="n">jacobian</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">Jq</span><span class="o">.</span><span class="n">grad_type_vec3</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="n">jet_query</span> <span class="o">=</span> <span class="n">Jq</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="n">query</span><span class="p">[</span><span class="n">tid</span><span class="p">])</span>
+    <span class="n">jet_t</span> <span class="o">=</span> <span class="n">Jq</span><span class="o">.</span><span class="n">constant</span><span class="p">(</span><span class="mf">0.0</span><span class="p">)</span>
+    <span class="c1"># Each Newton step propagates the derivatives.</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">20</span><span class="p">):</span>
+        <span class="n">jet_t</span> <span class="o">=</span> <span class="n">ellipsoid_newton_step</span><span class="p">(</span><span class="n">jet_query</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">jet_t</span><span class="p">)</span>
+    <span class="n">jacobian</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">ellipsoid_point</span><span class="p">(</span><span class="n">jet_query</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">jet_t</span><span class="p">)</span><span class="o">.</span><span class="n">grad</span>
+
+<span class="n">axes</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.25</span><span class="p">)</span>
+<span class="n">query</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+<span class="n">jacobian</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">Jq</span><span class="o">.</span><span class="n">grad_type_vec3</span><span class="p">)</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">ellipsoid_point_jacobian</span><span class="p">,</span>
+    <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">query</span><span class="p">,</span> <span class="n">axes</span><span class="p">],</span>
+    <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">jacobian</span><span class="p">],</span>
+<span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"jacobian =</span><span class="se">\n</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">jacobian</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="mi">4</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>jacobian =
+[[ 0.0921 -0.1095 -0.0182]
+ [-0.1095  0.1459 -0.0054]
+ [-0.0182 -0.0054  0.0505]]
+</pre></div>
+</div>
+</section>
+<section id="differentiate-at-convergence">
+<h4>Differentiate at convergence<a class="headerlink" href="#differentiate-at-convergence" title="Link to this heading">#</a></h4>
+<p>At the root, <span class="math notranslate nohighlight">\(f(t, q) = 0\)</span>, so the implicit function theorem gives</p>
+<div class="math notranslate nohighlight">
+\[\frac{\partial t}{\partial q} = -\left( \frac{\partial f}{\partial t} \right)^{-1} \frac{\partial f}{\partial q}.\]</div>
+<ol class="arabic simple">
+<li><p>Solve for <span class="math notranslate nohighlight">\(t\)</span> with plain values.</p></li>
+<li><p>Seed the query with jets.</p></li>
+<li><p>Starting from the converged <span class="math notranslate nohighlight">\(t\)</span>, take one Newton step with the jet query. Since <span class="math notranslate nohighlight">\(f\)</span> vanishes at the
+root, this step returns a jet with value <span class="math notranslate nohighlight">\(t\)</span> and the derivative above. Evaluate the closest point with that
+jet and read its Jacobian from <code class="docutils literal notranslate"><span class="pre">grad</span></code>.</p></li>
+</ol>
+<p>Both passes use the same generic functions.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">ellipsoid_point_implicit_jacobian</span><span class="p">(</span>
+    <span class="n">query</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">axes</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span>
+    <span class="n">jacobian</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">Jq</span><span class="o">.</span><span class="n">grad_type_vec3</span><span class="p">],</span>
+<span class="p">):</span>
+    <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="n">t</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="mf">0.0</span><span class="p">)</span>
+    <span class="c1"># Solve for t using plain values.</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">20</span><span class="p">):</span>
+        <span class="n">t</span> <span class="o">=</span> <span class="n">ellipsoid_newton_step</span><span class="p">(</span><span class="n">query</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">axes</span><span class="p">,</span> <span class="n">t</span><span class="p">)</span>
+    <span class="n">jet_query</span> <span class="o">=</span> <span class="n">Jq</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="n">query</span><span class="p">[</span><span class="n">tid</span><span class="p">])</span>
+    <span class="c1"># One step with jets gives the derivative at convergence.</span>
+    <span class="n">jet_t</span> <span class="o">=</span> <span class="n">ellipsoid_newton_step</span><span class="p">(</span><span class="n">jet_query</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">t</span><span class="p">)</span>
+    <span class="n">jacobian</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">ellipsoid_point</span><span class="p">(</span><span class="n">jet_query</span><span class="p">,</span> <span class="n">axes</span><span class="p">,</span> <span class="n">jet_t</span><span class="p">)</span><span class="o">.</span><span class="n">grad</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">ellipsoid_point_implicit_jacobian</span><span class="p">,</span>
+    <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">query</span><span class="p">,</span> <span class="n">axes</span><span class="p">],</span>
+    <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">jacobian</span><span class="p">],</span>
+<span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"jacobian =</span><span class="se">\n</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">jacobian</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="mi">4</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>jacobian =
+[[ 0.0921 -0.1095 -0.0182]
+ [-0.1095  0.1459 -0.0054]
+ [-0.0182 -0.0054  0.0505]]
+</pre></div>
+</div>
+</section>
+</section>
+</section>
+<section id="limitations">
+<h2>Limitations<a class="headerlink" href="#limitations" title="Link to this heading">#</a></h2>
+<section id="type-and-width-requirements">
+<h3>Type and width requirements<a class="headerlink" href="#type-and-width-requirements" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p>Choose the width when you create the jet space on the host. The number of derivative directions is fixed inside
+the kernel.</p></li>
+<li><p>All slots in a space must share a floating-point scalar type. Keep indices and other discrete inputs as ordinary
+integers.</p></li>
+</ul>
+</section>
+<section id="current-gaps">
+<h3>Current gaps<a class="headerlink" href="#current-gaps" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">JetSpace2</span></code> has no matrix jet types. Split a matrix input into columns or scalars and express the matrix
+computation in terms of those components. To use the supported matrix operations directly, combine first-order
+matrix jets with reverse mode.</p></li>
+<li><p>Warp does not support forward-over-reverse. A <a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.grad</span></code></a> call can compile with a jet input. The returned
+adjoints describe sensitivities to the fields of the input jet. They do not give the forward derivative of the
+gradient. For second derivatives, see <a class="reference internal" href="#jets-hessians"><span class="std std-ref">Hessians</span></a>.</p></li>
+</ul>
+</section>
+</section>
+</section>
+
+
+                </article>
+              
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="left-prev"
+       href="differentiability.html"
+       title="previous page">
+      <i class="fa-solid fa-angle-left"></i>
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">previous</p>
+        <p class="prev-next-title">Differentiability</p>
+      </div>
+    </a>
+    <a class="right-next"
+       href="programming_model.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">Programming Model</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+
+
+              
+                <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item">
+<div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> On this page
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#when-to-use-jets">When to use jets</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#example-sums-and-differences">Example: Sums and differences</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-jets-carry-derivatives">How jets carry derivatives</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#branching-on-jet-values">Branching on jet values</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#example-inverse-kinematics">Example: Inverse kinematics</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#slots-and-seeding">Slots and seeding</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#look-up-jet-types">Look up jet types</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#construct-jets-from-components">Construct jets from components</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#width-and-directional">Width and directional</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#component-wise-seeding">Component-wise seeding</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rotations">Rotations</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#quaternion-operations">Quaternion operations</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#hessians">Hessians</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#reverse-over-forward">Reverse-over-forward</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#wp-grad-over-wp-jetspace"><code class="docutils literal notranslate"><span class="pre">wp.grad</span></code> over <code class="docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#wp-tape-over-wp-jetspace"><code class="docutils literal notranslate"><span class="pre">wp.Tape</span></code> over <code class="docutils literal notranslate"><span class="pre">wp.JetSpace</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#hessian-vector-products">Hessian-vector products</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#custom-derivatives">Custom derivatives</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#example-ellipsoid-closest-point">Example: Ellipsoid closest point</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#differentiate-each-newton-step">Differentiate each Newton step</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#differentiate-at-convergence">Differentiate at convergence</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limitations">Limitations</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#type-and-width-requirements">Type and width requirements</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#current-gaps">Current gaps</a></li>
+</ul>
+</li>
+</ul>
+  </nav></div>
+
+  <div class="sidebar-secondary-item">
+
+  
+  <div class="tocsection editthispage">
+    <a href="https://github.com/NVIDIA/warp/edit/release-1.20/docs/user_guide/forward_mode_jets.rst">
+      <i class="fa-solid fa-pencil"></i>
+      
+      
+        
+          Edit on GitHub
+        
+      
+    </a>
+  </div>
+</div>
+
+</div></div>
+              
+            
+
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+<a class="footer-brand logo" href="https://www.nvidia.com">
+  <img src="../_static/nvidia-logo-horiz-rgb-1c-blk-for-screen.svg" class="logo__image only-light" alt="NVIDIA"/>
+  <img src="../_static/nvidia-logo-horiz-rgb-1c-wht-for-screen.svg" class="logo__image only-dark" alt="NVIDIA"/>
+</a></div>
+      
+        <div class="footer-item">
+
+<div class="footer-links">
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/privacy-policy/">Privacy Policy</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/privacy-center/">Your Privacy Choices</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/terms-of-service/">Terms of Service</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/accessibility/">Accessibility</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/company-policies/">Corporate Policies</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/product-security/">Product Security</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/contact/">Contact</a>
+  
+  
+  
+</div>
+</div>
+      
+        <div class="footer-item">
+
+
+
+
+  <p class="copyright">
+    
+      Copyright © 2022-2026 NVIDIA Corporation.
+      <br/>
+    
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+</div>
+
+  </footer>
+  </body>
+</html>

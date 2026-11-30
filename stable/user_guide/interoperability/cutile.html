@@ -1,0 +1,1431 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../../" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>cuTile Python Interoperability &#8212; Warp 1.20.0</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+<link href="../../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="../../_static/styles/nvidia-sphinx-theme.css?v=933278ad" />
+    <link rel="stylesheet" type="text/css" href="../../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../../_static/custom.css?v=ca94f457" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="../../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
+<link rel="preload" as="script" href="../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+
+
+
+    <script src="../../_static/documentation_options.js?v=1382df98"></script>
+    <script src="../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../../_static/copybutton.js?v=fd10adb8"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'user_guide/interoperability/cutile';</script>
+    <script>
+        DOCUMENTATION_OPTIONS.theme_version = '0.24.0';
+        DOCUMENTATION_OPTIONS.theme_switcher_json_url = 'https://nvidia.github.io/warp/versions.json';
+        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.20';
+        DOCUMENTATION_OPTIONS.show_version_warning_banner =
+            true;
+        </script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="../../_static/copy-page-source.js?v=f9064be3"></script>
+
+    <link rel="icon" href="../../_static/favicon.png"/>
+
+    <link rel="index" title="Index" href="../../genindex.html" />
+    <link rel="search" title="Search" href="../../search.html" />
+    <link rel="next" title="Execution and Performance" href="../execution_and_performance.html" />
+    <link rel="prev" title="Array Function Overrides" href="array_function_overrides.html" />
+
+
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="1.20.0" />
+  
+    
+    <script src="../../_static/searchtools.js"></script>
+    <script src="../../_static/language_data.js"></script>
+    <script src="../../searchindex.js"></script>
+  
+
+
+  </head>
+
+  <body data-default-mode="">
+
+
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
+  
+  
+    <p class="title logo__title">Warp 1.20.0</p>
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+
+
+<div class="version-switcher__container dropdown pst-js-only">
+  <button id="pst-version-switcher-button-2"
+    type="button"
+    class="version-switcher__button btn btn-sm dropdown-toggle"
+    data-bs-toggle="dropdown"
+    aria-haspopup="listbox"
+    aria-controls="pst-version-switcher-list-2"
+    aria-label="Version switcher list"
+  >
+    Choose version  <!-- this text may get changed later by javascript -->
+    <span class="caret"></span>
+  </button>
+  <div id="pst-version-switcher-list-2"
+    class="version-switcher__menu dropdown-menu list-group-flush py-0"
+    role="listbox" aria-labelledby="pst-version-switcher-button-2">
+    <!-- dropdown will be populated by javascript on page load -->
+  </div>
+</div></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+        <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/NVIDIA/warp" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-square-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://pypi.org/project/warp-lang" title="PyPI" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-python fa-lg" aria-hidden="true"></i><span class="visually-hidden">PyPI</span></a>
+        </li>
+</ul></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+    <button type="button" class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page" aria-expanded="false" aria-controls="pst-secondary-sidebar-modal">
+      <span class="fa-solid fa-outdent"></span>
+    </button>
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
+  
+  
+    <p class="title logo__title">Warp 1.20.0</p>
+  
+</a>
+
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+
+
+<div class="version-switcher__container dropdown pst-js-only">
+  <button id="pst-version-switcher-button-3"
+    type="button"
+    class="version-switcher__button btn btn-sm dropdown-toggle"
+    data-bs-toggle="dropdown"
+    aria-haspopup="listbox"
+    aria-controls="pst-version-switcher-list-3"
+    aria-label="Version switcher list"
+  >
+    Choose version  <!-- this text may get changed later by javascript -->
+    <span class="caret"></span>
+  </button>
+  <div id="pst-version-switcher-list-3"
+    class="version-switcher__menu dropdown-menu list-group-flush py-0"
+    role="listbox" aria-labelledby="pst-version-switcher-button-3">
+    <!-- dropdown will be populated by javascript on page load -->
+  </div>
+</div></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+          <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/NVIDIA/warp" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-square-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://pypi.org/project/warp-lang" title="PyPI" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-python fa-lg" aria-hidden="true"></i><span class="visually-hidden">PyPI</span></a>
+        </li>
+</ul></div>
+        
+      </div>
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+
+
+<nav class="bd-docs-nav bd-links"
+     aria-label="Table of Contents">
+  <p class="bd-links__title" role="heading" aria-level="1">Table of Contents</p>
+  <div class="bd-toc-item navbar-nav"><p aria-level="2" class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul class="current nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../compatibility.html">Compatibility &amp; Support</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basics.html">Basics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../runtime.html">Runtime</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../differentiability.html">Differentiability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../forward_mode_jets.html">Forward-mode jets</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../programming_model.html">Programming Model</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../programming_model/generics.html">Generics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../programming_model/tiles.html">Tiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../programming_model/code_generation.html">Code Generation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../programming_model/cpp_cuda_workflows.html">C++ and CUDA Workflows</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 current active has-children"><a class="reference internal" href="../interoperability.html">Interoperability</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul class="current">
+<li class="toctree-l2"><a class="reference internal" href="pytorch.html">PyTorch Interoperability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="jax.html">JAX Interoperability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="array_function_overrides.html">Array Function Overrides</a></li>
+<li class="toctree-l2 current active"><a aria-current="page" class="current reference internal" href="#">cuTile Python Interoperability</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../execution_and_performance.html">Execution and Performance</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../execution_and_performance/concurrency.html">Concurrency</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../execution_and_performance/memory_management.html">Memory Allocation and Access</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../execution_and_performance/profiling.html">Profiling</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../execution_and_performance/deterministic_execution.html">Deterministic Execution</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../execution_and_performance/reducing_compilation_and_startup_time.html">Reducing Compilation and Startup Time</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../configuration.html">Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../debugging.html">Debugging</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../limitations.html">Limitations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../faq.html">FAQ</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Language Reference</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../../language_reference/builtins.html">Built-Ins</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">API Reference</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp.html">warp</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_autograd.html">warp.autograd</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_config.html">warp.config</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_experimental.html">warp.experimental</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_fem.html">warp.fem</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_geometry.html">warp.geometry</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_optim.html">warp.optim</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_render.html">warp.render</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_sparse.html">warp.sparse</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_types.html">warp.types</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api_reference/warp_utils.html">warp.utils</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Domain Modules</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../../domain_modules/sparse.html">Sparse Matrices</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../domain_modules/fem.html">FEM Toolkit</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../domain_modules/render.html">Rendering</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Project</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../../project/contribution_guide.html">Contributing to Warp</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../project/publications.html">Publications using Warp</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../project/changelog.html">Changelog</a></li>
+</ul>
+</div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+  </div>
+
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item">
+
+<nav aria-label="Breadcrumb" class="d-print-none">
+  <ul class="bd-breadcrumbs">
+    
+    <li class="breadcrumb-item breadcrumb-home">
+      <a href="../../index.html" class="nav-link" aria-label="Home">
+        <i class="fa-solid fa-house"></i>
+      </a>
+    </li>
+    
+    <li class="breadcrumb-item"><a href="../interoperability.html" class="nav-link">Interoperability</a></li>
+    
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">cuTile Python Interoperability</span></li>
+  </ul>
+</nav>
+</div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+
+
+<div class="d-flex justify-content-end w-100">
+  <div class="btn-group copy-page-source pst-js-only" data-page-source-control role="group" aria-label="Page source">
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-secondary"
+      data-copy-page-source
+      data-page-source-url="../../_sources/user_guide/interoperability/cutile.rst.txt"
+      disabled
+    >
+      <i class="fa-solid fa-copy" aria-hidden="true"></i>
+      <span data-copy-page-source-label>Copy source</span>
+    </button>
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split"
+      data-bs-toggle="dropdown"
+      aria-expanded="false"
+    >
+      <span class="visually-hidden">Page source options</span>
+    </button>
+    <ul class="dropdown-menu dropdown-menu-end">
+      <li>
+        <a class="dropdown-item" href="../../_sources/user_guide/interoperability/cutile.rst.txt">
+          <i class="fa-solid fa-file-code" aria-hidden="true"></i>
+          View source
+        </a>
+      </li>
+    </ul>
+    <span class="visually-hidden" role="status" aria-live="polite" data-copy-page-source-status></span>
+  </div>
+  <noscript>
+    <a href="../../_sources/user_guide/interoperability/cutile.rst.txt">
+      <i class="fa-solid fa-file-code" aria-hidden="true"></i> View source
+    </a>
+  </noscript>
+</div>
+</div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="cutile-python-interoperability">
+<span id="cutile-interop"></span><h1>cuTile Python Interoperability<a class="headerlink" href="#cutile-python-interoperability" title="Link to this heading">#</a></h1>
+<div class="versionadded">
+<p><span class="versionmodified added">Added in version 1.20.0.</span></p>
+</div>
+<div class="admonition-experimental admonition">
+<p class="admonition-title">Experimental</p>
+<p>The cuTile interop API is experimental and may change without a formal deprecation cycle.
+It builds on cuTile preview interfaces that may change between CUDA Toolkit and cuTile Python releases.</p>
+</div>
+<section id="introduction">
+<h2>Introduction<a class="headerlink" href="#introduction" title="Link to this heading">#</a></h2>
+<p><a class="reference internal" href="../../api_reference/_generated/warp.experimental.cutile.export_func.html#warp.experimental.cutile.export_func" title="warp.experimental.cutile.export_func"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.experimental.cutile.export_func()</span></code></a> makes a <code class="docutils literal notranslate"><span class="pre">&#64;wp.func</span></code> callable from kernels written in
+<a class="reference external" href="https://docs.nvidia.com/cuda/cutile-python/">cuTile Python</a>.
+Inside a <a class="reference external" href="https://docs.nvidia.com/cuda/cutile-python/execution.html#cuda.tile.kernel" title="(in cuTile Python)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">&#64;ct.kernel</span></code></a>, calling the exported function on tiles
+runs the Warp function once per tile element and returns the results as a tile.
+The Warp function can use Warp’s <a class="reference internal" href="../../language_reference/builtins.html"><span class="doc">built-in functions</span></a>,
+such as mesh and BVH queries, volume sampling, and noise.
+<a class="reference internal" href="#supported-types-and-limitations">Supported Types and Limitations</a> lists the exceptions.</p>
+<p>For cuTile users, the bridge adds per-element operations that cuTile has no equivalent for,
+such as signed distances, ray casts, and closest points against a triangle mesh.
+A typical use is computing network inputs or training labels inside the tile kernel that consumes them,
+for example signed distances to a mesh.</p>
+<p>For Warp users, Warp’s own <a class="reference internal" href="../programming_model/tiles.html"><span class="doc">tile programming model</span></a>
+already combines block-cooperative tile operations with the rest of Warp’s built-in functions in one kernel,
+and its tile matrix multiplies run on Tensor Cores.
+Warp tiles also support automatic differentiation, CPU execution, and Turing GPUs,
+and they need no compiler beyond Warp itself.
+Kernels that use this bridge are forward-only, need a compute capability 8.0 or newer GPU,
+and need the CUDA Toolkit 13.5 <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> compiler (see <a class="reference internal" href="#requirements">Requirements</a>).
+Prefer Warp tiles for new Warp code,
+and use this bridge when the tile code is written in cuTile Python,
+for example to call Warp from an existing cuTile kernel.</p>
+<p>See the <a class="reference internal" href="../../api_reference/warp_experimental_cutile.html"><span class="doc">API reference</span></a> for the full signatures.</p>
+</section>
+<section id="requirements">
+<h2>Requirements<a class="headerlink" href="#requirements" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p>A GPU and driver supported by cuTile Python: compute capability 8.0 or newer and an R580 or newer driver
+(see the cuTile <a class="reference external" href="https://docs.nvidia.com/cuda/cutile-python/quickstart.html#quickstart-prereqs" title="(in cuTile Python)"><span class="xref std std-ref">prerequisites</span></a>).</p></li>
+<li><p>A CUDA 13 build of Warp, such as the default PyPI wheel.</p></li>
+<li><p>cuTile Python 1.8.1 or newer and the <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> compiler from CUDA Toolkit 13.5.</p></li>
+</ul>
+<p>The <code class="docutils literal notranslate"><span class="pre">cutile</span></code> extra installs cuTile Python and <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> along with Warp:</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">pip install "warp-lang[cutile]"</span>
+</pre></div>
+</div>
+<p>To install the same packages without the extra:</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">pip install warp-lang "cuda-tile-preview&gt;=1.8.1" "nvidia-cuda-tileiras==13.5.*" "nvidia-cuda-nvcc==13.5.*" "nvidia-nvvm==13.5.*" "nvidia-cuda-crt==13.5.*" "nvidia-nvjitlink&gt;=13.5,&lt;14"</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">cuda-tile-preview</span></code> provides the preview interface that the bridge uses and installs the matching <code class="docutils literal notranslate"><span class="pre">cuda-tile</span></code>.
+The <code class="docutils literal notranslate"><span class="pre">nvidia-*</span></code> packages provide <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> and the CUDA 13.5 components it runs,
+such as <code class="docutils literal notranslate"><span class="pre">ptxas</span></code>, libNVVM, and nvJitLink.</p>
+<p>If PyTorch or JAX share the environment:</p>
+<ul class="simple">
+<li><p>Install the <code class="docutils literal notranslate"><span class="pre">nvidia-*</span></code> packages above rather than <code class="docutils literal notranslate"><span class="pre">cuda-tile[tileiras]</span></code>.
+That extra installs <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> through the <code class="docutils literal notranslate"><span class="pre">cuda-toolkit</span></code> metapackage.
+PyTorch’s CUDA 13 wheels pin that metapackage to an earlier release,
+so the install either fails to resolve or gets a <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> older than 13.5.</p></li>
+<li><p>Install JAX into the same environment as cuTile Python.
+cuTile Python looks for the pip <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> only in the first <code class="docutils literal notranslate"><span class="pre">nvidia/cu13</span></code> directory on the Python path,
+so a layered environment such as <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">run</span> <span class="pre">--with</span> <span class="pre">&quot;jax[cuda13]&quot;</span></code> can hide it.</p></li>
+</ul>
+<p>A CUDA Toolkit 13.5 installation can supply <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> instead
+when no <code class="docutils literal notranslate"><span class="pre">nvidia-cuda-tileiras</span></code> package is installed
+and the toolkit’s <code class="docutils literal notranslate"><span class="pre">bin</span></code> directory comes before other CUDA toolkits on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>.
+Warp and cuTile Python both use a pip-installed <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> of any release before one on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>.</p>
+</section>
+<section id="quick-start">
+<h2>Quick Start<a class="headerlink" href="#quick-start" title="Link to this heading">#</a></h2>
+<p>The following example computes the signed distance from points to a triangle mesh inside a cuTile kernel,
+using a BVH closest-point query that cuTile has no operation for:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">cuda.tile</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">ct</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">warp.experimental.cutile</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wpct</span>
+
+<span class="n">TILE_SIZE</span> <span class="o">=</span> <span class="mi">128</span>
+
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mesh_sdf</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="n">query</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_query_point_sign_normal</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="mf">1.0e6</span><span class="p">)</span>
+    <span class="n">closest</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_eval_position</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">query</span><span class="o">.</span><span class="n">face</span><span class="p">,</span> <span class="n">query</span><span class="o">.</span><span class="n">u</span><span class="p">,</span> <span class="n">query</span><span class="o">.</span><span class="n">v</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">query</span><span class="o">.</span><span class="n">sign</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">length</span><span class="p">(</span><span class="n">p</span> <span class="o">-</span> <span class="n">closest</span><span class="p">)</span>
+
+
+<span class="n">wp_mesh_sdf</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">mesh_sdf</span><span class="p">)</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mesh_sdf_cutile_kernel</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">:</span> <span class="n">ct</span><span class="o">.</span><span class="n">Constant</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span> <span class="n">points</span><span class="p">,</span> <span class="n">sdf</span><span class="p">):</span>
+    <span class="n">bid</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">bid</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">distances</span> <span class="o">=</span> <span class="n">wp_mesh_sdf</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,)))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">sdf</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,),</span> <span class="n">distances</span><span class="p">)</span>
+
+
+<span class="c1"># a closed triangle mesh: the unit tetrahedron</span>
+<span class="n">mesh</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">(</span>
+    <span class="n">points</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">),</span>
+    <span class="n">indices</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">int</span><span class="p">),</span>
+<span class="p">)</span>
+
+<span class="n">num_points</span> <span class="o">=</span> <span class="mi">1024</span>
+<span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">42</span><span class="p">)</span>
+<span class="n">points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">rng</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="o">-</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">1.5</span><span class="p">,</span> <span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="mi">4</span><span class="p">)),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>  <span class="c1"># x, y, z, unused</span>
+<span class="n">sdf</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span> <span class="p">(</span><span class="n">num_points</span> <span class="o">//</span> <span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">mesh_sdf_cutile_kernel</span><span class="p">,</span> <span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">sdf</span><span class="p">)</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">sdf</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">4</span><span class="p">])</span>
+</pre></div>
+</div>
+<p>Each call to <code class="docutils literal notranslate"><span class="pre">wp_mesh_sdf</span></code> runs <code class="docutils literal notranslate"><span class="pre">mesh_sdf</span></code> once for each of the <code class="docutils literal notranslate"><span class="pre">TILE_SIZE</span></code> points in the tile
+and returns a tile of <code class="docutils literal notranslate"><span class="pre">TILE_SIZE</span></code> distances.
+The mesh id is a single value shared by every point.
+It is a <a class="reference external" href="https://docs.nvidia.com/cuda/cutile-python/execution.html#cuda.tile.Constant" title="(in cuTile Python)"><code class="xref py py-data docutils literal notranslate"><span class="pre">ct.Constant[int]</span></code></a> kernel parameter
+because the id is 64-bit and cuTile’s runtime scalar parameters are 32-bit.
+A <code class="docutils literal notranslate"><span class="pre">wp.vec3</span></code> operand takes four elements of the tile per point, so the points are stored padded to four components.
+<a class="reference external" href="https://docs.nvidia.com/cuda/cutile-python/execution.html#cuda.tile.launch" title="(in cuTile Python)"><code class="xref py py-func docutils literal notranslate"><span class="pre">ct.launch()</span></code></a> accepts Warp arrays directly,
+and launching on Warp’s stream orders the kernel with other Warp work.
+<a class="reference internal" href="#calling-convention">Calling Convention</a> gives the rules for every parameter type.</p>
+<p>For a larger program, <a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.20/warp/examples/interop/example_cutile_neural_sdf.py">example_cutile_neural_sdf.py</a>
+trains a neural signed-distance field of the Stanford bunny.
+Each training step launches one cuTile kernel that computes ground-truth distances with the same mesh query,
+evaluates the MLP with cuTile matrix multiplies, and reduces the loss.</p>
+</section>
+<section id="calling-convention">
+<h2>Calling Convention<a class="headerlink" href="#calling-convention" title="Link to this heading">#</a></h2>
+<p>Call <a class="reference internal" href="../../api_reference/_generated/warp.experimental.cutile.export_func.html#warp.experimental.cutile.export_func" title="warp.experimental.cutile.export_func"><code class="xref py py-func docutils literal notranslate"><span class="pre">export_func()</span></code></a> on each <code class="docutils literal notranslate"><span class="pre">&#64;wp.func</span></code> that a cuTile kernel calls,
+and call the object it returns inside the kernel with one argument per Warp parameter.
+A call takes tiles of <code class="docutils literal notranslate"><span class="pre">TILE_SIZE</span></code> elements, runs the Warp function once per element,
+and returns the <code class="docutils literal notranslate"><span class="pre">TILE_SIZE</span></code> results as one tile.
+By default the invocations are independent, like the threads of a <a class="reference internal" href="../../api_reference/_generated/warp.launch_function.html#warp.launch" title="warp.launch"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.launch()</span></code></a>;
+<a class="reference internal" href="#block-cooperative-functions">Block-Cooperative Functions</a> describes functions that use Warp’s block-cooperative tile operations.</p>
+<p>The examples on the rest of this page continue the Quick Start.
+They reuse its imports, <code class="docutils literal notranslate"><span class="pre">TILE_SIZE</span></code>, <code class="docutils literal notranslate"><span class="pre">rng</span></code>, <code class="docutils literal notranslate"><span class="pre">mesh</span></code>, <code class="docutils literal notranslate"><span class="pre">num_points</span></code>, and <code class="docutils literal notranslate"><span class="pre">points</span></code>,
+and each one runs when appended to it.
+This one displaces each point by procedural noise:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">noise_displacement</span><span class="p">(</span><span class="n">p</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">frequency</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">amplitude</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">amplitude</span> <span class="o">*</span> <span class="n">wp</span><span class="o">.</span><span class="n">noise</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">rand_init</span><span class="p">(</span><span class="mi">42</span><span class="p">),</span> <span class="n">p</span> <span class="o">*</span> <span class="n">frequency</span><span class="p">)</span>
+
+
+<span class="n">wp_noise_displacement</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">noise_displacement</span><span class="p">)</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">displacement_cutile_kernel</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">amplitudes</span><span class="p">,</span> <span class="n">displacement</span><span class="p">):</span>
+    <span class="n">bid</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">bid</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">amplitude_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">amplitudes</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,))</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">wp_noise_displacement</span><span class="p">(</span>
+        <span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,)),</span> <span class="n">frequency</span><span class="o">=</span><span class="mf">4.0</span><span class="p">,</span> <span class="n">amplitude</span><span class="o">=</span><span class="n">amplitude_tile</span>
+    <span class="p">)</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">displacement</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,),</span> <span class="n">result</span><span class="p">)</span>
+
+
+<span class="n">amplitudes</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">rng</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">,</span> <span class="n">num_points</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">displacement</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">num_points</span> <span class="o">//</span> <span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+    <span class="n">displacement_cutile_kernel</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">amplitudes</span><span class="p">,</span> <span class="n">displacement</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<section id="tile-length">
+<h3>Tile Length<a class="headerlink" href="#tile-length" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">TILE_SIZE</span></code> is the number of elements in the tiles passed to a call,
+and so the number of times the Warp function runs.
+Any power of two from 32 to 1024 works, and calls in the same kernel can use different lengths;
+<a class="reference internal" href="#when-to-set-num-worker-warps">When to Set num_worker_warps</a> covers the cases that fix or bound it.
+The tile length is independent of the kernel’s <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code>:
+cuTile distributes the invocations over however many worker threads the kernel has.
+This kernel calls the same function on 128 points and then on 32:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mixed_lengths_cutile_kernel</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">displacement_128</span><span class="p">,</span> <span class="n">displacement_32</span><span class="p">):</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="mi">128</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">displacement_128</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_noise_displacement</span><span class="p">(</span><span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="mi">128</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,)),</span> <span class="mf">4.0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">))</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="mi">32</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">displacement_32</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_noise_displacement</span><span class="p">(</span><span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="mi">32</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,)),</span> <span class="mf">4.0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">))</span>
+
+
+<span class="n">displacement_128</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">128</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">displacement_32</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">32</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">mixed_lengths_cutile_kernel</span><span class="p">,</span> <span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">displacement_128</span><span class="p">,</span> <span class="n">displacement_32</span><span class="p">)</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="operands">
+<h3>Operands<a class="headerlink" href="#operands" title="Link to this heading">#</a></h3>
+<p>Each argument is either <em>per-invocation</em> or <em>shared</em>, and the call tells the two apart by what you pass.
+A per-invocation argument is a rank-1 tile with one value per invocation: shape <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE,)</span></code> for a scalar,
+or <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">width,)</span></code> for a vector, matrix, quaternion, or transform,
+where <code class="docutils literal notranslate"><span class="pre">width</span></code> is the component count rounded up to a power of two (<code class="docutils literal notranslate"><span class="pre">wp.vec3</span></code> becomes 4).
+Every per-invocation argument in one call must describe the same number of invocations,
+so their tiles share <code class="docutils literal notranslate"><span class="pre">TILE_SIZE</span></code>; a mismatch is reported when the kernel is traced.
+A shared argument is one value that every invocation reads.
+For a scalar, pass a plain Python number, a <code class="docutils literal notranslate"><span class="pre">ct.Constant</span></code> kernel parameter such as <code class="docutils literal notranslate"><span class="pre">mesh_id</span></code> in the Quick Start,
+or a runtime kernel parameter.
+For a vector, matrix, or struct, pass one <code class="docutils literal notranslate"><span class="pre">(width,)</span></code> tile.
+Arrays are always shared; structs and opaque ids usually are.
+In <code class="docutils literal notranslate"><span class="pre">displacement_cutile_kernel</span></code>, the point and amplitude tiles are per-invocation,
+and <code class="docutils literal notranslate"><span class="pre">frequency=4.0</span></code> is shared.</p>
+<p>Get the <code class="docutils literal notranslate"><span class="pre">width</span></code> factor right for vector, matrix, quaternion, and transform operands.
+A <code class="docutils literal notranslate"><span class="pre">wp.vec3</span></code> operand for 128 invocations must be a <code class="docutils literal notranslate"><span class="pre">(512,)</span></code> tile (128 × 4).
+A <code class="docutils literal notranslate"><span class="pre">(128,)</span></code> tile passed by mistake is read as 32 invocations of 4 components each (128 = 32 × 4).
+Unless a scalar operand fixes the tile length at 128, the call then runs 32 times without an error.
+A length that is not a supported tile length times <code class="docutils literal notranslate"><span class="pre">width</span></code> raises an error when the kernel is traced.</p>
+<p>Arguments are passed positionally or by Warp parameter name.
+When cuTile traces the kernel, it reports call-site mistakes
+such as a wrong rank, tile length, or element type, or a value of the wrong kind.
+The <code class="docutils literal notranslate"><span class="pre">StaticAssertionError</span></code> names the function and the parameter.</p>
+</section>
+<section id="operands-by-parameter-type">
+<h3>Operands by Parameter Type<a class="headerlink" href="#operands-by-parameter-type" title="Link to this heading">#</a></h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<colgroup>
+<col style="width: 35.0%" />
+<col style="width: 65.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Warp parameter type</p></th>
+<th class="head"><p>What to pass</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Scalar (<code class="docutils literal notranslate"><span class="pre">int8</span></code> … <code class="docutils literal notranslate"><span class="pre">uint64</span></code>, <code class="docutils literal notranslate"><span class="pre">float32</span></code>, <code class="docutils literal notranslate"><span class="pre">float64</span></code>)</p></td>
+<td><p>A <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE,)</span></code> tile, or a plain number to share one value</p></td>
+</tr>
+<tr class="row-odd"><td><p>Vector / matrix / quaternion / transform</p></td>
+<td><p>A flat <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">width,)</span></code> tile, or a <code class="docutils literal notranslate"><span class="pre">(width,)</span></code> tile to share one value</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">&#64;wp.struct</span></code> struct</p></td>
+<td><p>An <code class="docutils literal notranslate"><span class="pre">int32</span></code> tile of the struct’s padded bytes from <a class="reference internal" href="../../api_reference/_generated/warp.experimental.cutile.encode_struct.html#warp.experimental.cutile.encode_struct" title="warp.experimental.cutile.encode_struct"><code class="xref py py-func docutils literal notranslate"><span class="pre">encode_struct()</span></code></a>:
+<code class="docutils literal notranslate"><span class="pre">(words,)</span></code> to share one struct (the usual case), or <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">words,)</span></code> per invocation,
+where <code class="docutils literal notranslate"><span class="pre">words</span></code> is the length of the array <code class="docutils literal notranslate"><span class="pre">encode_struct</span></code> returns</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">wp.array</span></code></p></td>
+<td><p>The <code class="docutils literal notranslate"><span class="pre">(address,</span> <span class="pre">size,</span> <span class="pre">...)</span></code> tuple of plain values from <a class="reference internal" href="../../api_reference/_generated/warp.experimental.cutile.array_pointer_args.html#warp.experimental.cutile.array_pointer_args" title="warp.experimental.cutile.array_pointer_args"><code class="xref py py-func docutils literal notranslate"><span class="pre">array_pointer_args()</span></code></a>;
+always shared</p></td>
+</tr>
+<tr class="row-even"><td><p>Opaque ids (<code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> mesh, BVH, hash-grid, and volume ids)</p></td>
+<td><p>The id as a plain value, shared</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The Quick Start passes an id, and <code class="docutils literal notranslate"><span class="pre">displacement_cutile_kernel</span></code> passes a vector and scalars.
+This example shares one struct with every point:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">struct</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">SphereFalloff</span><span class="p">:</span>
+    <span class="n">center</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span>
+    <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span>
+
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">falloff_weight</span><span class="p">(</span><span class="n">falloff</span><span class="p">:</span> <span class="n">SphereFalloff</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">wp</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">wp</span><span class="o">.</span><span class="n">length</span><span class="p">(</span><span class="n">p</span> <span class="o">-</span> <span class="n">falloff</span><span class="o">.</span><span class="n">center</span><span class="p">)</span> <span class="o">/</span> <span class="n">falloff</span><span class="o">.</span><span class="n">radius</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
+
+
+<span class="n">wp_falloff_weight</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">falloff_weight</span><span class="p">)</span>
+
+<span class="n">falloff</span> <span class="o">=</span> <span class="n">SphereFalloff</span><span class="p">()</span>
+<span class="n">falloff</span><span class="o">.</span><span class="n">center</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
+<span class="n">falloff</span><span class="o">.</span><span class="n">radius</span> <span class="o">=</span> <span class="mf">0.25</span>
+<span class="n">falloff_words</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">wpct</span><span class="o">.</span><span class="n">encode_struct</span><span class="p">(</span><span class="n">falloff</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+<span class="n">NUM_FALLOFF_WORDS</span> <span class="o">=</span> <span class="n">falloff_words</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">falloff_weight_cutile_kernel</span><span class="p">(</span><span class="n">falloff_words</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">weights</span><span class="p">):</span>
+    <span class="n">bid</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">bid</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">falloff_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">falloff_words</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">NUM_FALLOFF_WORDS</span><span class="p">,))</span>  <span class="c1"># one struct for every point</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">weights</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,),</span> <span class="n">wp_falloff_weight</span><span class="p">(</span><span class="n">falloff_tile</span><span class="p">,</span> <span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,))))</span>
+
+
+<span class="n">weights</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">num_points</span> <span class="o">//</span> <span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+    <span class="n">falloff_weight_cutile_kernel</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">falloff_words</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">weights</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>All tiles are rank-1, so multi-dimensional data is flattened with <code class="docutils literal notranslate"><span class="pre">ct.reshape</span></code> at the call site,
+and host data for vectors and matrices is stored padded to <code class="docutils literal notranslate"><span class="pre">width</span></code>.
+When loading 64-bit ids or pointers from an array yourself, load them as <code class="docutils literal notranslate"><span class="pre">int64</span></code> tiles.
+Tile IR has no unsigned dtypes, and the bits pass through unchanged.</p>
+<p>Ids and array addresses passed as plain values must be <code class="docutils literal notranslate"><span class="pre">ct.Constant[int]</span></code> kernel parameters:
+cuTile’s runtime scalar parameters are 32-bit.
+A constant specializes the kernel,
+so cuTile compiles and caches a separate kernel variant for every distinct id or address.
+Reuse meshes and arrays across launches where you can.
+Small shared scalars such as a count or a weight may be ordinary runtime parameters.</p>
+<p>A <code class="docutils literal notranslate"><span class="pre">wp.array</span></code> parameter is not copied into a tile.
+The kernel passes the array’s address and sizes to the Warp function as one tuple,
+and the function reads, writes, and runs atomics on the array’s memory in place.
+Multidimensional arrays follow the same pattern
+with one more size value per dimension (a <code class="docutils literal notranslate"><span class="pre">wp.array2d</span></code> parameter takes <code class="docutils literal notranslate"><span class="pre">(ptr,</span> <span class="pre">rows,</span> <span class="pre">cols)</span></code>).
+On the host, <a class="reference internal" href="../../api_reference/_generated/warp.experimental.cutile.array_pointer_args.html#warp.experimental.cutile.array_pointer_args" title="warp.experimental.cutile.array_pointer_args"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.experimental.cutile.array_pointer_args()</span></code></a> supplies the address and size values:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">gather_scale</span><span class="p">(</span><span class="n">data</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">i</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">scale</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">*</span> <span class="n">scale</span>
+
+
+<span class="n">wp_gather_scale</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">gather_scale</span><span class="p">)</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">gather_scale_cutile_kernel</span><span class="p">(</span><span class="n">data_ptr</span><span class="p">:</span> <span class="n">ct</span><span class="o">.</span><span class="n">Constant</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span> <span class="n">data_len</span><span class="p">:</span> <span class="n">ct</span><span class="o">.</span><span class="n">Constant</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span> <span class="n">indices</span><span class="p">,</span> <span class="n">gathered</span><span class="p">):</span>
+    <span class="n">bid</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">bid</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">index_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">gathered</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,),</span> <span class="n">wp_gather_scale</span><span class="p">((</span><span class="n">data_ptr</span><span class="p">,</span> <span class="n">data_len</span><span class="p">),</span> <span class="n">index_tile</span><span class="p">,</span> <span class="mf">2.5</span><span class="p">))</span>  <span class="c1"># data[i] * 2.5</span>
+
+
+<span class="n">data</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">100</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">indices</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">rng</span><span class="o">.</span><span class="n">integers</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">100</span><span class="p">,</span> <span class="n">num_points</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+<span class="n">gathered</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">num_points</span> <span class="o">//</span> <span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+    <span class="n">gather_scale_cutile_kernel</span><span class="p">,</span>
+    <span class="p">(</span><span class="o">*</span><span class="n">wpct</span><span class="o">.</span><span class="n">array_pointer_args</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="n">indices</span><span class="p">,</span> <span class="n">gathered</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="return-value">
+<h3>Return Value<a class="headerlink" href="#return-value" title="Link to this heading">#</a></h3>
+<p>A call returns one tile: <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE,)</span></code> for a scalar and <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">width,)</span></code> for a vector or matrix.
+A struct comes back as an <code class="docutils literal notranslate"><span class="pre">int32</span></code> tile of shape <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">words,)</span></code>,
+where <code class="docutils literal notranslate"><span class="pre">words</span></code> is the length of the array <a class="reference internal" href="../../api_reference/_generated/warp.experimental.cutile.encode_struct.html#warp.experimental.cutile.encode_struct" title="warp.experimental.cutile.encode_struct"><code class="xref py py-func docutils literal notranslate"><span class="pre">encode_struct</span></code></a> returns.
+Each invocation’s leading <code class="docutils literal notranslate"><span class="pre">sizeof(struct)</span></code> bytes hold the struct, and the rest are zero.
+This function returns the closest point on the mesh as a <code class="docutils literal notranslate"><span class="pre">wp.vec3</span></code>,
+so the kernel reshapes the flat <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">4,)</span></code> result before a 2-D store:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mesh_closest_point</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">:</span>
+    <span class="n">query</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_query_point_no_sign</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="mf">1.0e6</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_eval_position</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">query</span><span class="o">.</span><span class="n">face</span><span class="p">,</span> <span class="n">query</span><span class="o">.</span><span class="n">u</span><span class="p">,</span> <span class="n">query</span><span class="o">.</span><span class="n">v</span><span class="p">)</span>
+
+
+<span class="n">wp_mesh_closest_point</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">mesh_closest_point</span><span class="p">)</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">closest_point_cutile_kernel</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">:</span> <span class="n">ct</span><span class="o">.</span><span class="n">Constant</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span> <span class="n">points</span><span class="p">,</span> <span class="n">closest_points</span><span class="p">):</span>
+    <span class="n">bid</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">bid</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">closest_tile</span> <span class="o">=</span> <span class="n">wp_mesh_closest_point</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,)))</span>  <span class="c1"># (TILE_SIZE * 4,)</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">closest_points</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">closest_tile</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">)))</span>
+
+
+<span class="n">closest_points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="n">num_points</span><span class="p">,</span> <span class="mi">4</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">num_points</span> <span class="o">//</span> <span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+    <span class="n">closest_point_cutile_kernel</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">closest_points</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="when-to-set-num-worker-warps">
+<h3>When to Set <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code><a class="headerlink" href="#when-to-set-num-worker-warps" title="Link to this heading">#</a></h3>
+<p>A function exported with the default <code class="docutils literal notranslate"><span class="pre">scope=&quot;thread&quot;</span></code> is built for every power-of-two tile length
+from 32 to 1024, so each call site picks its length through the tiles it passes.
+<code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> can usually stay at its default of 4.
+It is the same quantity as the calling kernel’s <code class="docutils literal notranslate"><span class="pre">&#64;ct.kernel(num_worker_warps=...)</span></code>.
+Three cases need it set:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<colgroup>
+<col style="width: 40.0%" />
+<col style="width: 60.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Case</p></th>
+<th class="head"><p>What <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> does</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>A call passes only shared values, so no tile carries a length</p></td>
+<td><p>Sets how many invocations that call runs; it returns a <code class="docutils literal notranslate"><span class="pre">(num_worker_warps</span> <span class="pre">*</span> <span class="pre">32,)</span></code> tile</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">scope=&quot;block&quot;</span></code> (see <a class="reference internal" href="#block-cooperative-functions">Block-Cooperative Functions</a>)</p></td>
+<td><p>Pins the block size baked into the cooperative code; must equal the calling kernel’s <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>Iterator geometry queries in kernels with more than 8 worker warps (see <a class="reference internal" href="#iterator-queries">Iterator Queries</a>)</p></td>
+<td><p>Sizes the traversal stacks; must be at least the calling kernel’s <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>At block scope the exported function is built for the single tile length <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span> <span class="pre">*</span> <span class="pre">32</span></code>.
+A kernel whose <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> differs from the value passed to <code class="docutils literal notranslate"><span class="pre">export_func</span></code>
+fails to compile with a <code class="docutils literal notranslate"><span class="pre">CompilerExecutionError</span></code> from <code class="docutils literal notranslate"><span class="pre">tileiras</span></code>.
+The block-scope and iterator-query cases have examples in their own sections.
+A call with only shared arguments runs <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span> <span class="pre">*</span> <span class="pre">32</span></code> invocations:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">add_scalars</span><span class="p">(</span><span class="n">a</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">b</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">a</span> <span class="o">+</span> <span class="n">b</span>
+
+
+<span class="n">wp_add_scalars</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">add_scalars</span><span class="p">,</span> <span class="n">num_worker_warps</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">shared_arguments_cutile_kernel</span><span class="p">(</span><span class="n">sums</span><span class="p">):</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">sums</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_add_scalars</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">))</span>  <span class="c1"># no tile operand: 2 * 32 invocations</span>
+
+
+<span class="n">sums</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="mi">32</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">shared_arguments_cutile_kernel</span><span class="p">,</span> <span class="p">(</span><span class="n">sums</span><span class="p">,))</span>
+</pre></div>
+</div>
+</section>
+</section>
+<section id="block-cooperative-functions">
+<h2>Block-Cooperative Functions<a class="headerlink" href="#block-cooperative-functions" title="Link to this heading">#</a></h2>
+<p>By default (<code class="docutils literal notranslate"><span class="pre">scope=&quot;thread&quot;</span></code>), each call performs one independent invocation of the Warp function per tile element.
+cuTile may run several invocations on one thread in turn or leave threads idle,
+so no two invocations are guaranteed to execute together, and the function must not synchronize across threads.
+Passing <code class="docutils literal notranslate"><span class="pre">scope=&quot;block&quot;</span></code> instead runs a single cooperative invocation per thread block (CTA)
+in which all worker threads participate.
+Each participating thread receives its slice of the operands, as at thread scope.
+Because the threads can cooperate, the function can use Warp’s block-cooperative built-in tile functions
+(<code class="docutils literal notranslate"><span class="pre">wp.tile_load</span></code>, <code class="docutils literal notranslate"><span class="pre">wp.tile_sum</span></code>, …).
+<code class="docutils literal notranslate"><span class="pre">tileiras</span></code> allocates the shared memory those functions need,
+and <code class="docutils literal notranslate"><span class="pre">export_func</span></code> rejects a function that needs it at <code class="docutils literal notranslate"><span class="pre">scope=&quot;thread&quot;</span></code> with an error pointing to <code class="docutils literal notranslate"><span class="pre">scope=&quot;block&quot;</span></code>.</p>
+<p>A cuTile tile cannot be passed to the Warp function as a Warp tile.
+The function builds its own tiles, usually by loading them cooperatively from a <code class="docutils literal notranslate"><span class="pre">wp.array</span></code>:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">array_block_sum</span><span class="p">(</span><span class="n">data</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">start</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tile_load</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">shape</span><span class="o">=</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">offset</span><span class="o">=</span><span class="n">start</span><span class="p">)</span>  <span class="c1"># cooperative load</span>
+    <span class="n">total</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tile_sum</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>  <span class="c1"># block-wide reduction</span>
+    <span class="k">return</span> <span class="n">total</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+
+
+<span class="n">wp_array_block_sum</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">array_block_sum</span><span class="p">,</span> <span class="n">num_worker_warps</span><span class="o">=</span><span class="n">TILE_SIZE</span> <span class="o">//</span> <span class="mi">32</span><span class="p">,</span> <span class="n">scope</span><span class="o">=</span><span class="s2">"block"</span><span class="p">)</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">num_worker_warps</span><span class="o">=</span><span class="n">TILE_SIZE</span> <span class="o">//</span> <span class="mi">32</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">array_block_sum_cutile_kernel</span><span class="p">(</span><span class="n">data_ptr</span><span class="p">:</span> <span class="n">ct</span><span class="o">.</span><span class="n">Constant</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span> <span class="n">data_len</span><span class="p">:</span> <span class="n">ct</span><span class="o">.</span><span class="n">Constant</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span> <span class="n">block_sums</span><span class="p">):</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">block_sums</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_array_block_sum</span><span class="p">((</span><span class="n">data_ptr</span><span class="p">,</span> <span class="n">data_len</span><span class="p">),</span> <span class="mi">0</span><span class="p">))</span>
+
+
+<span class="n">data</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">block_sums</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span>
+    <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+    <span class="n">array_block_sum_cutile_kernel</span><span class="p">,</span>
+    <span class="p">(</span><span class="o">*</span><span class="n">wpct</span><span class="o">.</span><span class="n">array_pointer_args</span><span class="p">(</span><span class="n">data</span><span class="p">),</span> <span class="n">block_sums</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>The call still returns a <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE,)</span></code> tile, holding one copy of the return value per participating thread.
+In this example every element holds the block-wide sum.</p>
+<p>Inside a block-scope function, <code class="docutils literal notranslate"><span class="pre">wp.tile(x)</span></code> gathers each participating thread’s <code class="docutils literal notranslate"><span class="pre">x</span></code> into one Warp tile.
+That is how per-invocation operands enter a block-wide computation.</p>
+</section>
+<section id="geometry-queries">
+<h2>Geometry Queries<a class="headerlink" href="#geometry-queries" title="Link to this heading">#</a></h2>
+<p>Exported functions can use Warp’s mesh, BVH, hash-grid, and volume queries, as <code class="docutils literal notranslate"><span class="pre">mesh_sdf</span></code> in the Quick Start does.
+Iterator queries and block-cooperative tiled queries have extra requirements.</p>
+<section id="iterator-queries">
+<h3>Iterator Queries<a class="headerlink" href="#iterator-queries" title="Link to this heading">#</a></h3>
+<p>Iterator queries (<code class="docutils literal notranslate"><span class="pre">wp.mesh_query_aabb</span></code>, <code class="docutils literal notranslate"><span class="pre">wp.mesh_query_sphere</span></code>, <code class="docutils literal notranslate"><span class="pre">wp.bvh_query_*</span></code>)
+keep per-thread traversal stacks in shared memory, sized for a block of 8 worker warps by default.
+A kernel with more worker warps needs the function exported with at least its <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code>:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mesh_aabb_count</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+    <span class="n">half_extent</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.05</span><span class="p">,</span> <span class="mf">0.05</span><span class="p">,</span> <span class="mf">0.05</span><span class="p">)</span>
+    <span class="n">query</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_query_aabb</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">p</span> <span class="o">-</span> <span class="n">half_extent</span><span class="p">,</span> <span class="n">p</span> <span class="o">+</span> <span class="n">half_extent</span><span class="p">)</span>
+    <span class="n">count</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">face</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="k">while</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_query_aabb_next</span><span class="p">(</span><span class="n">query</span><span class="p">,</span> <span class="n">face</span><span class="p">):</span>
+        <span class="n">count</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="k">return</span> <span class="n">count</span>
+
+
+<span class="n">wp_mesh_aabb_count</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">mesh_aabb_count</span><span class="p">)</span>  <span class="c1"># kernels of up to 8 warps</span>
+<span class="n">wp_mesh_aabb_count_16_warps</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">mesh_aabb_count</span><span class="p">,</span> <span class="n">num_worker_warps</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>  <span class="c1"># 16-warp kernels</span>
+
+
+<span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">num_worker_warps</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mesh_aabb_count_cutile_kernel</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">:</span> <span class="n">ct</span><span class="o">.</span><span class="n">Constant</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span> <span class="n">points</span><span class="p">,</span> <span class="n">counts</span><span class="p">):</span>
+    <span class="n">bid</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">bid</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">point_tile</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+    <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="p">(</span><span class="n">bid</span><span class="p">,),</span> <span class="n">wp_mesh_aabb_count_16_warps</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">ct</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">point_tile</span><span class="p">,</span> <span class="p">(</span><span class="n">TILE_SIZE</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,))))</span>
+
+
+<span class="n">counts</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+<span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">num_points</span> <span class="o">//</span> <span class="n">TILE_SIZE</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+    <span class="n">mesh_aabb_count_cutile_kernel</span><span class="p">,</span>
+    <span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">counts</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> is a lower bound on the kernel’s compiled block, which can be larger;
+a block that exceeds the capacity the function was exported for traps.
+This is a known limitation of thread-scope iterator queries.
+A trap is a sticky device fault:
+the launch fails with a CUDA error (typically <code class="docutils literal notranslate"><span class="pre">an</span> <span class="pre">illegal</span> <span class="pre">instruction</span> <span class="pre">was</span> <span class="pre">encountered</span></code>),
+the CUDA context is unusable afterwards, and the process has to be restarted.
+Export the function with a larger <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> to fix it.
+The cost is 128 bytes per thread per query family (mesh or BVH), so a 32-warp block needs 128 KiB per family;
+<code class="docutils literal notranslate"><span class="pre">export_func</span></code> rejects a function whose scratch would exceed the GPU’s per-block shared memory.
+Mesh and BVH queries use separate stacks, so nesting one inside the other is safe.
+At <code class="docutils literal notranslate"><span class="pre">scope=&quot;block&quot;</span></code> the stacks are sized to the pinned block exactly.</p>
+</section>
+<section id="block-cooperative-tiled-queries">
+<h3>Block-Cooperative Tiled Queries<a class="headerlink" href="#block-cooperative-tiled-queries" title="Link to this heading">#</a></h3>
+<p>Block-cooperative tiled queries (<code class="docutils literal notranslate"><span class="pre">wp.tile_mesh_query_*</span></code>, <code class="docutils literal notranslate"><span class="pre">wp.tile_bvh_query_*</span></code>)
+traverse with the whole block and keep block-sized result buffers in static shared memory,
+so they are accepted only at <code class="docutils literal notranslate"><span class="pre">scope=&quot;block&quot;</span></code>;
+that memory is in addition to what cuTile plans for the kernel.</p>
+</section>
+</section>
+<section id="supported-types-and-limitations">
+<h2>Supported Types and Limitations<a class="headerlink" href="#supported-types-and-limitations" title="Link to this heading">#</a></h2>
+<p>Supported parameter types are scalars, vectors, matrices, quaternions, transforms, structs,
+and contiguous <code class="docutils literal notranslate"><span class="pre">wp.array</span></code> values (not indexed arrays).
+<code class="docutils literal notranslate"><span class="pre">float16</span></code>, <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code>, and <code class="docutils literal notranslate"><span class="pre">bool</span></code> are not supported, as scalars or inside vectors and matrices.
+The function must return exactly one scalar, vector, matrix, quaternion, transform, or struct.
+The function body may call any Warp built-in function, with two exceptions:
+the block-cooperative built-in tile functions need <code class="docutils literal notranslate"><span class="pre">scope=&quot;block&quot;</span></code> (see <a class="reference internal" href="#block-cooperative-functions">Block-Cooperative Functions</a>),
+and the MathDx-accelerated built-in tile functions (<code class="docutils literal notranslate"><span class="pre">wp.tile_matmul</span></code>, <code class="docutils literal notranslate"><span class="pre">wp.tile_fft</span></code>, <code class="docutils literal notranslate"><span class="pre">wp.tile_cholesky</span></code>, …)
+compile to Warp’s portable implementations rather than the MathDx device libraries.</p>
+<p>Not currently supported:</p>
+<ul class="simple">
+<li><p>Warp tile parameters: a cuTile tile cannot be passed to a Warp function as a Warp tile
+(see <a class="reference internal" href="#block-cooperative-functions">Block-Cooperative Functions</a>).</p></li>
+<li><p>Stateful query objects across calls (e.g. <code class="docutils literal notranslate"><span class="pre">wp.mesh_query_aabb</span></code> iterators):
+the whole query loop must live inside a single <code class="docutils literal notranslate"><span class="pre">&#64;wp.func</span></code> call.</p></li>
+<li><p>Functions with more than one overload, including generic (<code class="docutils literal notranslate"><span class="pre">Any</span></code>-typed)
+parameters: <code class="docutils literal notranslate"><span class="pre">export_func</span></code> needs a single concrete signature.</p></li>
+<li><p>Default parameter values: <code class="docutils literal notranslate"><span class="pre">export_func</span></code> rejects a function with defaults;
+every parameter is passed at the call site.</p></li>
+<li><p>Automatic differentiation: the exported function is forward-only, and cuTile has no autodiff to drive adjoints.
+Explicit <code class="docutils literal notranslate"><span class="pre">wp.grad()</span></code> calls inside the function do work, since they are part of its forward computation.</p></li>
+<li><p>API capture (APIC) save/load: <code class="docutils literal notranslate"><span class="pre">ct.launch()</span></code> is not a Warp API call,
+so a cuTile kernel that calls Warp functions is not recorded into a <code class="docutils literal notranslate"><span class="pre">.wrp</span></code> capture
+and a saved/loaded replay omits it silently.</p></li>
+<li><p>Wide shared operands: sharing a value costs nothing for operands of up to 64 <code class="docutils literal notranslate"><span class="pre">int32</span></code> words
+(<code class="docutils literal notranslate"><span class="pre">mat44</span></code>, 6x6 matrices, structs of up to 16 <code class="docutils literal notranslate"><span class="pre">vec4</span></code> fields).
+Wider shared operands can run several times slower at small tile lengths;
+keep shared structs small, or pass large data as an array.</p></li>
+</ul>
+<p>A function called only for its side effects still needs a return value, so give it a dummy scalar return.
+For example, a function that only calls <code class="docutils literal notranslate"><span class="pre">wp.atomic_add()</span></code> on a <code class="docutils literal notranslate"><span class="pre">wp.array</span></code> can return <code class="docutils literal notranslate"><span class="pre">0.0</span></code>.
+The call runs even if the kernel drops its returned tile:
+<code class="docutils literal notranslate"><span class="pre">tileiras</span></code> never removes a call to an exported function, because it assumes the call may read or write memory.</p>
+</section>
+<section id="compilation-and-caching">
+<h2>Compilation and Caching<a class="headerlink" href="#compilation-and-caching" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">export_func</span></code> compiles the function when it is called and caches the result on disk in the Warp kernel cache.
+Exporting the same function again reuses the cached result, even in a new process.
+One thread-scope build covers every tile length.
+Each target architecture, each scope, and each <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> value that changes the build
+(block scope, or iterator queries above 8 warps) is a separate build.</p>
+<p>The function is compiled with the options set on its Warp module by <a class="reference internal" href="../../api_reference/_generated/warp.set_module_options.html#warp.set_module_options" title="warp.set_module_options"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.set_module_options()</span></code></a>:
+<code class="docutils literal notranslate"><span class="pre">mode</span></code>, <code class="docutils literal notranslate"><span class="pre">optimization_level</span></code>, <code class="docutils literal notranslate"><span class="pre">fast_math</span></code>, <code class="docutils literal notranslate"><span class="pre">lineinfo</span></code>,
+and the CUDA preamble, include directories, and build dependencies in <code class="docutils literal notranslate"><span class="pre">extra_build_options</span></code>.
+It also honors the global <code class="docutils literal notranslate"><span class="pre">warp.config.verify_fp</span></code>.
+It therefore computes what the same <code class="docutils literal notranslate"><span class="pre">&#64;wp.func</span></code> computes under <a class="reference internal" href="../../api_reference/_generated/warp.launch_function.html#warp.launch" title="warp.launch"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.launch()</span></code></a>,
+including through <code class="docutils literal notranslate"><span class="pre">wp.func_native</span></code> dependencies that rely on the preamble.
+Geometry queries and built-in tile functions are recognized only in Warp code and in <code class="docutils literal notranslate"><span class="pre">wp.func_native</span></code> snippet text.
+A call inside a header that a snippet includes is not seen, and the shared memory it needs is not reserved,
+so keep such calls in the Warp function or in the snippet itself.
+The exported function targets the architecture of <code class="docutils literal notranslate"><span class="pre">device</span></code>,
+which defaults to the current Warp device (<a class="reference internal" href="../../api_reference/_generated/warp.get_device.html#warp.get_device" title="warp.get_device"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.get_device()</span></code></a>).
+Two options do not carry over fully.
+<code class="docutils literal notranslate"><span class="pre">export_func</span></code> forwards <code class="docutils literal notranslate"><span class="pre">fuse_fp=False</span></code> but warns that it is not guaranteed,
+because <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> decides floating-point contraction when it link-time-optimizes the calling kernel.
+Exported functions do not honor deterministic mode (<code class="docutils literal notranslate"><span class="pre">deterministic</span></code>).</p>
+<p>For inspection, the generated CUDA C++ for each function is kept beside its compiled code
+in the <code class="docutils literal notranslate"><span class="pre">cutile/</span></code> directory of the kernel cache.</p>
+<p>The cache is keyed on content, so changing the function, its Warp version, its module build options,
+or the toolchain triggers recompilation.
+If you edit Warp’s native headers or replace the <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> toolchain while a process is running,
+restart it before exporting functions again.
+Moving a function’s source file to another path causes a rebuild.
+<a class="reference internal" href="../../api_reference/_generated/warp.clear_kernel_cache.html#warp.clear_kernel_cache" title="warp.clear_kernel_cache"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.clear_kernel_cache()</span></code></a> removes the cached artifacts
+along with Warp’s other kernel-cache contents;
+a function exported before then reports its missing <code class="docutils literal notranslate"><span class="pre">.tilelib</span></code> when a new kernel traces it,
+and must be exported again.</p>
+</section>
+<section id="cuda-graph-capture">
+<h2>CUDA Graph Capture<a class="headerlink" href="#cuda-graph-capture" title="Link to this heading">#</a></h2>
+<p>A <code class="docutils literal notranslate"><span class="pre">ct.launch()</span></code> on Warp’s stream is recorded
+by <a class="reference internal" href="../../api_reference/_generated/warp.capture_begin.html#warp.capture_begin" title="warp.capture_begin"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.capture_begin()</span></code></a> / <a class="reference internal" href="../../api_reference/_generated/warp.capture_end.html#warp.capture_end" title="warp.capture_end"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.capture_end()</span></code></a> (or <a class="reference internal" href="../../api_reference/_generated/warp.ScopedCapture.html#warp.ScopedCapture" title="warp.ScopedCapture"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.ScopedCapture</span></code></a>)
+like any other stream-ordered work, and the graph replays with <a class="reference internal" href="../../api_reference/_generated/warp.capture_launch.html#warp.capture_launch" title="warp.capture_launch"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.capture_launch()</span></code></a>.
+The kernel may be compiled during capture; no warm-up launch is needed.</p>
+<p>Keep the <code class="docutils literal notranslate"><span class="pre">&#64;ct.kernel</span></code> object alive for as long as the graph is replayed.
+The graph refers to the kernel’s device code but does not keep the kernel object alive;
+once that object is garbage collected,
+replaying the graph crashes the process with a segmentation fault rather than a Python exception.
+A helper that defines the kernel locally must therefore return the kernel along with the graph
+(the exported function object itself does not need to outlive the graph):</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">func</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">scale_add</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">y</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="k">return</span> <span class="mf">2.0</span> <span class="o">*</span> <span class="n">x</span> <span class="o">+</span> <span class="n">y</span>
+
+
+<span class="n">wp_scale_add</span> <span class="o">=</span> <span class="n">wpct</span><span class="o">.</span><span class="n">export_func</span><span class="p">(</span><span class="n">scale_add</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">capture_scale_add</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="n">ys</span><span class="p">,</span> <span class="n">results</span><span class="p">):</span>
+    <span class="nd">@ct</span><span class="o">.</span><span class="n">kernel</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">scale_add_cutile_kernel</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="n">ys</span><span class="p">,</span> <span class="n">results</span><span class="p">):</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,))</span>
+        <span class="n">y</span> <span class="o">=</span> <span class="n">ct</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">ys</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,))</span>
+        <span class="n">ct</span><span class="o">.</span><span class="n">store</span><span class="p">(</span><span class="n">results</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,),</span> <span class="n">wp_scale_add</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">))</span>
+
+    <span class="k">with</span> <span class="n">wp</span><span class="o">.</span><span class="n">ScopedCapture</span><span class="p">()</span> <span class="k">as</span> <span class="n">capture</span><span class="p">:</span>
+        <span class="n">ct</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">get_stream</span><span class="p">()</span><span class="o">.</span><span class="n">cuda_stream</span><span class="p">,</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">scale_add_cutile_kernel</span><span class="p">,</span> <span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="n">ys</span><span class="p">,</span> <span class="n">results</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">capture</span><span class="o">.</span><span class="n">graph</span><span class="p">,</span> <span class="n">scale_add_cutile_kernel</span>  <span class="c1"># the kernel must outlive the graph</span>
+
+
+<span class="n">xs</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">ys</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">results</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">TILE_SIZE</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">graph</span><span class="p">,</span> <span class="n">scale_add_cutile_kernel</span> <span class="o">=</span> <span class="n">capture_scale_add</span><span class="p">(</span><span class="n">xs</span><span class="p">,</span> <span class="n">ys</span><span class="p">,</span> <span class="n">results</span><span class="p">)</span>
+<span class="n">wp</span><span class="o">.</span><span class="n">capture_launch</span><span class="p">(</span><span class="n">graph</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="troubleshooting">
+<h2>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading">#</a></h2>
+<p>These errors come from cuTile Python, <code class="docutils literal notranslate"><span class="pre">tileiras</span></code>, or the CUDA driver,
+and their messages do not point to the cause when a kernel calls an exported function.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 40.0%" />
+<col style="width: 30.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Error</p></th>
+<th class="head"><p>Cause</p></th>
+<th class="head"><p>Fix</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">an</span> <span class="pre">illegal</span> <span class="pre">instruction</span> <span class="pre">was</span> <span class="pre">encountered</span></code> or another sticky CUDA error
+after a kernel that calls an exported function</p></td>
+<td><p>The function uses iterator geometry queries,
+and the kernel’s compiled block is larger than its <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> supports.
+The compiler can add warps beyond the kernel’s <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code>.</p></td>
+<td><p>Export the function with a larger <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> and restart the process (see <a class="reference internal" href="#iterator-queries">Iterator Queries</a>).</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">CompilerExecutionError</span></code> from <code class="docutils literal notranslate"><span class="pre">tileiras</span></code>:
+<code class="docutils literal notranslate"><span class="pre">expected</span> <span class="pre">tensor_view</span> <span class="pre">rank</span> <span class="pre">and</span> <span class="pre">tile</span> <span class="pre">rank</span> <span class="pre">to</span> <span class="pre">match</span></code> or similar</p></td>
+<td><p>A tile operation near the call uses a vector or matrix result as a 2-D tile.
+Results are flat <code class="docutils literal notranslate"><span class="pre">(TILE_SIZE</span> <span class="pre">*</span> <span class="pre">width,)</span></code> tiles.</p></td>
+<td><p>Reshape the result before a 2-D store, as <code class="docutils literal notranslate"><span class="pre">closest_point_cutile_kernel</span></code> does in <a class="reference internal" href="#return-value">Return Value</a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">CompilerExecutionError</span></code> from <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> with only <code class="docutils literal notranslate"><span class="pre">failed</span> <span class="pre">to</span> <span class="pre">compile</span> <span class="pre">Tile</span> <span class="pre">IR</span> <span class="pre">program</span></code>,
+for a kernel that calls a <code class="docutils literal notranslate"><span class="pre">scope=&quot;block&quot;</span></code> function</p></td>
+<td><p>The kernel’s <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code> differs from the value passed to <code class="docutils literal notranslate"><span class="pre">export_func</span></code>.
+<code class="docutils literal notranslate"><span class="pre">tileiras</span></code> rejects the mismatch without printing a reason.</p></td>
+<td><p>Make the two values equal (see <a class="reference internal" href="#when-to-set-num-worker-warps">When to Set num_worker_warps</a>).</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">foreign_call</span> <span class="pre">requires</span> <span class="pre">tileiras</span> <span class="pre">13.5</span> <span class="pre">or</span> <span class="pre">later.</span> <span class="pre">Current</span> <span class="pre">version</span> <span class="pre">is</span> <span class="pre">...</span></code>
+with <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> 13.5 installed</p></td>
+<td><p>cuTile Python checks its own <code class="docutils literal notranslate"><span class="pre">tileiras</span></code>, which can differ from the one Warp uses.
+The check fails when an older <code class="docutils literal notranslate"><span class="pre">ptxas</span></code> on <code class="docutils literal notranslate"><span class="pre">PATH</span></code> breaks it (<code class="docutils literal notranslate"><span class="pre">Unsupported</span> <span class="pre">.version</span></code> in the underlying error),
+or when a layered environment hides the pip <code class="docutils literal notranslate"><span class="pre">tileiras</span></code> from cuTile Python (see <a class="reference internal" href="#requirements">Requirements</a>).</p></td>
+<td><p>Put the 13.5 toolkit’s <code class="docutils literal notranslate"><span class="pre">bin</span></code> directory ahead of other CUDA toolkits on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>,
+or install JAX into the same environment as cuTile Python.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</section>
+
+
+                </article>
+              
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="left-prev"
+       href="array_function_overrides.html"
+       title="previous page">
+      <i class="fa-solid fa-angle-left"></i>
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">previous</p>
+        <p class="prev-next-title">Array Function Overrides</p>
+      </div>
+    </a>
+    <a class="right-next"
+       href="../execution_and_performance.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">Execution and Performance</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+
+
+              
+                <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item">
+<div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> On this page
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#introduction">Introduction</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#requirements">Requirements</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quick-start">Quick Start</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#calling-convention">Calling Convention</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tile-length">Tile Length</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#operands">Operands</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#operands-by-parameter-type">Operands by Parameter Type</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#return-value">Return Value</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#when-to-set-num-worker-warps">When to Set <code class="docutils literal notranslate"><span class="pre">num_worker_warps</span></code></a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#block-cooperative-functions">Block-Cooperative Functions</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#geometry-queries">Geometry Queries</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#iterator-queries">Iterator Queries</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#block-cooperative-tiled-queries">Block-Cooperative Tiled Queries</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#supported-types-and-limitations">Supported Types and Limitations</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compilation-and-caching">Compilation and Caching</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cuda-graph-capture">CUDA Graph Capture</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#troubleshooting">Troubleshooting</a></li>
+</ul>
+  </nav></div>
+
+  <div class="sidebar-secondary-item">
+
+  
+  <div class="tocsection editthispage">
+    <a href="https://github.com/NVIDIA/warp/edit/release-1.20/docs/user_guide/interoperability/cutile.rst">
+      <i class="fa-solid fa-pencil"></i>
+      
+      
+        
+          Edit on GitHub
+        
+      
+    </a>
+  </div>
+</div>
+
+</div></div>
+              
+            
+
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="../../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
+<script defer src="../../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+<a class="footer-brand logo" href="https://www.nvidia.com">
+  <img src="../../_static/nvidia-logo-horiz-rgb-1c-blk-for-screen.svg" class="logo__image only-light" alt="NVIDIA"/>
+  <img src="../../_static/nvidia-logo-horiz-rgb-1c-wht-for-screen.svg" class="logo__image only-dark" alt="NVIDIA"/>
+</a></div>
+      
+        <div class="footer-item">
+
+<div class="footer-links">
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/privacy-policy/">Privacy Policy</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/privacy-center/">Your Privacy Choices</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/terms-of-service/">Terms of Service</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/accessibility/">Accessibility</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/about-nvidia/company-policies/">Corporate Policies</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/product-security/">Product Security</a>
+   | 
+  
+  
+  
+  <a class="external" href="https://www.nvidia.com/en-us/contact/">Contact</a>
+  
+  
+  
+</div>
+</div>
+      
+        <div class="footer-item">
+
+
+
+
+  <p class="copyright">
+    
+      Copyright © 2022-2026 NVIDIA Corporation.
+      <br/>
+    
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+</div>
+
+  </footer>
+  </body>
+</html>

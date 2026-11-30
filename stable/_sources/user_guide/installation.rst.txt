@@ -1,7 +1,7 @@
 Installation
 ============
 
-Warp requires Python 3.10 or newer. We publish ``warp-lang`` wheels on PyPI for Windows (x86-64), Linux (x86-64 and AArch64), and macOS (Apple Silicon). The Windows x86-64 and Linux wheels support CPU execution and CUDA acceleration. The macOS wheels support CPU execution but not Metal acceleration.
+Warp requires Python 3.11 or newer. We publish ``warp-lang`` wheels on PyPI for Windows (x86-64), Linux (x86-64 and AArch64), and macOS (Apple Silicon). The Windows x86-64 and Linux wheels support CPU execution and CUDA acceleration. The macOS wheels support CPU execution but not Metal acceleration.
 
 Starting with Warp 1.19.0, PyPI releases and release candidates also include an experimental Windows on Arm wheel.
 See :ref:`windows-on-arm`.
@@ -83,11 +83,11 @@ the ``pip install`` command, e.g.
    * - Platform
      - Install Command
    * - Linux aarch64
-     - ``pip install https://github.com/NVIDIA/warp/releases/download/v1.19.0/warp_lang-1.19.0+cu12-py3-none-manylinux_2_34_aarch64.whl``
+     - ``pip install https://github.com/NVIDIA/warp/releases/download/v1.20.0/warp_lang-1.20.0+cu12-py3-none-manylinux_2_34_aarch64.whl``
    * - Linux x86-64
-     - ``pip install https://github.com/NVIDIA/warp/releases/download/v1.19.0/warp_lang-1.19.0+cu12-py3-none-manylinux_2_28_x86_64.whl``
+     - ``pip install https://github.com/NVIDIA/warp/releases/download/v1.20.0/warp_lang-1.20.0+cu12-py3-none-manylinux_2_28_x86_64.whl``
    * - Windows x86-64
-     - ``pip install https://github.com/NVIDIA/warp/releases/download/v1.19.0/warp_lang-1.19.0+cu12-py3-none-win_amd64.whl``
+     - ``pip install https://github.com/NVIDIA/warp/releases/download/v1.20.0/warp_lang-1.20.0+cu12-py3-none-win_amd64.whl``
 
 See :ref:`cuda-requirements` for driver requirements and :doc:`compatibility` for GPU architecture support.
 
@@ -106,11 +106,6 @@ CPU execution and CUDA acceleration. It uses CUDA Toolkit 13.4 and has the same 
 as the other default wheels. Install it with ``pip install warp-lang`` from an Arm64 Python environment;
 an x86-64 Python running under emulation installs the Windows x86-64 wheel instead.
 Nightly builds do not include a Windows on Arm wheel, and there is no ``+cu12`` variant.
-
-The Windows on Arm wheel is currently built without MathDx. Tile matrix multiplication, Cholesky, and triangular-solve
-operations use Warp's built-in implementations instead, which can be slower.
-Without MathDx, :func:`wp.tile_fft() <warp._src.lang.tile_fft>` and
-:func:`wp.tile_ifft() <warp._src.lang.tile_ifft>` on CUDA devices support only power-of-two sizes.
 
 .. _cuda-requirements:
 
@@ -172,7 +167,7 @@ CUDA 13.x requires Turing (``sm_75``) or newer for CUDA acceleration on all plat
 Dependencies
 ------------
 
-Warp supports Python versions 3.10 onwards. Note that :ref:`some optional dependencies may not support the latest version of Python<conda>`.
+Warp supports Python versions 3.11 onwards. Note that :ref:`some optional dependencies may not support the latest version of Python<conda>`.
 
 `NumPy <https://numpy.org>`_ must be installed.
 
@@ -188,17 +183,16 @@ The ``warp-lang[examples]`` extra installs dependencies used by many Warp exampl
 
 Some Warp examples and USD rendering features import the OpenUSD ``pxr`` modules. If those modules
 are missing, Python may report ``ModuleNotFoundError: No module named 'pxr'``. The error reports the
-import name; the PyPI distributions that provide these modules are ``usd-core`` and ``usd-exchange``.
+import name; the PyPI distribution that provides these modules is ``usd-core``.
 
-The ``warp-lang[examples]`` extra uses platform markers to install ``usd-core`` where supported and
-``usd-exchange`` on supported platforms without a compatible ``usd-core`` wheel.
+The ``warp-lang[examples]`` extra installs ``usd-core`` on every platform
+that has a compatible ``usd-core`` wheel.
+Windows ARM64 has none.
 
-``usd-exchange`` includes its own OpenUSD runtime and ``pxr`` modules. Do not install it alongside
-``usd-core``. Both packages install files to the same locations, which can cause import or runtime
-failures.
-
-``usd-exchange`` has its own release version, separate from the version of the OpenUSD runtime it
-includes. After installation, call ``pxr.Usd.GetVersion()`` to query the OpenUSD version.
+Earlier Warp releases installed ``usd-exchange`` instead of ``usd-core``
+on Linux aarch64 with Python 3.12 and earlier.
+Because pip does not remove it on upgrade,
+run ``pip uninstall usd-exchange`` before upgrading such an environment with pip.
 
 Some examples need extra packages. Check the example's source file to see what else you need to
 install. For JAX and PyTorch, follow the official
@@ -266,10 +260,6 @@ Windows on Arm builds
 Building on Windows on Arm requires an Arm64 Python environment and Visual Studio's ARM64 C++ build tools.
 CUDA-enabled builds require CUDA Toolkit 13.4 or newer; with the CMake build, they also require CMake 4.4 or newer.
 
-libmathdx builds for Windows on Arm are not currently available. To build without it, pass
-``--no-use-libmathdx`` to ``build_lib.py`` or ``-DWARP_USE_LIBMATHDX=OFF`` to CMake.
-See :ref:`windows-on-arm` for the limitations of builds without MathDx.
-
 CMake build
 ~~~~~~~~~~~
 
@@ -279,7 +269,7 @@ letting CMake and the selected generator handle parallel and incremental
 rebuilds.
 The commands shown below require CMake 3.24 or newer (4.4 or newer for CUDA builds on
 Windows on Arm) and Ninja. CMake also uses
-a Python 3.10+ environment with NumPy installed to regenerate derived native
+a Python 3.11+ environment with NumPy installed to regenerate derived native
 headers. By default, CMake may fetch LLVM and ``libmathdx`` through Packman
 unless explicit paths are provided or the corresponding features are disabled
 (``-DWARP_BUILD_CLANG=OFF`` for LLVM, ``-DWARP_USE_LIBMATHDX=OFF`` for

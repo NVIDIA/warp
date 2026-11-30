@@ -1,5 +1,4 @@
 
-
 <!DOCTYPE html>
 
 
@@ -9,7 +8,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>Runtime &#8212; Warp 1.19.0</title>
+    <title>Runtime &#8212; Warp 1.20.0</title>
   
   
   
@@ -28,8 +27,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="../_static/styles/theme.css?digest=cb8930eaaf36d9849b67" rel="stylesheet" />
-<link href="../_static/styles/pydata-sphinx-theme.css?digest=cb8930eaaf36d9849b67" rel="stylesheet" />
+  <link href="../_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=8f2a1f02" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/nvidia-sphinx-theme.css?v=933278ad" />
@@ -37,14 +36,14 @@
     <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=ca94f457" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="../_static/scripts/fontawesome.js?digest=cb8930eaaf36d9849b67"></script>
+  <script defer src="../_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=cb8930eaaf36d9849b67" />
-<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=cb8930eaaf36d9849b67" />
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
 
 
 
-    <script src="../_static/documentation_options.js?v=39391842"></script>
+    <script src="../_static/documentation_options.js?v=1382df98"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
@@ -52,9 +51,9 @@
     <script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>
     <script>DOCUMENTATION_OPTIONS.pagename = 'user_guide/runtime';</script>
     <script>
-        DOCUMENTATION_OPTIONS.theme_version = '0.21.0';
+        DOCUMENTATION_OPTIONS.theme_version = '0.24.0';
         DOCUMENTATION_OPTIONS.theme_switcher_json_url = 'https://nvidia.github.io/warp/versions.json';
-        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.19';
+        DOCUMENTATION_OPTIONS.theme_switcher_version_match = '1.20';
         DOCUMENTATION_OPTIONS.show_version_warning_banner =
             true;
         </script>
@@ -70,8 +69,9 @@
 
 
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="1.19.0" />
+  <meta name="docsearch:version" content="1.20.0" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -124,7 +124,7 @@
   
     <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
 <div class="bd-header__inner bd-page-width">
-  <button class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
     <span class="fa-solid fa-bars"></span>
   </button>
   
@@ -148,11 +148,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.19.0 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.19.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.19.0</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a></div>
     
@@ -192,7 +192,7 @@
         <div class="navbar-item navbar-persistent--container">
           
 
-<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
@@ -203,15 +203,15 @@
         <div class="navbar-item">
 
 <div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
-  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
-    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
-    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
-    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
   </button>
   <ul class="dropdown-menu dropdown-menu-end">
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
   </ul>
 </div></div>
       
@@ -248,7 +248,7 @@
   
     <div class="navbar-persistent--mobile">
 
-<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
@@ -257,7 +257,7 @@
   
 
   
-    <button class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page">
+    <button type="button" class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page" aria-expanded="false" aria-controls="pst-secondary-sidebar-modal">
       <span class="fa-solid fa-outdent"></span>
     </button>
   
@@ -271,7 +271,7 @@
       
       
       
-      <dialog id="pst-primary-sidebar-modal"></dialog>
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
       <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
         
 
@@ -292,11 +292,11 @@
       
     
     
-    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.19.0 - Home"/>
-    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.19.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-blk-for-screen.svg" class="logo__image only-light" alt="Warp 1.20.0 - Home"/>
+    <img src="../_static/nvidia-logo-horiz-rgb-wht-for-screen.svg" class="logo__image only-dark pst-js-only" alt="Warp 1.20.0 - Home"/>
   
   
-    <p class="title logo__title">Warp 1.19.0</p>
+    <p class="title logo__title">Warp 1.20.0</p>
   
 </a>
 
@@ -341,15 +341,15 @@
           <div class="navbar-item">
 
 <div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
-  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
-    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
-    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
-    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
   </button>
   <ul class="dropdown-menu dropdown-menu-end">
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
-    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
   </ul>
 </div></div>
         
@@ -396,8 +396,11 @@
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
 <li class="toctree-l1"><a class="reference internal" href="compatibility.html">Compatibility &amp; Support</a></li>
 <li class="toctree-l1"><a class="reference internal" href="basics.html">Basics</a></li>
-<li class="toctree-l1 current active"><a class="current reference internal" href="#">Runtime</a></li>
-<li class="toctree-l1"><a class="reference internal" href="differentiability.html">Differentiability</a></li>
+<li class="toctree-l1 current active"><a aria-current="page" class="current reference internal" href="#">Runtime</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="differentiability.html">Differentiability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="forward_mode_jets.html">Forward-mode jets</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="programming_model.html">Programming Model</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="programming_model/generics.html">Generics</a></li>
 <li class="toctree-l2"><a class="reference internal" href="programming_model/tiles.html">Tiles</a></li>
@@ -408,6 +411,8 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="interoperability.html">Interoperability</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="interoperability/pytorch.html">PyTorch Interoperability</a></li>
 <li class="toctree-l2"><a class="reference internal" href="interoperability/jax.html">JAX Interoperability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="interoperability/array_function_overrides.html">Array Function Overrides</a></li>
+<li class="toctree-l2"><a class="reference internal" href="interoperability/cutile.html">cuTile Python Interoperability</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="execution_and_performance.html">Execution and Performance</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -431,8 +436,8 @@
 <ul class="nav bd-sidenav">
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp.html">warp</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_autograd.html">warp.autograd</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_build_experimental.html">warp.build_experimental</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_config.html">warp.config</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_experimental.html">warp.experimental</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_fem.html">warp.fem</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_geometry.html">warp.geometry</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../api_reference/warp_optim.html">warp.optim</a></li>
@@ -483,7 +488,7 @@
     
     <li class="breadcrumb-item breadcrumb-home">
       <a href="../index.html" class="nav-link" aria-label="Home">
-        <i class="fa-solid fa-home"></i>
+        <i class="fa-solid fa-house"></i>
       </a>
     </li>
     <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">Runtime</span></li>
@@ -1047,23 +1052,34 @@ using <code class="docutils literal notranslate"><span class="pre">wp.zeros(shap
 <tr class="row-odd"><td><p>uint64</p></td>
 <td><p>unsigned long integer</p></td>
 </tr>
-<tr class="row-even"><td><p>float16</p></td>
+<tr class="row-even"><td><p>handle</p></td>
+<td><p>64-bit Warp object reference</p></td>
+</tr>
+<tr class="row-odd"><td><p>float16</p></td>
 <td><p>half-precision float</p></td>
 </tr>
-<tr class="row-odd"><td><p>bfloat16</p></td>
+<tr class="row-even"><td><p>bfloat16</p></td>
 <td><p>Brain Floating Point (16-bit)</p></td>
 </tr>
-<tr class="row-even"><td><p>float32</p></td>
+<tr class="row-odd"><td><p>float32</p></td>
 <td><p>single-precision float</p></td>
 </tr>
-<tr class="row-odd"><td><p>float64</p></td>
+<tr class="row-even"><td><p>float64</p></td>
 <td><p>double-precision float</p></td>
 </tr>
 </tbody>
 </table>
 </div>
 <p>Warp supports <code class="docutils literal notranslate"><span class="pre">float</span></code> and <code class="docutils literal notranslate"><span class="pre">int</span></code> as aliases for <a class="reference internal" href="../api_reference/_generated/warp.float32.html#warp.float32" title="warp.float32"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.float32</span></code></a> and <a class="reference internal" href="../api_reference/_generated/warp.int32.html#warp.int32" title="warp.int32"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.int32</span></code></a> respectively.</p>
+<p>Use <a class="reference internal" href="../api_reference/_generated/warp.handle.html#warp.handle" title="warp.handle"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.handle</span></code></a> for object IDs, such as those of meshes, volumes, BVHs, and hash grids.
+It shares the native unsigned 64-bit representation of <code class="docutils literal notranslate"><span class="pre">wp.uint64</span></code> while identifying an object reference.
+Use <code class="docutils literal notranslate"><span class="pre">wp.uint64</span></code> for ordinary unsigned integers and raw pointers.</p>
 <p>Use <a class="reference internal" href="../api_reference/_generated/warp.dtype_to_numpy.html#warp.dtype_to_numpy" title="warp.dtype_to_numpy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.dtype_to_numpy()</span></code></a> to convert Warp scalar types to NumPy dtype specifications. See <a class="reference internal" href="interoperability.html#numpy-scalar-dtypes"><span class="std std-ref">Scalar data types</span></a> for examples and behavior across NumPy versions.</p>
+<p>Builtins return <a class="reference internal" href="../api_reference/_generated/warp.float16.html#warp.float16" title="warp.float16"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.float16</span></code></a> results for float16 arguments but may compute in float32 internally.
+Squaring a float16 value overflows above about 256 and rounds to zero below about 2<sup>-12</sup>, so functions that square their
+arguments, such as <a class="reference internal" href="../language_reference/_generated/warp.length.html#warp._src.lang.length" title="warp._src.lang.length"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.length()</span></code></a>, <a class="reference internal" href="../language_reference/_generated/warp.normalize.html#warp._src.lang.normalize" title="warp._src.lang.normalize"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.normalize()</span></code></a>, <a class="reference internal" href="../language_reference/_generated/warp.atan.html#warp._src.lang.atan" title="warp._src.lang.atan"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.atan()</span></code></a>,
+and <a class="reference internal" href="../language_reference/_generated/warp.atan2.html#warp._src.lang.atan2" title="warp._src.lang.atan2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.atan2()</span></code></a>, form those squares in float32 for their values, their gradients, and their
+<a class="reference internal" href="forward_mode_jets.html#forward-mode-jets"><span class="std std-ref">forward-mode jet</span></a> derivatives.</p>
 <section id="bfloat16-and-numpy-interop">
 <h4>bfloat16 and NumPy Interop<a class="headerlink" href="#bfloat16-and-numpy-interop" title="Link to this heading">#</a></h4>
 <p>NumPy does not natively support the bfloat16 format, so Warp stores
@@ -1667,7 +1683,7 @@ supported by the target data type.</p>
 </section>
 </section>
 <section id="constants">
-<h2>Constants<a class="headerlink" href="#constants" title="Link to this heading">#</a></h2>
+<span id="runtime-constants"></span><h2>Constants<a class="headerlink" href="#constants" title="Link to this heading">#</a></h2>
 <p>A Warp kernel can access Python variables defined outside of the kernel, which are treated as compile-time constants inside of the kernel.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">TYPE_SPHERE</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">constant</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
 <span class="n">TYPE_CUBE</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">constant</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
@@ -1687,6 +1703,10 @@ supported by the target data type.</p>
 </pre></div>
 </div>
 <p>Note that using <a class="reference internal" href="../api_reference/_generated/warp.constant.html#warp.constant" title="warp.constant"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.constant()</span></code></a> is no longer required, but it performs some type checking and can serve as a reminder that the variables are meant to be used as Warp constants.</p>
+<p>A <a class="reference internal" href="../api_reference/_generated/warp.constant.html#warp.constant" title="warp.constant"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.constant()</span></code></a> used without an explicit type constructor is treated as
+<a class="reference internal" href="../api_reference/_generated/warp.float32.html#warp.float32" title="warp.float32"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.float32</span></code></a> (for Python floats) or <a class="reference internal" href="../api_reference/_generated/warp.int32.html#warp.int32" title="warp.int32"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.int32</span></code></a> (for Python integers).
+To preserve full 64-bit precision, wrap the constant in an explicit type constructor
+(e.g., <code class="docutils literal notranslate"><span class="pre">wp.float64(wp.PI)</span></code> or <code class="docutils literal notranslate"><span class="pre">wp.int64(large_value)</span></code>).</p>
 <p>The behavior is simple and intuitive when the referenced Python variables never change. For details and more complex scenarios, refer to <a class="reference internal" href="programming_model/code_generation.html#external-references"><span class="std std-ref">External References and Constants</span></a>. The <a class="reference internal" href="programming_model/code_generation.html#code-generation"><span class="std std-ref">Code Generation</span></a> section contains additional information and tips for advanced usage.</p>
 <section id="predefined-constants">
 <h3>Predefined Constants<a class="headerlink" href="#predefined-constants" title="Link to this heading">#</a></h3>
@@ -2116,7 +2136,8 @@ depends on the capture path and is described in <a class="reference internal" hr
 useful when the graph will be launched more than once.</p>
 <section id="conditional-execution">
 <h3>Conditional Execution<a class="headerlink" href="#conditional-execution" title="Link to this heading">#</a></h3>
-<p>CUDA 12.4+ supports conditional graph nodes that enable dynamic control flow in CUDA graphs.</p>
+<p>Graph capture supports dynamic control flow on both CPU and CUDA devices.
+CUDA graph capture implements it with conditional graph nodes, which require CUDA 12.4+.</p>
 <p><a class="reference internal" href="../api_reference/_generated/warp.capture_if.html#warp.capture_if" title="warp.capture_if"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_if</span></code></a> creates a dynamic branch based on a condition. The condition value is read from a single-element <code class="docutils literal notranslate"><span class="pre">int</span></code> array, where a non-zero value means that the condition is True.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># create condition</span>
 <span class="n">cond</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">int</span><span class="p">)</span>
@@ -2142,12 +2163,13 @@ useful when the graph will be launched more than once.</p>
 <span class="n">wp</span><span class="o">.</span><span class="n">capture_launch</span><span class="p">(</span><span class="n">capture</span><span class="o">.</span><span class="n">graph</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>For CUDA graph capture with <code class="docutils literal notranslate"><span class="pre">apic=False</span></code>, <code class="docutils literal notranslate"><span class="pre">on_true</span></code> and <code class="docutils literal notranslate"><span class="pre">on_false</span></code> can
-be previously captured graph objects or Python callback functions. Python
-callbacks are captured as child graphs of the enclosing graph.
+<p><code class="docutils literal notranslate"><span class="pre">on_true</span></code> and <code class="docutils literal notranslate"><span class="pre">on_false</span></code> can be previously captured graph objects or Python callback functions,
+subject to the restrictions on graph objects in the notes at the end of this section.
+Python callbacks are captured as child graphs of the enclosing graph.
 It’s possible to specify only one or both callbacks, as needed.
 When the parent graph is launched, the correct child graph is executed based on the value of the condition.
-This is done efficiently on the device without involving the CPU.</p>
+On CUDA devices, this is done efficiently on the GPU without involving the CPU.
+On CPU devices, graph replay evaluates the condition in native code without calling back into Python.</p>
 <p>Here is an example that uses previously captured graphs:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">hello_kernel</span><span class="p">():</span>
@@ -2266,9 +2288,10 @@ This is done efficiently on the device without involving the CPU.</p>
 </div>
 <p>The <code class="docutils literal notranslate"><span class="pre">while_body</span></code> callback will be executed as long as the condition is
 non-zero. The callback is responsible for updating the condition value so that
-the loop eventually terminates. For CUDA graph capture with <code class="docutils literal notranslate"><span class="pre">apic=False</span></code>,
-<code class="docutils literal notranslate"><span class="pre">while_body</span></code> can be a previously captured graph or a Python callback
-function. Here is an example that will run some number of iterations, using the
+the loop eventually terminates.
+<code class="docutils literal notranslate"><span class="pre">while_body</span></code> can be a previously captured graph or a Python callback function,
+subject to the restrictions on graph objects in the notes at the end of this section.
+Here is an example that will run some number of iterations, using the
 condition value as a counter:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">hello_kernel</span><span class="p">():</span>
@@ -2324,13 +2347,41 @@ CUDA graph conditional nodes.</p>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>Due to a current CUDA limitation, graphs with conditional nodes cannot be
-used as child graphs. It means that it’s not possible to create nested
-conditional constructs using previously captured graphs. If nesting is
-required, use Python callback functions. APIC recording—all CPU captures
-and CUDA captures with <code class="docutils literal notranslate"><span class="pre">apic=True</span></code>—also requires Python callbacks for
-<code class="docutils literal notranslate"><span class="pre">capture_if()</span></code> / <code class="docutils literal notranslate"><span class="pre">capture_while()</span></code> bodies; passing previously captured
-<a class="reference internal" href="../api_reference/_generated/warp.Graph.html#warp.Graph" title="warp.Graph"><code class="xref py py-class docutils literal notranslate"><span class="pre">Graph</span></code></a> objects is not yet implemented.</p>
+<p>Due to a current CUDA limitation, CUDA graphs with conditional nodes cannot be used as child graphs.
+A previously captured graph used as a branch or loop body therefore cannot itself contain conditionals,
+and CPU capture enforces the same rule so that code behaves the same on both devices.
+If nesting is required, use Python callback functions.
+CUDA captures with <code class="docutils literal notranslate"><span class="pre">apic=True</span></code> also require Python callbacks
+for <code class="docutils literal notranslate"><span class="pre">capture_if()</span></code> / <code class="docutils literal notranslate"><span class="pre">capture_while()</span></code> bodies.
+CPU captures accept previously captured CPU <a class="reference internal" href="../api_reference/_generated/warp.Graph.html#warp.Graph" title="warp.Graph"><code class="xref py py-class docutils literal notranslate"><span class="pre">Graph</span></code></a> objects as branches and loop bodies,
+but not yet graphs loaded with <a class="reference internal" href="../api_reference/_generated/warp.capture_load.html#warp.capture_load" title="warp.capture_load"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_load()</span></code></a>.
+<a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a> rejects a CPU graph that records a <a class="reference internal" href="../api_reference/_generated/warp.Graph.html#warp.Graph" title="warp.Graph"><code class="xref py py-class docutils literal notranslate"><span class="pre">Graph</span></code></a> branch.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>CUDA does not allow memory allocations inside conditional body graphs, so
+operations that allocate temporary storage on each call cannot be captured
+in a <a class="reference internal" href="../api_reference/_generated/warp.capture_if.html#warp.capture_if" title="warp.capture_if"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_if</span></code></a> or
+<a class="reference internal" href="../api_reference/_generated/warp.capture_while.html#warp.capture_while" title="warp.capture_while"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_while</span></code></a> body. For prefix sums, pass a
+preallocated buffer through the <code class="docutils literal notranslate"><span class="pre">temp_storage</span></code> argument of
+<a class="reference internal" href="../api_reference/_generated/warp.utils.array_scan.html#warp.utils.array_scan" title="warp.utils.array_scan"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_scan()</span></code></a>, sized with
+<a class="reference internal" href="../api_reference/_generated/warp.utils.array_scan_temp_storage_size.html#warp.utils.array_scan_temp_storage_size" title="warp.utils.array_scan_temp_storage_size"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_scan_temp_storage_size()</span></code></a>:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">n</span> <span class="o">=</span> <span class="n">counts</span><span class="o">.</span><span class="n">size</span>
+<span class="n">temp</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">array_scan_temp_storage_size</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">counts</span><span class="o">.</span><span class="n">dtype</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">uint8</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">body</span><span class="p">():</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">array_scan</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">inclusive</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">temp_storage</span><span class="o">=</span><span class="n">temp</span><span class="p">)</span>
+    <span class="o">...</span>
+
+<span class="k">with</span> <span class="n">wp</span><span class="o">.</span><span class="n">ScopedCapture</span><span class="p">()</span> <span class="k">as</span> <span class="n">capture</span><span class="p">:</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">capture_while</span><span class="p">(</span><span class="n">cond</span><span class="p">,</span> <span class="n">while_body</span><span class="o">=</span><span class="n">body</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>The same applies to CUDA graph captures that Warp did not start, such as a
+capture begun by another framework. Graphs saved with
+<a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a> do not store the buffer; a
+graph loaded on a CUDA device allocates its own scan storage once, when it
+is loaded.</p>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
@@ -2379,22 +2430,36 @@ and the adjoint launches emitted by <a class="reference internal" href="../api_r
 <a class="reference internal" href="../api_reference/_generated/warp.Tape.html#warp.Tape.backward" title="warp.Tape.backward"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Tape.backward()</span></code></a>).</p></li>
 <li><p>Reusable launches created with <code class="docutils literal notranslate"><span class="pre">wp.launch(...,</span> <span class="pre">record_cmd=True)</span></code> when they
 are replayed with <a class="reference internal" href="../api_reference/_generated/warp.Launch.html#warp.Launch.launch" title="warp.Launch.launch"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Launch.launch()</span></code></a>.</p></li>
-<li><p>Memory copies (<a class="reference internal" href="../api_reference/_generated/warp.copy.html#warp.copy" title="warp.copy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.copy()</span></code></a>) and zero-initialization
-(<a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.zero_" title="warp.array.zero_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.zero_()</span></code></a>), plus contiguous
-<a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a>.</p></li>
+<li><p>Memory copies (<a class="reference internal" href="../api_reference/_generated/warp.copy.html#warp.copy" title="warp.copy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.copy()</span></code></a>), and <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.zero_" title="warp.array.zero_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.zero_()</span></code></a>
+and <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a> on contiguous arrays, strided views, and
+<a class="reference internal" href="../api_reference/_generated/warp.indexedarray.html#warp.indexedarray" title="warp.indexedarray"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.indexedarray</span></code></a>. Indexed fills read the index arrays on each
+replay.</p></li>
 <li><p>Host library helpers including
 <a class="reference internal" href="../api_reference/_generated/warp.utils.array_sum.html#warp.utils.array_sum" title="warp.utils.array_sum"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_sum()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.utils.array_inner.html#warp.utils.array_inner" title="warp.utils.array_inner"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_inner()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.utils.array_scan.html#warp.utils.array_scan" title="warp.utils.array_scan"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_scan()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.utils.radix_sort_pairs.html#warp.utils.radix_sort_pairs" title="warp.utils.radix_sort_pairs"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.radix_sort_pairs()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.utils.segmented_sort_pairs.html#warp.utils.segmented_sort_pairs" title="warp.utils.segmented_sort_pairs"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.segmented_sort_pairs()</span></code></a>,
-<a class="reference internal" href="../api_reference/_generated/warp.utils.runlength_encode.html#warp.utils.runlength_encode" title="warp.utils.runlength_encode"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.runlength_encode()</span></code></a>, and the
-<code class="docutils literal notranslate"><span class="pre">warp.sparse</span></code> BSR <code class="docutils literal notranslate"><span class="pre">from_triplets</span></code> / <code class="docutils literal notranslate"><span class="pre">transpose</span></code> topology builders.</p></li>
+<a class="reference internal" href="../api_reference/_generated/warp.utils.runlength_encode.html#warp.utils.runlength_encode" title="warp.utils.runlength_encode"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.runlength_encode()</span></code></a>, the
+<code class="docutils literal notranslate"><span class="pre">warp.sparse</span></code> BSR <code class="docutils literal notranslate"><span class="pre">from_triplets</span></code> / <code class="docutils literal notranslate"><span class="pre">transpose</span></code> topology builders, and
+<a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_compress.html#warp.sparse.bsr_compress" title="warp.sparse.bsr_compress"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_compress()</span></code></a>, which replays on the
+current offsets, row counts, columns, and values.</p></li>
 <li><p>Bounding-volume-hierarchy updates (<a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.refit" title="warp.Bvh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.refit()</span></code></a> and
 <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.rebuild" title="warp.Bvh.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.rebuild()</span></code></a>), re-run on replay against the
 current <code class="docutils literal notranslate"><span class="pre">lowers</span></code> / <code class="docutils literal notranslate"><span class="pre">uppers</span></code> so a captured graph queries the updated tree.
 For CPU graphs, these operations are live-only and cannot be saved (see the
 limitations below).</p></li>
+<li><p>Mesh updates (<a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Mesh.refit()</span></code></a> and assignments to
+<a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.points</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.velocities</span></code></a>),
+applied on replay in capture order and against the current point data, so a
+captured graph queries the updated mesh. Like BVH updates, they are live-only.</p></li>
+<li><p>Volume topology updates (<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.rebuild" title="warp.Volume.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Volume.rebuild()</span></code></a>, and rebuildable
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.allocate_by_tiles" title="warp.Volume.allocate_by_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.allocate_by_tiles()</span></code></a> /
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.allocate_by_voxels" title="warp.Volume.allocate_by_voxels"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.allocate_by_voxels()</span></code></a> called inside the capture)
+and the coordinate queries <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_tiles" title="warp.Volume.get_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_tiles()</span></code></a> and
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_voxels" title="warp.Volume.get_voxels"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_voxels()</span></code></a>, re-run on replay against the
+current points, point mask, and status arrays. Allocation reserves the volume’s
+storage at capture time; its topology is built on every replay. These are live-only too.</p></li>
 <li><p>Live CPU graphs record <a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid.build" title="warp.HashGrid.build"><code class="xref py py-meth docutils literal notranslate"><span class="pre">HashGrid.build()</span></code></a> in
 operation order. Each replay reads the current contents of the normalized
 point and optional group arrays, and the first replay may allocate or grow
@@ -2429,10 +2494,17 @@ addresses and layout strides must be aligned to the reduction’s scalar type.</
 <code class="docutils literal notranslate"><span class="pre">run_count</span></code> array during CPU graph capture; the host-return form (<code class="docutils literal notranslate"><span class="pre">run_count=None</span></code>)
 raises <a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#NotImplementedError" title="(in Python v3.15)"><code class="xref py py-exc docutils literal notranslate"><span class="pre">NotImplementedError</span></code></a>, because its capture-time host integer cannot
 represent the replay-time result.</p></li>
-<li><p>Non-contiguous <a class="reference internal" href="../api_reference/_generated/warp.copy.html#warp.copy" title="warp.copy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.copy()</span></code></a>, non-contiguous
-<a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a>, and fills on
-<a class="reference internal" href="../api_reference/_generated/warp.indexedarray.html#warp.indexedarray" title="warp.indexedarray"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.indexedarray</span></code></a> / <code class="docutils literal notranslate"><span class="pre">wp.fabricarray</span></code> raise
-<a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#NotImplementedError" title="(in Python v3.15)"><code class="xref py py-exc docutils literal notranslate"><span class="pre">NotImplementedError</span></code></a> inside a CPU <a class="reference internal" href="../api_reference/_generated/warp.ScopedCapture.html#warp.ScopedCapture" title="warp.ScopedCapture"><code class="xref py py-class docutils literal notranslate"><span class="pre">ScopedCapture</span></code></a>.</p></li>
+<li><p>Non-contiguous <a class="reference internal" href="../api_reference/_generated/warp.copy.html#warp.copy" title="warp.copy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.copy()</span></code></a>, and <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a>
+or <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.zero_" title="warp.array.zero_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.zero_()</span></code></a> on arrays with negative strides or on
+<code class="docutils literal notranslate"><span class="pre">wp.fabricarray</span></code> / <code class="docutils literal notranslate"><span class="pre">wp.indexedfabricarray</span></code>, raise <a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#NotImplementedError" title="(in Python v3.15)"><code class="xref py py-exc docutils literal notranslate"><span class="pre">NotImplementedError</span></code></a> inside a CPU
+<a class="reference internal" href="../api_reference/_generated/warp.ScopedCapture.html#warp.ScopedCapture" title="warp.ScopedCapture"><code class="xref py py-class docutils literal notranslate"><span class="pre">ScopedCapture</span></code></a>. So do strided and indexed fills with a value that holds an array, a
+non-zero <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code>, or a texture, directly or in a struct field.</p></li>
+<li><p>Building a <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Mesh</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a>, and allocating a
+volume without rebuild capacity with <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.allocate_by_tiles" title="warp.Volume.allocate_by_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.allocate_by_tiles()</span></code></a> or
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.allocate_by_voxels" title="warp.Volume.allocate_by_voxels"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.allocate_by_voxels()</span></code></a>, raise <a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#NotImplementedError" title="(in Python v3.15)"><code class="xref py py-exc docutils literal notranslate"><span class="pre">NotImplementedError</span></code></a>
+inside a CPU <a class="reference internal" href="../api_reference/_generated/warp.ScopedCapture.html#warp.ScopedCapture" title="warp.ScopedCapture"><code class="xref py py-class docutils literal notranslate"><span class="pre">ScopedCapture</span></code></a>. These run on the host and cannot be recorded, so they would
+run once at capture time and never on replay. Build meshes, BVHs, and volumes before the capture
+and update them inside it with the recorded operations listed above.</p></li>
 <li><p>Reusable launches with array parameters must be updated through Warp-level
 setters such as <a class="reference internal" href="../api_reference/_generated/warp.Launch.html#warp.Launch.set_param_at_index" title="warp.Launch.set_param_at_index"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Launch.set_param_at_index()</span></code></a>.
 Raw ctype array parameters passed through
@@ -2442,18 +2514,28 @@ object to preserve its replay-time memory reference.</p></li>
 <li><p>Kernel parameters of type <code class="docutils literal notranslate"><span class="pre">wp.fabricarray</span></code> or <code class="docutils literal notranslate"><span class="pre">wp.indexedfabricarray</span></code>
 cannot yet be recorded by APIC. <code class="docutils literal notranslate"><span class="pre">wp.fixedarray</span></code> is a compiler-only stack
 array type and cannot be passed as a host kernel argument.</p></li>
-<li><p><a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.nnz_sync" title="warp.sparse.BsrMatrix.nnz_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.nnz_sync()</span></code></a> cannot read the
-result of a topology update recorded earlier in the same CPU capture. Read the
-count after replay, or avoid the readback inside the captured region.</p></li>
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.nnz_sync" title="warp.sparse.BsrMatrix.nnz_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.nnz_sync()</span></code></a> and
+<a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.mean_row_count_sync" title="warp.sparse.BsrMatrix.mean_row_count_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.mean_row_count_sync()</span></code></a>
+cannot read the result of a topology update recorded earlier in the same CPU
+capture. Read the count after replay, or avoid the readback inside the captured
+region.</p></li>
 <li><p><a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix.status_sync" title="warp.sparse.BsrMatrix.status_sync"><code class="xref py py-meth docutils literal notranslate"><span class="pre">BsrMatrix.status_sync()</span></code></a> cannot read
 the sparse status during a live CUDA graph capture (it requires a device-to-host
 readback) or during CPU graph capture (a recorded status update is applied only
 on replay). Read the status after replay instead.</p></li>
-<li><p><a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.refit" title="warp.Bvh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.refit()</span></code></a> and
-<a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.rebuild" title="warp.Bvh.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.rebuild()</span></code></a> have APIC records only for live
-CPU graphs. Their BVH handle is process-local, so
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.refit" title="warp.Bvh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.refit()</span></code></a>,
+<a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.rebuild" title="warp.Bvh.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.rebuild()</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Mesh.refit()</span></code></a>,
+assignments to <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.points</span></code></a> or
+<a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.velocities</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.rebuild" title="warp.Volume.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Volume.rebuild()</span></code></a>,
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_tiles" title="warp.Volume.get_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_tiles()</span></code></a>, and
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_voxels" title="warp.Volume.get_voxels"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_voxels()</span></code></a> have APIC records only for live
+CPU graphs. Their BVH, mesh, or volume handle is process-local, so
 <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a> rejects a graph that records
-either operation.</p></li>
+any of these operations.</p></li>
+<li><p>Recorded operations take effect only when the graph is launched. For example,
+after capturing <code class="docutils literal notranslate"><span class="pre">mesh.points</span> <span class="pre">=</span> <span class="pre">new_points</span></code>, <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.points</span></code></a>
+returns <code class="docutils literal notranslate"><span class="pre">new_points</span></code> immediately, but kernels launched outside the graph keep
+seeing the previous points until the first replay.</p></li>
 <li><p>Recording is scoped to the capture’s device: a host (CPU) helper op invoked while a CUDA
 graph capture is active executes immediately instead of being recorded into the CUDA graph,
 and vice versa.</p></li>
@@ -2481,7 +2563,7 @@ undefined behavior.</p></li>
 surface, the C <code class="docutils literal notranslate"><span class="pre">wp_apic_*</span></code> API, and the recorded operation set are all
 subject to change without a formal deprecation cycle. The writer and loader
 must use the same Warp version. The current writer and reader use format
-version 18, which stores explicit element counts for handle relocations.
+version 20, which adds records for strided and indexed array fills.
 Recapture graphs saved with earlier formats.</p>
 </div>
 <p>The APIC operation stream lets Warp serialize a supported captured graph to
@@ -2500,8 +2582,9 @@ mechanism), and <code class="docutils literal notranslate"><span class="pre">api
 <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a>.</p>
 <p>On CUDA, <code class="docutils literal notranslate"><span class="pre">apic=True</span></code> records the following supported operations so saved
 graphs replay them from current inputs: kernel launches (forward, adjoint, and reusable
-<code class="docutils literal notranslate"><span class="pre">record_cmd=True</span></code> launches), contiguous same-device memory copies and memsets, contiguous
-<a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a>,
+<code class="docutils literal notranslate"><span class="pre">record_cmd=True</span></code> launches), contiguous same-device memory copies and memsets,
+<a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a> on contiguous arrays, strided views, and
+<a class="reference internal" href="../api_reference/_generated/warp.indexedarray.html#warp.indexedarray" title="warp.indexedarray"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.indexedarray</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.utils.array_sum.html#warp.utils.array_sum" title="warp.utils.array_sum"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_sum()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.utils.array_inner.html#warp.utils.array_inner" title="warp.utils.array_inner"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_inner()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.utils.array_scan.html#warp.utils.array_scan" title="warp.utils.array_scan"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_scan()</span></code></a>,
@@ -2513,7 +2596,8 @@ graphs replay them from current inputs: kernel launches (forward, adjoint, and r
 <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_assign.html#warp.sparse.bsr_assign" title="warp.sparse.bsr_assign"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_assign()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_axpy.html#warp.sparse.bsr_axpy" title="warp.sparse.bsr_axpy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_axpy()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mm.html#warp.sparse.bsr_mm" title="warp.sparse.bsr_mm"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_mm()</span></code></a> when no host count readback is required,
-<a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_set_transpose.html#warp.sparse.bsr_set_transpose" title="warp.sparse.bsr_set_transpose"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_set_transpose()</span></code></a>, and
+<a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_set_transpose.html#warp.sparse.bsr_set_transpose" title="warp.sparse.bsr_set_transpose"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_set_transpose()</span></code></a>,
+<a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_compress.html#warp.sparse.bsr_compress" title="warp.sparse.bsr_compress"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.sparse.bsr_compress()</span></code></a>, and
 <a class="reference internal" href="../api_reference/_generated/warp.capture_if.html#warp.capture_if" title="warp.capture_if"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_if()</span></code></a> / <a class="reference internal" href="../api_reference/_generated/warp.capture_while.html#warp.capture_while" title="warp.capture_while"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_while()</span></code></a>
 conditionals. Unlike the CPU path, CUDA host code for these helper operations
 issues CUDA operations while CUDA stream capture is active so the driver
@@ -2539,8 +2623,10 @@ region:</p>
 <li><p><a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid.build" title="warp.HashGrid.build"><code class="xref py py-meth docutils literal notranslate"><span class="pre">HashGrid.build()</span></code></a>, because <code class="docutils literal notranslate"><span class="pre">HashGrid</span></code>
 resources and their process-local IDs cannot yet be serialized. Use
 <code class="docutils literal notranslate"><span class="pre">apic=False</span></code> for live CUDA graph capture.</p></li>
-<li><p>Non-contiguous <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a>, indexed/Fabric <code class="docutils literal notranslate"><span class="pre">fill_()</span></code>, and
-contiguous fills whose value is larger than 3968 bytes.</p></li>
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a> on arrays with negative strides or on Fabric
+arrays, fills whose value is larger than 3968 bytes, and strided and indexed fills with a
+value that holds an array, a non-zero <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code>, or a texture, directly or in a struct
+field.</p></li>
 <li><p>The host-return form of <a class="reference internal" href="../api_reference/_generated/warp.utils.runlength_encode.html#warp.utils.runlength_encode" title="warp.utils.runlength_encode"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.runlength_encode()</span></code></a>
 (<code class="docutils literal notranslate"><span class="pre">run_count=None</span></code>).</p></li>
 <li><p><a class="reference internal" href="../api_reference/_generated/warp.copy.html#warp.copy" title="warp.copy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.copy()</span></code></a> other than a contiguous same-device copy: cross-device copies
@@ -2899,14 +2985,22 @@ options, controls, and platform-specific notes.</p>
 <p>Current limitations of API Capture:</p>
 <ul class="simple">
 <li><p>Only <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Mesh</span></code></a> object handles are serialized.
-<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Volume</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a>, and
-<a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a> handles are not yet supported.</p></li>
+Serialization of <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Volume</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a>, and
+<a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a> resources is not yet supported.
+Passing a nonzero ID for one of these resources as a scalar <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> argument
+or a <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> struct field makes <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a>
+attempt to register it as a mesh and raise <a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">RuntimeError</span></code></a>.
+Non-mesh IDs in arrays with <code class="docutils literal notranslate"><span class="pre">dtype=wp.handle</span></code>, including views created with
+<code class="docutils literal notranslate"><span class="pre">.view(wp.handle)</span></code>, are not rejected by <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a>.
+The referenced resources are not serialized, and their IDs are not remapped.
+A successful save does not imply that loading or replaying the graph will work.</p></li>
 <li><p>A mesh ID is remapped to the reloaded mesh only when its type is
 <a class="reference internal" href="../api_reference/_generated/warp.handle.html#warp.handle" title="warp.handle"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.handle</span></code></a>:
 a <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> kernel parameter or struct field,
-or an element of an array whose dtype is <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> or a struct with <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> fields.
-A mesh ID passed as <code class="docutils literal notranslate"><span class="pre">wp.uint64</span></code> is saved as a plain integer
-and is not valid when the graph is loaded in another process.</p></li>
+or an element of an array whose dtype is <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> or a struct with <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> fields
+(see <a class="reference internal" href="#object-handle-arrays"><span class="std std-ref">Object Handles</span></a> for creating handle arrays and views).
+Object IDs passed as <code class="docutils literal notranslate"><span class="pre">wp.uint64</span></code> are saved as plain integers, are not remapped,
+and are not valid when the graph is loaded in another process.</p></li>
 <li><p>Mesh IDs written into an array by <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a> during a capture
 are not remapped when the graph is loaded.
 Write them with a kernel that takes the mesh as a <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> argument instead.</p></li>
@@ -2960,6 +3054,51 @@ but if the Python object is garbage collected, the memory allocated for the prim
 freed, causing crashes and undefined behavior.</p>
 <p>See the <a class="reference internal" href="#object-lifetime-pitfall"><span class="std std-ref">Object Lifetime Pitfall</span></a> section below for more information.</p>
 </div>
+<section id="object-handles">
+<span id="object-handle-arrays"></span><h3>Object Handles<a class="headerlink" href="#object-handles" title="Link to this heading">#</a></h3>
+<p>Pass a spatial computing object’s <code class="docutils literal notranslate"><span class="pre">id</span></code> to kernels as <a class="reference internal" href="../api_reference/_generated/warp.handle.html#warp.handle" title="warp.handle"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.handle</span></code></a>.
+Use this type for scalar parameters, struct fields, and array elements.
+The example below passes an array of Mesh IDs:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">mesh_points</span><span class="p">(</span><span class="n">mesh_ids</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">],</span> <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]):</span>
+    <span class="n">i</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
+    <span class="n">points</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_get_point</span><span class="p">(</span><span class="n">mesh_ids</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="mi">0</span><span class="p">)</span>
+
+
+<span class="c1"># Keep the Mesh objects alive while their IDs are used.</span>
+<span class="n">meshes</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">(</span>
+        <span class="n">points</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">),</span>
+        <span class="n">indices</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">),</span>
+    <span class="p">)</span>
+<span class="p">]</span>
+<span class="n">mesh_ids</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">mesh</span><span class="o">.</span><span class="n">id</span> <span class="k">for</span> <span class="n">mesh</span> <span class="ow">in</span> <span class="n">meshes</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
+<span class="n">points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">meshes</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">mesh_points</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="n">meshes</span><span class="p">),</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">mesh_ids</span><span class="p">],</span> <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">points</span><span class="p">],</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>[[1.0, 2.0, 3.0]]
+</pre></div>
+</div>
+<p>Both the array’s <code class="docutils literal notranslate"><span class="pre">dtype=wp.handle</span></code> and the kernel’s <code class="docutils literal notranslate"><span class="pre">wp.array[wp.handle]</span></code> annotation matter.
+Changing a kernel annotation does not change an existing array’s dtype.
+For an existing array of 64-bit integer IDs, <code class="docutils literal notranslate"><span class="pre">mesh_ids</span> <span class="pre">=</span> <span class="pre">integer_ids.view(wp.handle)</span></code>
+creates a zero-copy view with the handle dtype.
+See <a class="reference internal" href="interoperability.html#object-handle-interop"><span class="std std-ref">Object Handle Arrays</span></a> for external arrays.</p>
+<p>Existing <code class="docutils literal notranslate"><span class="pre">wp.uint64</span></code> object IDs continue to work without warnings outside APIC,
+including ordinary CUDA graph capture and replay.</p>
+<p>A <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> does not keep the referenced object alive (see <a class="reference internal" href="#object-lifetime-pitfall"><span class="std std-ref">Object Lifetime Pitfall</span></a>).
+See <a class="reference internal" href="#apic-save-load"><span class="std std-ref">API Capture: Saving and Loading Graphs</span></a> for resource serialization requirements and limitations.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p><a class="reference internal" href="../language_reference/_generated/warp.tile_load.html#warp._src.lang.tile_load" title="warp._src.lang.tile_load"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.tile_load()</span></code></a> and <a class="reference internal" href="../language_reference/_generated/warp.tile_store.html#warp._src.lang.tile_store" title="warp._src.lang.tile_store"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.tile_store()</span></code></a>
+do not yet support arrays with <code class="docutils literal notranslate"><span class="pre">dtype=wp.handle</span></code>.
+Handle arrays work with ordinary kernel array indexing, as shown above.</p>
+</div>
+</section>
 <section id="meshes">
 <h3>Meshes<a class="headerlink" href="#meshes" title="Link to this heading">#</a></h3>
 <p>Warp provides a <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Mesh</span></code></a> class to manage triangle mesh data. To create a mesh, users provide points, indices, and optionally a velocity array:</p>
@@ -2970,10 +3109,8 @@ freed, causing crashes and undefined behavior.</p>
 <p class="admonition-title">Note</p>
 <p>Mesh objects maintain references to their input geometry buffers. All buffers should live on the same device.</p>
 </div>
-<p>Meshes can be passed to kernels using their <code class="docutils literal notranslate"><span class="pre">id</span></code> attribute, which is a <code class="docutils literal notranslate"><span class="pre">uint64</span></code> value that uniquely identifies
-the mesh.
-To save a captured graph that uses a mesh with <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a>,
-type the ID as <a class="reference internal" href="../api_reference/_generated/warp.handle.html#warp.handle" title="warp.handle"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.handle</span></code></a> instead (see <a class="reference internal" href="#apic-save-load"><span class="std std-ref">API Capture: Saving and Loading Graphs</span></a>).
+<p>Meshes can be passed to kernels using their <code class="docutils literal notranslate"><span class="pre">id</span></code> attribute, which uniquely identifies the mesh.
+Annotate the kernel parameter as <a class="reference internal" href="../api_reference/_generated/warp.handle.html#warp.handle" title="warp.handle"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.handle</span></code></a>.
 Once inside a kernel, you can perform geometric queries against the mesh such as ray-casts or closest-point lookups.
 For example, the result object returned by <a class="reference internal" href="../language_reference/_generated/warp.mesh_query_point.html#warp._src.lang.mesh_query_point" title="warp._src.lang.mesh_query_point"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.mesh_query_point()</span></code></a> stores the
 hit face and barycentric coordinates, which can be passed to
@@ -2989,7 +3126,7 @@ hit face and barycentric coordinates, which can be passed to
 <span class="n">closest</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty_like</span><span class="p">(</span><span class="n">query_points</span><span class="p">)</span>
 
 <span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">closest_point_example</span><span class="p">(</span><span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span> <span class="n">query_points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="n">closest</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">closest_point_example</span><span class="p">(</span><span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span> <span class="n">query_points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="n">closest</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]):</span>
     <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
     <span class="n">query</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">mesh_query_point</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">query_points</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">max_dist</span><span class="o">=</span><span class="mf">10.0</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">query</span><span class="o">.</span><span class="n">result</span><span class="p">:</span>
@@ -3016,7 +3153,7 @@ face normal, face index, and barycentric coordinates:</p>
 
 <span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">raycast_example</span><span class="p">(</span>
-    <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+    <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
     <span class="n">ray_origins</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">ray_dirs</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">hit_normals</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -3068,7 +3205,7 @@ structure and ensure that queries work correctly.</p>
 
 <span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">count_neighbors_example</span><span class="p">(</span>
-    <span class="n">grid</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+    <span class="n">grid</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">neighbor_count</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
@@ -3133,7 +3270,7 @@ filtering.</p>
 <p>Inside kernels, pass the desired group id directly to <a class="reference internal" href="../language_reference/_generated/warp.hash_grid_query.html#warp._src.lang.hash_grid_query" title="warp._src.lang.hash_grid_query"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.hash_grid_query()</span></code></a>:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">count_group_neighbors</span><span class="p">(</span>
-    <span class="n">grid</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+    <span class="n">grid</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">groups</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
@@ -3179,7 +3316,8 @@ The values for a Volume object can be modified in a Warp kernel using <a class="
 <p class="admonition-title">Note</p>
 <p>Volumes created with <code class="docutils literal notranslate"><span class="pre">rebuildable=True</span></code> or explicit capacity arguments reserve persistent storage and can update
 their sparse topology in place with <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.rebuild" title="warp.Volume.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.rebuild()</span></code></a>. Allocation and rebuild of these
-volumes can be captured in CUDA graphs when CUDA memory-pool allocation is supported and enabled. Exact,
+volumes can be captured in CPU graphs, and in CUDA graphs when CUDA memory-pool allocation is supported and
+enabled. Exact,
 non-rebuildable volume allocation and active-topology queries such as
 <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_active_stats" title="warp.Volume.get_active_stats"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_active_stats()</span></code></a> require device synchronization and must occur
 outside CUDA graph capture.</p>
@@ -3203,7 +3341,7 @@ the <cite>blosc</cite> Python package to be installed.</p>
 </div>
 <p>To sample the volume inside a kernel we pass a reference to it by ID, and use the built-in sampling modes:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">sample_grid</span><span class="p">(</span><span class="n">volume</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">sample_grid</span><span class="p">(</span><span class="n">volume</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
                 <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
                 <span class="n">samples</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
 
@@ -3225,7 +3363,7 @@ the <cite>blosc</cite> Python package to be installed.</p>
 <p>Warp also supports NanoVDB index grids, which provide a memory-efficient linearization of voxel indices that can refer
 to values in arbitrarily shaped arrays:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">sample_index_grid</span><span class="p">(</span><span class="n">volume</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">sample_index_grid</span><span class="p">(</span><span class="n">volume</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
                      <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
                      <span class="n">voxel_values</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">Any</span><span class="p">]):</span>
 
@@ -3341,7 +3479,7 @@ with a certain bounding volume using <a class="reference internal" href="../lang
 <p>An example of performing a ray traversal on the data structure is as follows:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">bvh_query_ray</span><span class="p">(</span>
-    <span class="n">bvh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+    <span class="n">bvh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
     <span class="n">start</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span>
     <span class="nb">dir</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span>
     <span class="n">bounds_intersected</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">bool</span><span class="p">],</span>
@@ -3366,7 +3504,7 @@ with a certain bounding volume using <a class="reference internal" href="../lang
 <span class="p">)</span>
 </pre></div>
 </div>
-<p>The Warp kernel <code class="docutils literal notranslate"><span class="pre">bvh_query_ray</span></code> is launched with a single thread, provided the unique <a class="reference internal" href="../api_reference/_generated/warp.uint64.html#warp.uint64" title="warp.uint64"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.uint64</span></code></a>
+<p>The Warp kernel <code class="docutils literal notranslate"><span class="pre">bvh_query_ray</span></code> is launched with a single thread, provided the unique <a class="reference internal" href="../api_reference/_generated/warp.handle.html#warp.handle" title="warp.handle"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.handle</span></code></a>
 identifier of the <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a> object, parameters describing the ray, and an array to store the results.
 In <code class="docutils literal notranslate"><span class="pre">bvh_query_ray</span></code>, <a class="reference internal" href="../language_reference/_generated/warp.bvh_query_ray.html#warp._src.lang.bvh_query_ray" title="warp._src.lang.bvh_query_ray"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.bvh_query_ray()</span></code></a> is called once to obtain an object that is stored in the
 variable <code class="docutils literal notranslate"><span class="pre">query</span></code>. An integer is also allocated as <code class="docutils literal notranslate"><span class="pre">bounds_nr</span></code> to store the volume index of the traversal.
@@ -3379,7 +3517,7 @@ which returns <code class="docutils literal notranslate"><span class="pre">True<
 a specified bounding box.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">bvh_query_aabb</span><span class="p">(</span>
-    <span class="n">bvh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+    <span class="n">bvh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
     <span class="n">lower</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span>
     <span class="n">upper</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span>
     <span class="n">bounds_intersected</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">bool</span><span class="p">],</span>
@@ -3413,7 +3551,7 @@ a specified bounding box.</p>
 <span id="id9"></span><h3>Object Lifetime Pitfall<a class="headerlink" href="#object-lifetime-pitfall" title="Link to this heading">#</a></h3>
 <p>When working with spatial computing primitives like <a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a> and <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a>,
 it’s crucial to understand how Python’s garbage collection interacts with these objects.
-The following example demonstrate a common mistake and how to avoid it.</p>
+The following example shows a common mistake and how to avoid it.</p>
 <p><strong>Common Pitfall</strong>: Creating objects in loops and only storing their IDs</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># WRONG - objects may be garbage collected</span>
 <span class="n">hash_grids</span> <span class="o">=</span> <span class="p">[]</span>
@@ -3430,12 +3568,12 @@ The following example demonstrate a common mistake and how to avoid it.</p>
     <span class="n">hash_grid_objects</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span>  <span class="c1"># Keep the object alive</span>
 
 <span class="c1"># Create Warp array for kernel execution when needed</span>
-<span class="n">grid_ids_array</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">x</span><span class="o">.</span><span class="n">id</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">hash_grid_objects</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
+<span class="n">grid_ids_array</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">x</span><span class="o">.</span><span class="n">id</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">hash_grid_objects</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
 
 <span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">my_kernel</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">grid_ids_array</span><span class="p">])</span>
 </pre></div>
 </div>
-<p><strong>Why This Happens</strong>: When you only store the <code class="docutils literal notranslate"><span class="pre">id</span></code> attribute (which is a <a class="reference internal" href="../api_reference/_generated/warp.uint64.html#warp.uint64" title="warp.uint64"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.uint64</span></code></a> pointer),
+<p><strong>Why This Happens</strong>: When you only store the <code class="docutils literal notranslate"><span class="pre">id</span></code> attribute (an object reference represented by <a class="reference internal" href="../api_reference/_generated/warp.handle.html#warp.handle" title="warp.handle"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.handle</span></code></a>),
 Python’s garbage collector may free the original object if no other references exist. This leads to
 undefined behavior when the kernel tries to access the freed memory.</p>
 <p><strong>Common Problematic Scenarios</strong>:</p>
@@ -3444,14 +3582,18 @@ undefined behavior when the kernel tries to access the freed memory.</p>
 <li><p><strong>Creating objects in functions</strong> and returning only the ID</p></li>
 <li><p><strong>Creating objects as temporary variables</strong> that get overwritten</p></li>
 </ol>
-<p>Always maintain references to spatial computing primitive objects
-(like <a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a>, etc.) rather than just their ID values.
-This is especially important in loops, functions, and temporary variables where object scope might be unclear.</p>
-<p>When a graph captures a <a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a> ID, the caller must
-keep the <code class="docutils literal notranslate"><span class="pre">HashGrid</span></code> alive until every graph that captures its ID is destroyed.
-This caller-ownership contract is the same for live CPU and CUDA graphs. The
-graph retains the array inputs captured by <code class="docutils literal notranslate"><span class="pre">HashGrid.build()</span></code>, including
-normalized views and their backing allocations.</p>
+<p><strong>Graph capture</strong>: When a graph captures a <a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Mesh</span></code></a>,
+or <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Volume</span></code></a> ID, the caller must keep that object alive until every graph
+that captures its ID is destroyed.
+This caller-ownership contract is the same for live CPU and CUDA graphs.</p>
+<p>The graph itself keeps alive the arrays that these operations record:</p>
+<ul class="simple">
+<li><p>The inputs of <code class="docutils literal notranslate"><span class="pre">HashGrid.build()</span></code>, including normalized views and their backing allocations.</p></li>
+<li><p>The arrays assigned to <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.points</span></code></a> or
+<a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.velocities</span></code></a>, and the arrays they replace.</p></li>
+<li><p>The arrays passed to <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.rebuild" title="warp.Volume.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.rebuild()</span></code></a>,
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_tiles" title="warp.Volume.get_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_tiles()</span></code></a>, or <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_voxels" title="warp.Volume.get_voxels"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_voxels()</span></code></a>.</p></li>
+</ul>
 </section>
 </section>
 <section id="isosurface-extraction">
@@ -3515,7 +3657,7 @@ before the edge of the grid.</p></td>
 field values to the vertex positions. None of them closes off the mesh where the
 surface leaves the grid.</p>
 <p>To compare the dense extractors on the same scene, run
-<a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.19/warp/examples/geometry/example_isosurface.py">warp/examples/geometry/example_isosurface.py</a> with <code class="docutils literal notranslate"><span class="pre">&lt;method&gt;</span></code> set to
+<a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.20/warp/examples/geometry/example_isosurface.py">warp/examples/geometry/example_isosurface.py</a> with <code class="docutils literal notranslate"><span class="pre">&lt;method&gt;</span></code> set to
 <code class="docutils literal notranslate"><span class="pre">marching_cubes</span></code> or <code class="docutils literal notranslate"><span class="pre">surface_nets</span></code>:</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>warp.examples.geometry.example_isosurface<span class="w"> </span>--method<span class="w"> </span>&lt;method&gt;
 </pre></div>
@@ -3561,7 +3703,7 @@ True
 </div>
 <p>The resulting mesh is stored in <code class="docutils literal notranslate"><span class="pre">mc.verts</span></code> as a <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array" title="warp.array"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.array</span></code></a> of
 <a class="reference internal" href="../api_reference/_generated/warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.vec3</span></code></a> vertices and in <code class="docutils literal notranslate"><span class="pre">mc.indices</span></code> as a flat <a class="reference internal" href="../api_reference/_generated/warp.int32.html#warp.int32" title="warp.int32"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.int32</span></code></a> index array.</p>
-<p>See <a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.19/warp/examples/geometry/example_isosurface.py">warp/examples/geometry/example_isosurface.py</a> for a complete usage example.</p>
+<p>See <a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.20/warp/examples/geometry/example_isosurface.py">warp/examples/geometry/example_isosurface.py</a> for a complete usage example.</p>
 </section>
 <section id="sparse-marching-cubes">
 <h3>Sparse Marching Cubes<a class="headerlink" href="#sparse-marching-cubes" title="Link to this heading">#</a></h3>
@@ -3717,11 +3859,11 @@ vertices lie on the sphere: True
 cells – more than ten times what the search evaluated – and the gap grows
 with resolution. The subscripts here are also centered on the origin and
 therefore negative on one side, which the extractor handles directly.</p>
-<p>See <a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.19/warp/examples/geometry/example_sparse_marching_cubes.py">warp/examples/geometry/example_sparse_marching_cubes.py</a> for a
+<p>See <a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.20/warp/examples/geometry/example_sparse_marching_cubes.py">warp/examples/geometry/example_sparse_marching_cubes.py</a> for a
 complete usage example, with an interactive rendering mode and a
 <code class="docutils literal notranslate"><span class="pre">--show-cells</span></code> option that draws the octree leaf cells as a voxel cage
 around the surface, and
-<a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.19/warp/examples/benchmarks/benchmark_sparse_marching_cubes.py">warp/examples/benchmarks/benchmark_sparse_marching_cubes.py</a> for a
+<a class="extlink-github reference external" href="https://github.com/NVIDIA/warp/blob/release-1.20/warp/examples/benchmarks/benchmark_sparse_marching_cubes.py">warp/examples/benchmarks/benchmark_sparse_marching_cubes.py</a> for a
 sparse-versus-dense performance comparison.</p>
 </section>
 </section>
@@ -4042,7 +4184,7 @@ Journal of Computer Graphics Techniques (JCGT), vol. 9, no. 3, 20–38, 2020.</p
 
 
               
-                <dialog id="pst-secondary-sidebar-modal"></dialog>
+                <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
                 <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
 
 
@@ -4136,6 +4278,7 @@ Journal of Computer Graphics Techniques (JCGT), vol. 9, no. 3, 20–38, 2020.</p
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#spatial-computing-primitives">Spatial Computing Primitives</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#object-handles">Object Handles</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#meshes">Meshes</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#hash-grids">Hash Grids</a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#grouped-hash-grids">Grouped Hash Grids</a></li>
@@ -4177,7 +4320,7 @@ Journal of Computer Graphics Techniques (JCGT), vol. 9, no. 3, 20–38, 2020.</p
 
   
   <div class="tocsection editthispage">
-    <a href="https://github.com/NVIDIA/warp/edit/release-1.19/docs/user_guide/runtime.rst">
+    <a href="https://github.com/NVIDIA/warp/edit/release-1.20/docs/user_guide/runtime.rst">
       <i class="fa-solid fa-pencil"></i>
       
       
@@ -4204,8 +4347,8 @@ Journal of Computer Graphics Techniques (JCGT), vol. 9, no. 3, 20–38, 2020.</p
   
 
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../_static/scripts/bootstrap.js?digest=cb8930eaaf36d9849b67"></script>
-<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=cb8930eaaf36d9849b67"></script>
+  <script defer src="../_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
 
 
   <footer class="bd-footer">
