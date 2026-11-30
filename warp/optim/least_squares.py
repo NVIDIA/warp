@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Batched nonlinear least squares on manifolds (Levenberg-Marquardt, Gauss-Newton), built on cuNLSDx.
+
+Many problems of one shape, one per environment, are solved at once; each environment's normal
+equations are a small dense system solved with Warp's tile Cholesky. The per-item math comes from
+cuNLSDx, a header-only CUDA library: set ``CUNLSDX_INCLUDE_DIR`` or call
+:func:`set_cunlsdx_include_dir`.
+
+Usage:
+    This module must be explicitly imported::
+
+        import warp.optim.least_squares
+"""
+
+from warp._src.optim.least_squares import Manifold as Manifold
+from warp._src.optim.least_squares import Problem as Problem
+from warp._src.optim.least_squares import RobustLoss as RobustLoss
+from warp._src.optim.least_squares import Solver as Solver
+from warp._src.optim.least_squares import SolveResult as SolveResult
+from warp._src.optim.least_squares import StateBatch as StateBatch
+from warp._src.optim.least_squares import set_cunlsdx_include_dir as set_cunlsdx_include_dir
