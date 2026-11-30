@@ -209,8 +209,25 @@ def aslinearoperator(
         return diag_mv_impl(A, x, y, z, alpha, beta)
 
     def diag_mv_vec(x, y, z, alpha, beta):
-        return diag_mv_impl(
-            _as_scalar_array(A), _as_scalar_array(x), _as_scalar_array(y), _as_scalar_array(z), alpha, beta
+        if all(arr.is_contiguous for arr in (A, x, y, z)):
+            return diag_mv_impl(
+                _as_scalar_array(A), _as_scalar_array(x), _as_scalar_array(y), _as_scalar_array(z), alpha, beta
+            )
+
+        scalar_type = type_scalar_type(A.dtype)
+        A_scalar = _as_scalar_components(A)
+        wp.launch(
+            _diag_mv_vec_kernel,
+            dim=A_scalar.size,
+            device=A.device,
+            inputs=[
+                A_scalar,
+                _as_scalar_components(x),
+                _as_scalar_components(y),
+                _as_scalar_components(z),
+                scalar_type(alpha),
+                scalar_type(beta),
+            ],
         )
 
     if isinstance(A, wp.array):
@@ -850,6 +867,25 @@ def _as_scalar_array(x: wp.array):
     )
     arr._ref = x
     return arr
+
+
+def _as_scalar_components(x: wp.array):
+    """Expose rows and components separately so a strided vector keeps both strides."""
+    scalar_type = type_scalar_type(x.dtype)
+    if scalar_type != x.dtype:
+        x = x.view(scalar_type)
+    if x.ndim == 1:
+        result = wp.array(
+            ptr=x.ptr,
+            shape=(x.shape[0], 1),
+            strides=(x.strides[0], x.strides[0]),
+            dtype=x.dtype,
+            device=x.device,
+            grad=None if x.grad is None else _as_scalar_components(x.grad),
+        )
+        result._ref = x
+        return result
+    return x
 
 
 def _as_vector_array(x: wp.array, length: int):
@@ -3045,6 +3081,30 @@ def _diag_mv_kernel(
     if beta != zero:
         s += beta * y[i]
     z[i] = s
+
+
+@wp.func
+def _diag_component(a: wp.array2d[Any], index: int):
+    return a[index // a.shape[1], index % a.shape[1]]
+
+
+@wp.kernel(module="unique")
+def _diag_mv_vec_kernel(
+    A: wp.array2d[Any],
+    x: wp.array2d[Any],
+    y: wp.array2d[Any],
+    z: wp.array2d[Any],
+    alpha: Any,
+    beta: Any,
+):
+    index = wp.tid()
+    zero = type(alpha)(0)
+    s = z.dtype(zero)
+    if alpha != zero:
+        s += alpha * (_diag_component(A, index) * _diag_component(x, index))
+    if beta != zero:
+        s += beta * _diag_component(y, index)
+    z[index // z.shape[1], index % z.shape[1]] = s
 
 
 @wp.func
