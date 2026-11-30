@@ -64,7 +64,7 @@
   `warp.geometry.intersect_seg_tri()`. They accept `wp.vec3` or `wp.vec3d` and count touching as an intersection. Tests
   between two triangles or between a segment and a triangle also detect overlap in the same plane
   ([GH-2150](https://github.com/NVIDIA/warp/issues/2150)).
-- Add `warp.geometry.self_intersect_tri_tri()` to detect intersections between mesh triangles beyond a shared vertex or
+- Add `warp.geometry.intersect_tri_tri_self()` to detect intersections between mesh triangles beyond a shared vertex or
   edge, identified by vertex IDs. Duplicate faces are reported as intersecting
   ([GH-2150](https://github.com/NVIDIA/warp/issues/2150)).
 - Add `warp.geometry.super_fibonacci()`, which can be called from kernels to sample rotations near-uniformly
