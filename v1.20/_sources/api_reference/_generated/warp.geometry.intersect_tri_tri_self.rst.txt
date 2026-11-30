@@ -1,9 +1,9 @@
-﻿warp.geometry.self\_intersect\_tri\_tri
+﻿warp.geometry.intersect\_tri\_tri\_self
 =======================================
 
 .. currentmodule:: warp.geometry
 
-.. function:: self_intersect_tri_tri(a0: vec3f, a1: vec3f, a2: vec3f, b0: vec3f, b1: vec3f, b2: vec3f, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float64 = float64(1e-06)) -> bool
+.. function:: intersect_tri_tri_self(a0: vec3f, a1: vec3f, a2: vec3f, b0: vec3f, b1: vec3f, b2: vec3f, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float64 = float64(1e-06)) -> bool
 
    .. wp-function-tags::
       :kernel: true
@@ -54,7 +54,7 @@
              duplicate face; ``False`` for separation or ordinary adjacency.
    
 
-.. function:: self_intersect_tri_tri(a0: vec3d, a1: vec3d, a2: vec3d, b0: vec3d, b1: vec3d, b2: vec3d, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float64 = float64(1e-06)) -> bool
+.. function:: intersect_tri_tri_self(a0: vec3d, a1: vec3d, a2: vec3d, b0: vec3d, b1: vec3d, b2: vec3d, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float64 = float64(1e-06)) -> bool
    :noindex:
 
    .. wp-function-tags::
@@ -63,9 +63,9 @@
       :differentiable: false
       :source: https://github.com/NVIDIA/warp/blob/release-1.20/warp/_src/geometry/intersect.py#L868-L881
 
-   Double-precision overload of :func:`warp.geometry.self_intersect_tri_tri`.
+   Double-precision overload of :func:`warp.geometry.intersect_tri_tri_self`.
 
-.. function:: self_intersect_tri_tri(a0: vec3f, a1: vec3f, a2: vec3f, b0: vec3f, b1: vec3f, b2: vec3f, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float32) -> bool
+.. function:: intersect_tri_tri_self(a0: vec3f, a1: vec3f, a2: vec3f, b0: vec3f, b1: vec3f, b2: vec3f, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float32) -> bool
    :noindex:
 
    .. wp-function-tags::
@@ -74,9 +74,9 @@
       :differentiable: false
       :source: https://github.com/NVIDIA/warp/blob/release-1.20/warp/_src/geometry/intersect.py#L884-L897
 
-   Float32 tolerance overload; see :func:`warp.geometry.self_intersect_tri_tri`.
+   Float32 tolerance overload; see :func:`warp.geometry.intersect_tri_tri_self`.
 
-.. function:: self_intersect_tri_tri(a0: vec3d, a1: vec3d, a2: vec3d, b0: vec3d, b1: vec3d, b2: vec3d, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float32) -> bool
+.. function:: intersect_tri_tri_self(a0: vec3d, a1: vec3d, a2: vec3d, b0: vec3d, b1: vec3d, b2: vec3d, vertex_ids_a: vec3i, vertex_ids_b: vec3i, tol: float32) -> bool
    :noindex:
 
    .. wp-function-tags::
@@ -85,4 +85,4 @@
       :differentiable: false
       :source: https://github.com/NVIDIA/warp/blob/release-1.20/warp/_src/geometry/intersect.py#L900-L913
 
-   Float32 tolerance overload; see :func:`warp.geometry.self_intersect_tri_tri`.
+   Float32 tolerance overload; see :func:`warp.geometry.intersect_tri_tri_self`.

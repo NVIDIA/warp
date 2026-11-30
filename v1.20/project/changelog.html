@@ -619,7 +619,7 @@ Both functions support CUDA graph capture (<a class="reference external" href="h
 <code class="docutils literal notranslate"><span class="pre">warp.geometry.intersect_seg_tri()</span></code>. They accept <code class="docutils literal notranslate"><span class="pre">wp.vec3</span></code> or <code class="docutils literal notranslate"><span class="pre">wp.vec3d</span></code> and count touching as an intersection. Tests
 between two triangles or between a segment and a triangle also detect overlap in the same plane
 (<a class="reference external" href="https://github.com/NVIDIA/warp/issues/2150">GH-2150</a>).</p></li>
-<li><p>Add <code class="docutils literal notranslate"><span class="pre">warp.geometry.self_intersect_tri_tri()</span></code> to detect intersections between mesh triangles beyond a shared vertex or
+<li><p>Add <code class="docutils literal notranslate"><span class="pre">warp.geometry.intersect_tri_tri_self()</span></code> to detect intersections between mesh triangles beyond a shared vertex or
 edge, identified by vertex IDs. Duplicate faces are reported as intersecting
 (<a class="reference external" href="https://github.com/NVIDIA/warp/issues/2150">GH-2150</a>).</p></li>
 <li><p>Add <code class="docutils literal notranslate"><span class="pre">warp.geometry.super_fibonacci()</span></code>, which can be called from kernels to sample rotations near-uniformly
