@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for ``warp.geometry.self_intersect_tri_tri``.
+"""Tests for ``warp.geometry.intersect_tri_tri_self``.
 
 Several adjacency fixtures are inspired by PaMO's Appendix 13 and released CUDA code.
 Reference: https://arxiv.org/html/2509.05595v1#S13
@@ -27,7 +27,7 @@ from warp.tests.unittest_utils import add_function_test, get_test_devices
 @wp.kernel(enable_backward=False)
 def self_intersect_kernel(points: wp.array2d[Any], ids: wp.array2d[wp.vec3i], tol: wp.array[Any], hits: wp.array[bool]):
     i = wp.tid()
-    hits[i] = wp.geometry.self_intersect_tri_tri(
+    hits[i] = wp.geometry.intersect_tri_tri_self(
         points[i, 0],
         points[i, 1],
         points[i, 2],
@@ -46,13 +46,13 @@ def compare_unrelated_kernel(points: wp.array2d[Any], tol: wp.array[Any], hits: 
     a, b = wp.vec3i(0, 1, 2), wp.vec3i(3, 4, 5)
     a0, a1, a2 = points[i, 0], points[i, 1], points[i, 2]
     b0, b1, b2 = points[i, 3], points[i, 4], points[i, 5]
-    hits[i, 0] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b)
+    hits[i, 0] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b)
     hits[i, 1] = wp.geometry.intersect_tri_tri(a0, a1, a2, b0, b1, b2)
-    hits[i, 2] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b, tol[i])
+    hits[i, 2] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b, tol[i])
     hits[i, 3] = wp.geometry.intersect_tri_tri(a0, a1, a2, b0, b1, b2, tol[i])
-    hits[i, 4] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b, tol=tol[i])
-    hits[i, 5] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b, tol=wp.float64(1e-6))
-    hits[i, 6] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b, tol=1e-6)
+    hits[i, 4] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b, tol=tol[i])
+    hits[i, 5] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b, tol=wp.float64(1e-6))
+    hits[i, 6] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b, tol=1e-6)
     hits[i, 7] = wp.geometry.intersect_tri_tri(a0, a1, a2, b0, b1, b2, tol=1e-6)
 
 
@@ -62,10 +62,10 @@ def tolerance_forms_kernel(points: wp.array2d[Any], ids: wp.array2d[wp.vec3i], h
     a0, a1, a2 = points[i, 0], points[i, 1], points[i, 2]
     b0, b1, b2 = points[i, 3], points[i, 4], points[i, 5]
     a, b = ids[i, 0], ids[i, 1]
-    hits[i, 0] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b)
-    hits[i, 1] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b, wp.float64(1e-6))
-    hits[i, 2] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b, tol=1e-6)
-    hits[i, 3] = wp.geometry.self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, a, b, tol=0.0)
+    hits[i, 0] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b)
+    hits[i, 1] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b, wp.float64(1e-6))
+    hits[i, 2] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b, tol=1e-6)
+    hits[i, 3] = wp.geometry.intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, a, b, tol=0.0)
 
 
 wp.overload(self_intersect_kernel, [wp.array2d[wp.vec3], wp.array2d[wp.vec3i], wp.array[wp.float32], wp.array[bool]])
@@ -414,7 +414,7 @@ def test_mesh_pairs(test, device):
     run_cases(test, device, vertices[ids].reshape(-1, 6, 3), ids, expected, 1e-6)
 
 
-class TestSelfIntersectTriTri(unittest.TestCase):
+class TestIntersectTriTriSelf(unittest.TestCase):
     pass
 
 
@@ -429,7 +429,7 @@ for name, function in (
     ("mesh_pairs", test_mesh_pairs),
     ("thin_shared_edge", test_thin_shared_edge),
 ):
-    add_function_test(TestSelfIntersectTriTri, f"test_{name}", function, devices=get_test_devices())
+    add_function_test(TestIntersectTriTriSelf, f"test_{name}", function, devices=get_test_devices())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

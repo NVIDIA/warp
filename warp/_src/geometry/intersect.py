@@ -715,7 +715,7 @@ def _contains_vertex_id(ids: wp.vec3i, vertex_id: int):
 
 
 @wp.func(inline=True)
-def _self_intersect_tri_tri(
+def _intersect_tri_tri_self(
     a0: Any,
     a1: Any,
     a2: Any,
@@ -807,7 +807,7 @@ def _self_intersect_tri_tri(
 
 
 @wp.func(inline=True)
-def self_intersect_tri_tri(
+def intersect_tri_tri_self(
     a0: wp.vec3,
     a1: wp.vec3,
     a2: wp.vec3,
@@ -862,11 +862,11 @@ def self_intersect_tri_tri(
         ``True`` for intersection beyond the shared vertex or edge, or for a
         duplicate face; ``False`` for separation or ordinary adjacency.
     """
-    return _self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
+    return _intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
 
 
 @wp.func(inline=True)
-def self_intersect_tri_tri(
+def intersect_tri_tri_self(
     a0: wp.vec3d,
     a1: wp.vec3d,
     a2: wp.vec3d,
@@ -877,12 +877,12 @@ def self_intersect_tri_tri(
     vertex_ids_b: wp.vec3i,
     tol: wp.float64 = _DEFAULT_INTERSECTION_TOL,
 ) -> bool:
-    """Double-precision overload of :func:`warp.geometry.self_intersect_tri_tri`."""
-    return _self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
+    """Double-precision overload of :func:`warp.geometry.intersect_tri_tri_self`."""
+    return _intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
 
 
 @wp.func(inline=True)
-def self_intersect_tri_tri(
+def intersect_tri_tri_self(
     a0: wp.vec3,
     a1: wp.vec3,
     a2: wp.vec3,
@@ -893,12 +893,12 @@ def self_intersect_tri_tri(
     vertex_ids_b: wp.vec3i,
     tol: wp.float32,
 ) -> bool:
-    """Float32 tolerance overload; see :func:`warp.geometry.self_intersect_tri_tri`."""
-    return _self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
+    """Float32 tolerance overload; see :func:`warp.geometry.intersect_tri_tri_self`."""
+    return _intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
 
 
 @wp.func(inline=True)
-def self_intersect_tri_tri(
+def intersect_tri_tri_self(
     a0: wp.vec3d,
     a1: wp.vec3d,
     a2: wp.vec3d,
@@ -909,9 +909,9 @@ def self_intersect_tri_tri(
     vertex_ids_b: wp.vec3i,
     tol: wp.float32,
 ) -> bool:
-    """Float32 tolerance overload; see :func:`warp.geometry.self_intersect_tri_tri`."""
-    return _self_intersect_tri_tri(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
+    """Float32 tolerance overload; see :func:`warp.geometry.intersect_tri_tri_self`."""
+    return _intersect_tri_tri_self(a0, a1, a2, b0, b1, b2, vertex_ids_a, vertex_ids_b, tol)
 
 
-self_intersect_tri_tri.__doc__ = self_intersect_tri_tri.doc
-_register_predicate(self_intersect_tri_tri)
+intersect_tri_tri_self.__doc__ = intersect_tri_tri_self.doc
+_register_predicate(intersect_tri_tri_self)
