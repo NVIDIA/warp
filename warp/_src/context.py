@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import collections
 import ctypes
 import enum
@@ -3446,28 +3447,38 @@ class ModuleHasher:
         return ch.digest()
 
     def get_constant_bytes(self, value) -> bytes:
+        """Identify a captured constant by its Warp type and stored value."""
+        if warp._src.types.is_struct(value):
+            # The schema includes the struct's own identity and nested field types.
+            return value._cls.hash + bytes(value._ctype)
+
+        value_type = type(value)
         if isinstance(value, int):
-            # this also handles builtins.bool
-            return bytes(ctypes.c_int(value))
+            # Preserve bool's distinct type and hash IntEnum and IntFlag as integers.
+            value_type = builtins.bool if value_type is builtins.bool else int
+            storage = bytes(ctypes.c_int(value))
         elif isinstance(value, float):
-            return bytes(ctypes.c_float(value))
-        elif isinstance(value, warp._src.types.float16):
-            # float16 is a special case
-            return bytes(ctypes.c_float(value.value))
-        elif isinstance(value, warp._src.types.bfloat16):
-            # bfloat16 is a special case
-            return bytes(ctypes.c_float(value.value))
-        elif isinstance(value, tuple(warp._src.types.scalar_and_bool_types)):
-            return bytes(value._type_(value.value))
+            value_type = float
+            storage = bytes(ctypes.c_float(value))
+        elif isinstance(value, warp._src.types.scalar_and_bool_types):
+            if value_type not in warp._src.types.simple_type_codes:
+                # Closure scanning can see subclasses even in branches removed by wp.static().
+                value_type = next(
+                    base for base in value_type.__mro__[1:] if base in warp._src.types.scalar_and_bool_types
+                )
+            if value_type in (warp._src.types.float16, warp._src.types.bfloat16):
+                storage = bytes(ctypes.c_float(value.value))
+            else:
+                storage = bytes(value._type_(value.value))
         elif hasattr(value, "_wp_scalar_type_"):
-            # Read the stored bytes, which bfloat16 composite values don't export as a buffer.
-            return ctypes.string_at(ctypes.addressof(value), ctypes.sizeof(value))
-        elif warp._src.types.is_struct(value):
-            return bytes(value._ctype)
-        elif warp._src.types.is_native_type(type(value)):
-            return bytes(value)
+            # bfloat16 composite values do not export their storage as a buffer.
+            storage = ctypes.string_at(ctypes.addressof(value), ctypes.sizeof(value))
+        elif warp._src.types.is_native_type(value_type):
+            storage = bytes(value)
         else:
-            raise TypeError(f"Invalid constant type: {type(value)}")
+            raise TypeError(f"Invalid constant type: {value_type}")
+
+        return warp._src.types.get_type_code(value_type).encode("utf-8") + storage
 
     def get_hash(self) -> bytes:
         return self.hash
