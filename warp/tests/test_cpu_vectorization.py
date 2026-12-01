@@ -48,6 +48,12 @@ def cpu_simple_array_kernel(a: wp.array[float], output: wp.array[float]):
 
 
 @wp.kernel(module="unique", module_options={"enable_backward": False, "optimization_level": 2})
+def cpu_tid_linear_array_kernel(a: wp.array[float], output: wp.array[float]):
+    i = wp.tid_linear()
+    output[i] = a[i] * 2.0
+
+
+@wp.kernel(module="unique", module_options={"enable_backward": False, "optimization_level": 2})
 def cpu_mixed_dimensional_array_kernel(a: wp.array[float], b: wp.array2d[float], output: wp.array[float]):
     i = wp.tid()
     output[i] = a[i] + b[i, 0]
@@ -334,6 +340,13 @@ class TestCpuVectorization(unittest.TestCase):
         self.assertIn(f"{name}_cpu_forward_tasks<true>", source)
         self.assertIn(f"{name}_cpu_backward_tasks<true>", source)
         self.assertIn("wp_contiguous_args", source)
+
+        tid_linear_module = cpu_tid_linear_array_kernel.module
+        tid_linear_name = cpu_tid_linear_array_kernel.get_mangled_name()
+        tid_linear_module.mark_modified()
+        tid_linear_options = tid_linear_module.resolve_options(wp.config, block_dim=block_dim)
+        tid_linear_source, _, _, _, _ = tid_linear_module._run_codegen(tid_linear_options, is_cpu=True)
+        self.assertIn(f"{tid_linear_name}_cpu_forward_tasks<true>", tid_linear_source)
 
         mixed_module = cpu_mixed_dimensional_array_kernel.module
         mixed_name = cpu_mixed_dimensional_array_kernel.get_mangled_name()
