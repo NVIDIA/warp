@@ -618,19 +618,22 @@ linux-x86_64 cu13 test:
   script:
     - uv run --locked --extra dev --extra torch-cu13 --extra cutile -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
 
-# A temporary job for testing on Blackwell until more runners are available
+# Each job gets a fresh VM with one RTX PRO 6000. These runners use the shell
+# executor and ignore `image:`, so the job installs uv itself.
 linux-x86_64 cu13 blackwell test:
   needs: [linux-x86_64 cu13 build]
-  image: $UV_TRIXIE_SLIM_IMAGE
   extends:
     - .test_common_with_coverage
-    - .blackwell_warp_tags
   before_script:
     - df -h
     - !reference [.snippets, print-cpu-info]
     - !reference [.snippets, move-linux-x86_64-binaries]
+    - curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$CI_PROJECT_DIR/_uv" sh
+    - export PATH="$CI_PROJECT_DIR/_uv:$PATH"
   script:
     - uv run --locked --extra dev --extra torch-cu13 --extra cutile -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
+  tags:
+    - lnx-x86_64-gpu-1x-595.58.03-blackwell
 
 linux-x86_64 cu13 free-threaded test:
   stage: test
@@ -764,8 +767,8 @@ windows-x86_64 cu13 test:
       # namespace that the cutile extra relies on
       uv run --locked --extra dev --extra torch-cu13 --extra cutile --with "jax>=0.5" -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
 
-# Exercise the omniblue KubeVirt development pool without replacing the generic
-# Windows GPU jobs that cover the existing A40/L40 fleet.
+# Each job gets a fresh VM with one RTX PRO 6000. The generic Windows GPU jobs
+# above cover the A40/L40 fleet.
 windows-x86_64 cu13 blackwell test:
   stage: test
   needs: [windows-x86_64 cu13 build]
@@ -783,7 +786,7 @@ windows-x86_64 cu13 blackwell test:
       $env:PATH = "$env:CI_PROJECT_DIR\_uv;$env:PATH"
       uv run --extra dev --extra torch-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
   tags:
-    - win-x86_64-gpu-1x-595.97-kubevirt-dev
+    - win-x86_64-gpu-1x-595.97-blackwell
 
 # Optional multi-GPU Windows job (likely longer queue time)
 windows-x86_64 cu13 mgpu test:
