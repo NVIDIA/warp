@@ -9,7 +9,7 @@
       :kernel: true
       :python: unknown
       :differentiable: unknown
-      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/sparse.py#L2140-L2166
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/sparse.py#L2146-L2172
 
    Return the index of the block at block-coordinates (row, col), or -1 if no such block exists.
    
@@ -30,7 +30,7 @@
       :kernel: true
       :python: unknown
       :differentiable: unknown
-      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/sparse.py#L2169-L2191
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/sparse.py#L2175-L2197
 
    Return the active block index in a capacity-aware BSR matrix, or -1 if no such block exists.
    

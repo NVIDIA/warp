@@ -526,7 +526,7 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">groups</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L6805-L7098"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L6804-L7097"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh" title="Link to this definition">#</a></dt>
 <dd><p>Triangle mesh for collision detection, ray casting, and spatial queries.</p>
 <p>Class representing a triangle mesh.</p>
 <dl class="py attribute">
@@ -610,7 +610,7 @@ Should be a 1D array with shape <code class="docutils literal notranslate"><span
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.Mesh.refit">
-<span class="sig-name descname"><span class="pre">refit</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L6971-L6987"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.refit" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">refit</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L6970-L6986"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.refit" title="Link to this definition">#</a></dt>
 <dd><p>Refit the BVH to points.</p>
 <p>This should be called after users modify the <code class="docutils literal notranslate"><span class="pre">points</span></code> data.</p>
 <div class="admonition note">
@@ -623,7 +623,7 @@ with <a class="reference internal" href="warp.capture_save.html#warp.capture_sav
 
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.Mesh.points">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">points</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7023-L7036"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.points" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">points</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7022-L7035"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.points" title="Link to this definition">#</a></dt>
 <dd><p>The array of mesh’s vertex positions of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p>
 <p>The <cite>Mesh.points</cite> property has a custom setter method. Users can modify the vertex positions in-place,
 but <a class="reference internal" href="#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">refit()</span></code></a> must be called manually after such modifications. Alternatively, assigning a new array
@@ -636,7 +636,7 @@ launched. Such a graph is replay-only and cannot be serialized with <a class="re
 
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.Mesh.velocities">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">velocities</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7063-L7074"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.velocities" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">velocities</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7062-L7073"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.velocities" title="Link to this definition">#</a></dt>
 <dd><p>The array of mesh’s velocities of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p>
 <p>This is a property with a custom setter method. Users can modify the velocities in-place,
 or assign a new array to this property. No refitting is needed for changing velocities.</p>
