@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Batched nonlinear least squares on manifolds (Levenberg-Marquardt, Gauss-Newton), built on cuNLSDx.
+"""Batched nonlinear least squares on manifolds (Levenberg-Marquardt, Gauss-Newton, augmented Lagrangian), built on cuNLSDx.
 
 Many problems of one shape, one per environment, are solved at once; each environment's normal
 equations are a small dense system solved with Warp's tile Cholesky. The per-item math comes from
@@ -14,6 +14,8 @@ Usage:
         import warp.optim.least_squares
 """
 
+from warp._src.optim.least_squares import ConstrainedSolver as ConstrainedSolver
+from warp._src.optim.least_squares import ConstrainedSolveResult as ConstrainedSolveResult
 from warp._src.optim.least_squares import Manifold as Manifold
 from warp._src.optim.least_squares import Problem as Problem
 from warp._src.optim.least_squares import RobustLoss as RobustLoss

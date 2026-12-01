@@ -202,6 +202,219 @@ def test_argument_checks(test, device):
         ls.Solver().solve(big)
 
 
+# ---------------------------------------------------------------------------------------------
+# Custom factors (residuals written as Warp functions)
+# ---------------------------------------------------------------------------------------------
+
+mat23 = wp.types.matrix(shape=(2, 3), dtype=float)  # a correspondence: rows a (source), b (target)
+mat36 = wp.types.matrix(shape=(3, 6), dtype=float)
+
+
+@wp.func
+def _rotation(X: wp.mat44):
+    return wp.mat33(X[0, 0], X[0, 1], X[0, 2], X[1, 0], X[1, 1], X[1, 2], X[2, 0], X[2, 1], X[2, 2])
+
+
+@wp.func
+def point_to_point(X: wp.mat44, d: mat23):
+    """R = R a + t - b."""
+    a = wp.vec3(d[0, 0], d[0, 1], d[0, 2])
+    b = wp.vec3(d[1, 0], d[1, 1], d[1, 2])
+    return _rotation(X) * a + wp.vec3(X[0, 3], X[1, 3], X[2, 3]) - b
+
+
+@wp.func
+def point_to_point_jacobian(X: wp.mat44, d: mat23):
+    """dr/d[phi, rho] under X Exp(delta): [-R [a]x | R]."""
+    a = wp.vec3(d[0, 0], d[0, 1], d[0, 2])
+    R = _rotation(X)
+    left = -R * wp.skew(a)
+    J = mat36()
+    for i in range(3):
+        for j in range(3):
+            J[i, j] = left[i, j]
+            J[i, 3 + j] = R[i, j]
+    return J
+
+
+@wp.func
+def body_frame_point(X: wp.mat44, p: wp.vec3, observed: wp.vec3):
+    """Return the residual of landmark p seen from pose X: Rᵀ (p - t) - observed."""
+    return wp.transpose(_rotation(X)) * (p - wp.vec3(X[0, 3], X[1, 3], X[2, 3])) - observed
+
+
+def test_custom_point_to_point(test, device):
+    """Numeric and analytic Jacobians both recover the pose aligning 6 point pairs."""
+    rng = np.random.default_rng(5)
+    E, K = 32, 6
+    truth = np.array([_random_element(ls.Manifold.SE3, rng, 1.0) for _ in range(E)])
+    a = rng.normal(size=(E, K, 3))
+    b = np.einsum("eij,ekj->eki", truth[:, :3, :3], a) + truth[:, None, :3, 3]
+    pairs = wp.array(np.stack([a, b], axis=2).astype(np.float32), dtype=mat23, device=device)
+    init = np.array([truth[e] @ _random_element(ls.Manifold.SE3, rng, 0.3) for e in range(E)])
+    solutions = {}
+    for name, jacobian in (("numeric", None), ("analytic", point_to_point_jacobian)):
+        poses = wp.array(init[:, None].astype(np.float32), dtype=wp.mat44, device=device)
+        problem = ls.Problem(E)
+        x = problem.add_states(poses, ls.Manifold.SE3)
+        problem.add_custom(point_to_point, [(x, np.zeros(K, dtype=int))], 3, data=pairs, jacobian=jacobian)
+        result = ls.Solver(max_iterations=30).solve(problem)
+        test.assertLess(result.final_cost.numpy().max(), 1e-8, name)
+        solutions[name] = poses.numpy()[:, 0]
+        test.assertLess(np.abs(solutions[name] - truth).max(), 1e-3, name)
+    test.assertLess(np.abs(solutions["numeric"] - solutions["analytic"]).max(), 1e-4)
+
+
+def test_custom_two_slots_of_two_kinds(test, device):
+    """SE(3) poses (anchored by priors) and vec3 landmarks, linked by a custom observation factor."""
+    rng = np.random.default_rng(6)
+    E, P, L = 16, 3, 4
+    poses_true = np.array([[_random_element(ls.Manifold.SE3, rng, 1.0) for _ in range(P)] for _ in range(E)])
+    points_true = rng.normal(size=(E, L, 3)) * 2.0
+    pose_idx, point_idx = np.repeat(np.arange(P), L), np.tile(np.arange(L), P)
+    obs = np.einsum(
+        "ekji,ekj->eki",
+        poses_true[:, pose_idx, :3, :3],
+        points_true[:, point_idx] - poses_true[:, pose_idx][:, :, :3, 3],
+    )
+    poses = wp.array(
+        np.array(
+            [[poses_true[e, p] @ _random_element(ls.Manifold.SE3, rng, 0.1) for p in range(P)] for e in range(E)]
+        ).astype(np.float32),
+        dtype=wp.mat44,
+        device=device,
+    )
+    points = wp.array(
+        (points_true + rng.normal(size=points_true.shape) * 0.3).astype(np.float32), dtype=wp.vec3, device=device
+    )
+    problem = ls.Problem(E)
+    x = problem.add_states(poses, ls.Manifold.SE3)
+    p = problem.add_states(points, ls.Manifold.VECTOR)
+    problem.add_prior(x, wp.array(poses_true.astype(np.float32), dtype=wp.mat44, device=device))
+    problem.add_custom(
+        body_frame_point,
+        [(x, pose_idx), (p, point_idx)],
+        3,
+        data=wp.array(obs.astype(np.float32), dtype=wp.vec3, device=device),
+    )
+    result = ls.Solver(max_iterations=40).solve(problem)
+    test.assertLess(result.final_cost.numpy().max(), 1e-8)
+    test.assertLess(np.abs(points.numpy() - points_true).max(), 1e-3)
+
+
+def test_custom_factor_with_huber(test, device):
+    """A custom point-to-point factor with one gross outlier per environment."""
+    rng = np.random.default_rng(7)
+    E, K = 16, 10
+    truth = np.array([_random_element(ls.Manifold.SE3, rng, 0.5) for _ in range(E)])
+    a = rng.normal(size=(E, K, 3))
+    b = np.einsum("eij,ekj->eki", truth[:, :3, :3], a) + truth[:, None, :3, 3]
+    b[:, 0] += 20.0
+    pairs = wp.array(np.stack([a, b], axis=2).astype(np.float32), dtype=mat23, device=device)
+    poses = wp.array(np.tile(np.eye(4), (E, 1, 1, 1)).astype(np.float32), dtype=wp.mat44, device=device)
+    problem = ls.Problem(E)
+    x = problem.add_states(poses, ls.Manifold.SE3)
+    problem.add_custom(point_to_point, [(x, np.zeros(K, dtype=int))], 3, data=pairs, loss=ls.RobustLoss("cauchy", 0.1))
+    ls.Solver(max_iterations=60).solve(problem)
+    test.assertLess(np.abs(poses.numpy()[:, 0] - truth)[:, :3, 3].max(), 0.05)
+
+
+# ---------------------------------------------------------------------------------------------
+# Constraints (augmented Lagrangian)
+# ---------------------------------------------------------------------------------------------
+
+vec1 = wp.types.vector(length=1, dtype=float)
+mat13 = wp.types.matrix(shape=(1, 3), dtype=float)
+
+
+@wp.func
+def on_unit_sphere(p: wp.vec3):
+    """Return the constraint value |p|² - 1 (equality)."""
+    return vec1(wp.dot(p, p) - 1.0)
+
+
+@wp.func
+def on_unit_sphere_jacobian(p: wp.vec3):
+    """Return d(|p|² - 1)/dp = 2 pᵀ."""
+    return mat13(2.0 * p[0], 2.0 * p[1], 2.0 * p[2])
+
+
+@wp.func
+def below_plane(p: wp.vec3, plane: wp.vec4):
+    """Return the constraint value n·p - b (inequality: n·p <= b)."""
+    return vec1(plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] - plane[3])
+
+
+@wp.func
+def pose_on_ground(X: wp.mat44):
+    """Return the constraint value t_z (equality: the pose's position on the plane z = 0)."""
+    return vec1(X[2, 3])
+
+
+def _point_problem(device, targets):
+    E = targets.shape[0]
+    x = wp.array(np.zeros((E, 1, 3), dtype=np.float32), dtype=wp.vec3, device=device)
+    problem = ls.Problem(E)
+    s = problem.add_states(x, ls.Manifold.VECTOR)
+    problem.add_prior(s, wp.array(targets[:, None].astype(np.float32), dtype=wp.vec3, device=device))
+    return problem, s, x
+
+
+def test_constraint_equality_sphere(test, device):
+    """Closest point on the unit sphere to each target, numeric and analytic constraint Jacobians."""
+    rng = np.random.default_rng(8)
+    targets = rng.normal(size=(64, 3)) * 2.0
+    expected = targets / np.linalg.norm(targets, axis=1, keepdims=True)
+    for jacobian in (None, on_unit_sphere_jacobian):
+        problem, s, x = _point_problem(device, targets)
+        problem.add_constraint(on_unit_sphere, [(s, [0])], 1, kind="equality", jacobian=jacobian)
+        result = ls.ConstrainedSolver(constraint_tolerance=1e-5).solve(problem)
+        test.assertTrue((result.status.numpy() == 1).all())
+        test.assertLess(result.violation.numpy().max(), 1e-5)
+        test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-3)
+
+
+def test_constraint_inequality_half_space(test, device):
+    """n·x <= b: targets beyond the plane project onto it; targets inside stay put."""
+    rng = np.random.default_rng(9)
+    E = 64
+    targets = rng.normal(size=(E, 3))
+    normal = np.array([0.0, 0.0, 1.0])
+    b = np.where(np.arange(E) % 2 == 0, targets[:, 2] - 0.5, targets[:, 2] + 0.5)  # even: active
+    plane = np.concatenate([np.tile(normal, (E, 1)), b[:, None]], axis=1)[:, None].astype(np.float32)
+    problem, s, x = _point_problem(device, targets)
+    problem.add_constraint(
+        below_plane, [(s, [0])], 1, kind="inequality", data=wp.array(plane, dtype=wp.vec4, device=device)
+    )
+    result = ls.ConstrainedSolver().solve(problem)
+    expected = targets.copy()
+    expected[::2, 2] = b[::2]  # projected onto the plane
+    test.assertTrue((result.status.numpy() == 1).all())
+    test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-3)
+
+
+def test_constraint_on_a_lie_group_state(test, device):
+    """An SE(3) prior pulls the pose up; an equality keeps its position on z = 0."""
+    rng = np.random.default_rng(10)
+    E = 32
+    targets = np.array([_random_element(ls.Manifold.SE3, rng, 0.5) for _ in range(E)])
+    targets[:, 2, 3] = 1.0
+    poses = wp.array(np.tile(np.eye(4), (E, 1, 1, 1)).astype(np.float32), dtype=wp.mat44, device=device)
+    problem = ls.Problem(E)
+    x = problem.add_states(poses, ls.Manifold.SE3)
+    problem.add_prior(x, wp.array(targets[:, None].astype(np.float32), dtype=wp.mat44, device=device))
+    problem.add_constraint(pose_on_ground, [(x, [0])], 1)
+    with test.assertRaises(ValueError):  # constraints need the constrained solver
+        ls.Solver().solve(problem)
+    result = ls.ConstrainedSolver().solve(problem)
+    solved = poses.numpy()[:, 0]
+    test.assertTrue((result.status.numpy() == 1).all())
+    test.assertLess(np.abs(solved[:, 2, 3]).max(), 1e-4)  # the constraint tolerance
+    # The rotation and the in-plane position follow the prior.
+    test.assertLess(np.abs(solved[:, :3, :3] - targets[:, :3, :3]).max(), 1e-3)
+    test.assertLess(np.abs(solved[:, :2, 3] - targets[:, :2, 3]).max(), 1e-3)
+
+
 devices = get_cuda_test_devices() if HAVE_CUNLSDX else []
 
 
@@ -215,6 +428,12 @@ for _name, _func in [
     ("test_huber_rejects_outliers", test_huber_rejects_outliers),
     ("test_real_time_runs_a_fixed_count", test_real_time_runs_a_fixed_count),
     ("test_argument_checks", test_argument_checks),
+    ("test_custom_point_to_point", test_custom_point_to_point),
+    ("test_custom_two_slots_of_two_kinds", test_custom_two_slots_of_two_kinds),
+    ("test_custom_factor_with_huber", test_custom_factor_with_huber),
+    ("test_constraint_equality_sphere", test_constraint_equality_sphere),
+    ("test_constraint_inequality_half_space", test_constraint_inequality_half_space),
+    ("test_constraint_on_a_lie_group_state", test_constraint_on_a_lie_group_state),
 ]:
     add_function_test(TestLeastSquares, _name, _func, devices=devices)
 
