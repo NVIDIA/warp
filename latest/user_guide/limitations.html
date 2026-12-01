@@ -606,7 +606,9 @@ count, the extent corresponding to each coordinate may be at most <span class="m
 tuple-valued <code class="docutils literal notranslate"><span class="pre">wp.tid()</span></code>.</p>
 <p>The total number of threads in a multidimensional grid may exceed <span class="math notranslate nohighlight">\(2^{31}\)</span> when each returned coordinate stays
 within these limits. Use 64-bit arithmetic when flattening such coordinates into a linear index. See
-<a class="reference internal" href="basics.html#large-launch-indexing"><span class="std std-ref">large-array launch indexing</span></a> for an example.</p>
+<a class="reference internal" href="basics.html#large-launch-indexing"><span class="std std-ref">large-array launch indexing</span></a> for an example. Kernels that need a linear
+index beyond <span class="math notranslate nohighlight">\(2^{31}-1\)</span> can call <a class="reference internal" href="../language_reference/_generated/warp.tid_linear.html#warp._src.lang.tid_linear" title="warp._src.lang.tid_linear"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.tid_linear()</span></code></a> instead, which
+returns a 64-bit index and is not subject to this limit when the kernel does not also call <code class="docutils literal notranslate"><span class="pre">wp.tid()</span></code>.</p>
 <p>By default, Warp will try to process one element from the Warp grid in one CUDA thread.
 This is not always possible for kernels launched with multi-dimensional grid bounds, as there are
 <a class="reference external" href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/compute-capabilities.html#features-and-technical-specifications">hardware limitations</a>

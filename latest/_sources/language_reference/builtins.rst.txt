@@ -393,6 +393,7 @@ Utility
    select
    smoothstep
    tid
+   tid_linear
    where
    zeros
 
