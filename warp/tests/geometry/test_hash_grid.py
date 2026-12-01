@@ -664,6 +664,31 @@ def test_hashgrid_grouped_graph_capture_after_reserve(test, device):
     assert_np_equal(counts.numpy(), np.full(len(points), 4, dtype=np.int32))
 
 
+def test_hashgrid_grouped_graph_first_build_multiple_grids(test, device):
+    """Replay first builds of two grids with independent group partitions."""
+    radius = 0.2
+    points = wp.array([[0.0, 0.0, 0.0], [0.05, 0.0, 0.0]] * 2, dtype=wp.vec3, device=device)
+    groups = [wp.array(ids, dtype=int, device=device) for ids in ([0, 0, 1, 1], [0, 0, 0, 0])]
+    counts = [wp.zeros(len(points), dtype=int, device=device) for _ in groups]
+    grids = [wp.HashGrid(16, 16, 16, device) for _ in groups]
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device, force_module_load=False) as capture:
+        for grid, group in zip(grids, groups, strict=True):
+            grid.build(points, radius, groups=group)
+        for grid, group, count in zip(grids, groups, counts, strict=True):
+            wp.launch(
+                count_neighbors_grouped,
+                dim=len(points),
+                inputs=[wp.uint64(grid.id), radius, points, group, count],
+                device=device,
+            )
+
+    wp.capture_launch(capture.graph)
+    assert_np_equal(counts[0].numpy(), np.full(len(points), 2, dtype=np.int32))
+    assert_np_equal(counts[1].numpy(), np.full(len(points), 4, dtype=np.int32))
+
+
 def test_hashgrid_device_validation(test, device):
     points = wp.zeros(1, dtype=wp.vec3, device=device)
     groups = wp.zeros(1, dtype=int, device=device)
@@ -1325,6 +1350,12 @@ add_function_test(
     "test_hashgrid_grouped_graph_capture_after_reserve",
     test_hashgrid_grouped_graph_capture_after_reserve,
     devices=devices,
+)
+add_function_test(
+    TestHashGrid,
+    "test_hashgrid_grouped_graph_first_build_multiple_grids",
+    test_hashgrid_grouped_graph_first_build_multiple_grids,
+    devices=cuda_devices,
 )
 add_function_test(TestHashGrid, "test_hashgrid_device_validation", test_hashgrid_device_validation, devices=devices)
 add_function_test(

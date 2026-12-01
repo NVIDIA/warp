@@ -27,7 +27,7 @@ def main(device):
     slots = wp.empty(2 * THREAD_COUNT, dtype=wp.int32, device=device)
 
     # Steps 4 and 5 revisit the variants loaded in steps 2 and 3; stale launch
-    # metadata would run them through the wrong launch path (GH-1637).
+    # metadata would run them through the wrong launch path.
     steps = (
         (wp.DeterministicMode.RUN_TO_RUN, 1, 256),
         (wp.DeterministicMode.NOT_GUARANTEED, 0, 256),

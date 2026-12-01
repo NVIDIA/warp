@@ -716,6 +716,19 @@ def tile_bvh_query_ray_kernel(
             wp.atomic_add(bounds_intersected, result_idx, 1)
 
 
+def test_empty_bvh_queries(test, device):
+    bounds = wp.empty(0, dtype=wp.vec3, device=device)
+    bvh = wp.Bvh(bounds, bounds)
+    hits = wp.zeros(1, dtype=int, device=device)
+    inputs = [bvh.id, wp.vec3(-1.0), wp.vec3(1.0), hits]
+
+    wp.launch(bvh_query_aabb, dim=1, inputs=inputs, device=device)
+    test.assertEqual(hits.numpy()[0], 0)
+
+    wp.launch_tiled(tile_bvh_query_aabb_kernel, dim=1, inputs=inputs, block_dim=32, device=device)
+    test.assertEqual(hits.numpy()[0], 0)
+
+
 def test_tile_bvh_query(test, device):
     """Test tile-based BVH query and compare with single-threaded version."""
     rng = np.random.default_rng(456)
@@ -1227,6 +1240,20 @@ def test_tile_bvh_query_ray_dense(test, device):
             )
 
 
+def test_bvh_construction_cpu_capture_raises(test, device):
+    """Reject building a BVH during CPU graph capture, where the build would never re-run on replay."""
+    lowers = wp.array([(0.0, 0.0, 0.0)], dtype=wp.vec3, device=device)
+    uppers = wp.array([(1.0, 1.0, 1.0)], dtype=wp.vec3, device=device)
+
+    with test.assertRaisesRegex(NotImplementedError, r"wp\.Bvh\(\) cannot be recorded during CPU graph capture"):
+        with wp.ScopedCapture(device=device, force_module_load=False):
+            wp.Bvh(lowers, uppers)
+
+    # The capture ended cleanly, so eager construction works again.
+    bvh = wp.Bvh(lowers, uppers)
+    test.assertNotEqual(bvh.id, 0)
+
+
 devices = get_test_devices()
 cuda_devices = get_cuda_test_devices()
 cuda_devices_with_mempool = get_cuda_test_devices_with_mempool()
@@ -1338,6 +1365,12 @@ class TestBvh(unittest.TestCase):
 
 
 add_function_test(TestBvh, "test_bvh_aabb", test_bvh_query_aabb, devices=devices)
+add_function_test(
+    TestBvh,
+    "test_bvh_construction_cpu_capture_raises",
+    test_bvh_construction_cpu_capture_raises,
+    devices=[d for d in devices if d.is_cpu],
+)
 add_function_test(TestBvh, "test_bvh_ray", test_bvh_query_ray, devices=devices)
 add_function_test(TestBvh, "test_bvh_sphere", test_bvh_query_sphere, devices=devices)
 add_function_test(TestBvh, "test_bvh_capsule", test_bvh_query_capsule, devices=devices)
@@ -1351,6 +1384,7 @@ add_function_test(
     devices=devices,
 )
 add_function_test(TestBvh, "test_bvh_refit_root_leaves", test_bvh_refit_root_leaves, devices=cuda_devices)
+add_function_test(TestBvh, "test_empty_bvh_queries", test_empty_bvh_queries, devices=devices)
 add_function_test(TestBvh, "test_tile_bvh_query_aabb", test_tile_bvh_query, devices=devices)
 add_function_test(TestBvh, "test_tile_bvh_query_ray", test_tile_bvh_query_ray, devices=devices)
 add_function_test(TestBvh, "test_tile_bvh_query_aabb_dense", test_tile_bvh_query_aabb_dense, devices=cuda_devices)

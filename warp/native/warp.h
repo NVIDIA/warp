@@ -33,6 +33,7 @@ enum wp_volume_validation_result {
     WP_VOLUME_VALIDATION_INVALID = 0,
     WP_VOLUME_VALIDATION_SUCCESS = 1,
     WP_VOLUME_VALIDATION_UNSUPPORTED_LAYOUT = 2,
+    WP_VOLUME_VALIDATION_INDEX_LIMIT_EXCEEDED = 3,
 };
 
 struct timing_result_t;
@@ -146,6 +147,10 @@ WP_API int wp_mesh_set_points_device(uint64_t id, wp::array_t<wp::vec3> points);
 
 WP_API void wp_mesh_set_velocities_host(uint64_t id, wp::array_t<wp::vec3> velocities);
 WP_API void wp_mesh_set_velocities_device(uint64_t id, wp::array_t<wp::vec3> velocities);
+
+// Data pointers the host mesh reads its points and velocities from.
+WP_API uint64_t wp_mesh_get_points_ptr_host(uint64_t id);
+WP_API uint64_t wp_mesh_get_velocities_ptr_host(uint64_t id);
 
 // Hash grid (type: 0=float16, 1=float32, 2=float64)
 WP_API uint64_t wp_hash_grid_create_host(int type, int dim_x, int dim_y, int dim_z);
@@ -293,7 +298,7 @@ WP_API uint64_t wp_volume_from_active_voxels_device(
     uint32_t max_upper_nodes,
     uint32_t* status
 );
-WP_API void wp_volume_rebuild_from_tiles_device(
+WP_API bool wp_volume_rebuild_from_tiles_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -306,7 +311,7 @@ WP_API void wp_volume_rebuild_from_tiles_device(
     const char* bg_value_type,
     uint32_t* status
 );
-WP_API void wp_volume_index_rebuild_from_tiles_device(
+WP_API bool wp_volume_index_rebuild_from_tiles_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -316,7 +321,7 @@ WP_API void wp_volume_index_rebuild_from_tiles_device(
     bool points_in_world_space,
     uint32_t* status
 );
-WP_API void wp_volume_rebuild_from_active_voxels_device(
+WP_API bool wp_volume_rebuild_from_active_voxels_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -433,15 +438,15 @@ WP_API void
 wp_array_inner_float_host(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
 WP_API void
 wp_array_inner_double_host(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
-WP_API void
+WP_API bool
 wp_array_inner_float_device(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
-WP_API void
+WP_API bool
 wp_array_inner_double_device(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
 
-WP_API void wp_array_sum_float_device(uint64_t a, uint64_t out, int count, int stride, int type_len);
+WP_API bool wp_array_sum_float_device(uint64_t a, uint64_t out, int count, int stride, int type_len);
 WP_API void wp_array_sum_float_host(uint64_t a, uint64_t out, int count, int stride, int type_len);
 WP_API void wp_array_sum_double_host(uint64_t a, uint64_t out, int count, int stride, int type_len);
-WP_API void wp_array_sum_double_device(uint64_t a, uint64_t out, int count, int stride, int type_len);
+WP_API bool wp_array_sum_double_device(uint64_t a, uint64_t out, int count, int stride, int type_len);
 
 WP_API void
 wp_array_scan_int_host(uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive);
@@ -506,32 +511,32 @@ WP_API bool wp_array_scan_double_device_temp_storage_size(void* context, int len
 
 WP_API void
 wp_radix_sort_pairs_int_host(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
-WP_API void
+WP_API bool
 wp_radix_sort_pairs_int_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
 
 WP_API void
 wp_radix_sort_pairs_uint_host(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
-WP_API void
+WP_API bool
 wp_radix_sort_pairs_uint_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
 
 WP_API void
 wp_radix_sort_pairs_float_host(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
-WP_API void
+WP_API bool
 wp_radix_sort_pairs_float_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
 
 WP_API void
 wp_radix_sort_pairs_double_host(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
-WP_API void
+WP_API bool
 wp_radix_sort_pairs_double_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
 
 WP_API void
 wp_radix_sort_pairs_int64_host(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
-WP_API void
+WP_API bool
 wp_radix_sort_pairs_int64_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
 
 WP_API void
 wp_radix_sort_pairs_uint64_host(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
-WP_API void
+WP_API bool
 wp_radix_sort_pairs_uint64_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size);
 
 WP_API bool wp_segmented_sort_pairs_float_host(
@@ -542,7 +547,7 @@ WP_API bool wp_segmented_sort_pairs_float_host(
     uint64_t segment_end_indices,
     int num_segments
 );
-WP_API void wp_segmented_sort_pairs_float_device(
+WP_API bool wp_segmented_sort_pairs_float_device(
     uint64_t keys,
     uint64_t values,
     int n,
@@ -559,7 +564,7 @@ WP_API bool wp_segmented_sort_pairs_int_host(
     uint64_t segment_end_indices,
     int num_segments
 );
-WP_API void wp_segmented_sort_pairs_int_device(
+WP_API bool wp_segmented_sort_pairs_int_device(
     uint64_t keys,
     uint64_t values,
     int n,
@@ -570,7 +575,7 @@ WP_API void wp_segmented_sort_pairs_int_device(
 
 WP_API void
 wp_runlength_encode_int_host(uint64_t values, uint64_t run_values, uint64_t run_lengths, uint64_t run_count, int n);
-WP_API void
+WP_API bool
 wp_runlength_encode_int_device(uint64_t values, uint64_t run_values, uint64_t run_lengths, uint64_t run_count, int n);
 
 // Deterministic mode: sort scatter buffer and apply component-wise segmented reduction.
@@ -626,7 +631,7 @@ WP_API void wp_bsr_matrix_from_triplets_host(
     const int* bsr_row_counts,
     int* bsr_columns
 );
-WP_API void wp_bsr_matrix_from_triplets_device(
+WP_API bool wp_bsr_matrix_from_triplets_device(
     int block_size,
     int scalar_size_in_bytes,
     int row_count,
@@ -658,7 +663,7 @@ WP_API void wp_bsr_transpose_host(
     int* src_block_indices,
     int* status
 );
-WP_API void wp_bsr_transpose_device(
+WP_API bool wp_bsr_transpose_device(
     int row_count,
     int col_count,
     int nnz,
@@ -688,7 +693,7 @@ WP_API void wp_bsr_compress_inplace_host(
     void* bsr_values,
     bool compress_values
 );
-WP_API void wp_bsr_compress_inplace_device(
+WP_API bool wp_bsr_compress_inplace_device(
     int row_count,
     int col_count,
     int block_size,

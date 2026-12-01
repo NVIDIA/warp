@@ -24,11 +24,22 @@ import warp._src.context as context
 import warp._src.types
 from warp._src import logger as _logger_module
 from warp._src.context import Allocator, CaptureMode, DeviceLike, _validate_allocator, timing_result_t
+from warp._src.function_dispatch import warp_function
 from warp._src.logger import Logger, LoggerBasic, _validate_logger, get_logger, log_debug, set_logger
 from warp._src.types import Array, DType, type_repr, types_equal
 
 # Cache for wp.map(): (func_name, input_descriptors, output_type_descriptor) -> (out_dtypes, kernel)
 map_cache: dict[tuple, tuple] = {}
+
+
+class _DeprecatedArgumentDefault:
+    """Represent an old public default while detecting whether it was supplied."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self):
+        return repr(self.value)
 
 
 # expand a 7-vec to a tuple of arrays
@@ -155,6 +166,7 @@ def array_scan_temp_storage_size(count: int, dtype: type, device: DeviceLike = N
     return size.value
 
 
+@warp_function
 def array_scan(
     in_array: wp.array, out_array: wp.array, inclusive: bool = True, temp_storage: wp.array | None = None
 ) -> None:
@@ -315,6 +327,7 @@ def array_scan(
         raise RuntimeError(runtime.get_error_string())
 
 
+@warp_function
 def radix_sort_pairs(
     keys: wp.array, values: wp.array, count: int, begin_bit: int = 0, end_bit: int | None = None
 ) -> None:
@@ -427,9 +440,11 @@ def radix_sort_pairs(
                 f"Unsupported keys and values data types: {type_repr(keys.dtype)}, {type_repr(values.dtype)}"
             )
         with keys.device.context_guard:
-            native_func(keys.ptr, values.ptr, count, begin_bit, end_bit, value_size)
+            if not native_func(keys.ptr, values.ptr, count, begin_bit, end_bit, value_size):
+                raise RuntimeError(runtime.get_error_string())
 
 
+@warp_function
 def segmented_sort_pairs(
     keys: wp.array[wp.int32] | wp.array[wp.float32],
     values: wp.array[wp.int32],
@@ -613,16 +628,18 @@ def segmented_sort_pairs(
         else:
             raise RuntimeError(f"Unsupported data type: {type_repr(keys.dtype)}")
         with keys.device.context_guard:
-            native_func(
+            if not native_func(
                 keys.ptr,
                 values.ptr,
                 count,
                 segment_start_indices_ptr,
                 segment_end_indices_ptr,
                 num_segments,
-            )
+            ):
+                raise RuntimeError(runtime.get_error_string())
 
 
+@warp_function
 def runlength_encode(
     values: wp.array,
     run_values: wp.array,
@@ -722,9 +739,10 @@ def runlength_encode(
     elif values.device.is_cuda:
         if values.dtype == wp.int32:
             with values.device.context_guard:
-                runtime.core.wp_runlength_encode_int_device(
+                if not runtime.core.wp_runlength_encode_int_device(
                     values.ptr, run_values.ptr, run_lengths.ptr, run_count.ptr, value_count
-                )
+                ):
+                    raise RuntimeError(runtime.get_error_string())
         else:
             raise RuntimeError(f"Unsupported data type: {type_repr(values.dtype)}")
 
@@ -793,6 +811,7 @@ def _array_is_compact(values):
     return True
 
 
+@warp_function
 def array_sum(
     values: wp.array, out: wp.array | None = None, value_count: int | None = None, axis: int | None = None
 ) -> wp.array | float:
@@ -927,7 +946,9 @@ def array_sum(
             values = values.contiguous()
         stride = wp._src.types.type_size_in_bytes(values.dtype)
         with _cuda_device_scope(values.device):
-            native_func(values.ptr, out.ptr, value_count, stride, type_size)
+            status = native_func(values.ptr, out.ptr, value_count, stride, type_size)
+            if values.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
         if host_return:
             return out.numpy()[0]
@@ -939,17 +960,20 @@ def array_sum(
             out_offset = sum(i * s for i, s in zip(idx, out.strides, strict=True))
             val_offset = sum(i * s for i, s in zip(idx, values.strides, strict=True))
 
-            native_func(
+            status = native_func(
                 values.ptr + val_offset,
                 out.ptr + out_offset,
                 value_count,
                 stride,
                 type_size,
             )
+            if values.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
     return out
 
 
+@warp_function
 def array_inner(
     a: wp.array, b: wp.array, out: wp.array | None = None, count: int | None = None, axis: int | None = None
 ) -> wp.array | float:
@@ -1103,7 +1127,9 @@ def array_inner(
         stride_a = wp._src.types.type_size_in_bytes(a.dtype)
         stride_b = wp._src.types.type_size_in_bytes(b.dtype)
         with _cuda_device_scope(a.device):
-            native_func(a.ptr, b.ptr, out.ptr, count, stride_a, stride_b, type_size)
+            status = native_func(a.ptr, b.ptr, out.ptr, count, stride_a, stride_b, type_size)
+            if a.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
         if host_return:
             return out.numpy()[0]
@@ -1118,7 +1144,7 @@ def array_inner(
             a_offset = sum(i * s for i, s in zip(idx, a.strides, strict=True))
             b_offset = sum(i * s for i, s in zip(idx, b.strides, strict=True))
 
-            native_func(
+            status = native_func(
                 a.ptr + a_offset,
                 b.ptr + b_offset,
                 out.ptr + out_offset,
@@ -1127,6 +1153,8 @@ def array_inner(
                 stride_b,
                 type_size,
             )
+            if a.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
     return out
 
@@ -1430,7 +1458,8 @@ def map(
         *inputs: The input arrays or values to pass to the function.
         out: Optional output array(s) to store the result(s). If None, the output array(s) will be created automatically.
         return_kernel: If True, only return the generated kernel without performing the mapping operation.
-        block_dim: The requested number of threads per block. Defaults to 1 on CPU and 256 on CUDA.
+        block_dim: The requested number of threads per block. Defaults to 256 on CUDA. On CPU, defaults to
+            256 when :attr:`warp.config.enable_cpu_blocks` is ``True`` and to 1 otherwise.
         device: The device on which to run the kernel.
 
     Returns:

@@ -27,6 +27,8 @@ workflow:
       when: never
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
     - if: $CI_MERGE_REQUEST_TARGET_BRANCH_SHA
+    # Child pipelines don't inherit auto_cancel. The child configs that run on
+    # main set it in their own workflow rules.
     - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       auto_cancel:
         on_new_commit: none
@@ -307,6 +309,25 @@ windows-x86_64 docs:
     - !reference [.snippets, define-powershell-GetTime]
     - !reference [.snippets, powershell-section-start-install-deps]
     - !reference [.snippets, install-uv-windows]
+    # PowerShell version of fetch-intersphinx-fallback (.gitlab/ci/common.yml),
+    # with the same inventory names. It calls curl.exe because Windows
+    # PowerShell aliases curl to Invoke-WebRequest. Test-Path guards
+    # Remove-Item: a failed Remove-Item leaves $? false, and the runner treats
+    # that as a failed command.
+    - |
+      $env:WARP_INTERSPHINX_FALLBACK_DIR = "$env:CI_PROJECT_DIR\.cache\intersphinx"
+      New-Item -ItemType Directory -Force -Path $env:WARP_INTERSPHINX_FALLBACK_DIR | Out-Null
+      foreach ($name in "cutile", "jax", "numpy", "python", "pytorch") {
+        $inventory = "$env:WARP_INTERSPHINX_FALLBACK_DIR\$name.inv"
+        curl.exe --fail --silent --show-error --location --retry 2 --max-time 10 `
+          --header "JOB-TOKEN: $env:CI_JOB_TOKEN" `
+          --output $inventory `
+          "$env:CI_API_V4_URL/projects/$env:CI_PROJECT_ID/packages/generic/intersphinx-inventories/latest/$name.inv"
+        if ($LASTEXITCODE -ne 0) {
+          Write-Output "No cached $name inventory; building without a fallback for it."
+          if (Test-Path $inventory) { Remove-Item -Force $inventory }
+        }
+      }
     - !reference [.snippets, powershell-section-end-install-deps]
   script:
     - |
@@ -474,7 +495,7 @@ linux-aarch64 cu13 test:
     - !reference [.snippets, print-cpu-info]
     - !reference [.snippets, move-linux-aarch64-binaries]
   script:
-    - uv run --extra dev --with "jax[cuda13]>=0.5" --with rmm-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
+    - uv run --locked --extra dev --extra cutile --group tests-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
 
 linux-aarch64 cu12 test orin:
   needs: [linux-aarch64 cu12 build]
@@ -556,6 +577,7 @@ linux-aarch64 cu13 test dgx spark:
     - uv sync --extra dev
     - !reference [.snippets, section-end-install-deps]
   script:
+    # the cuTile interop tests run in the locked CUDA 13 jobs above; this unlocked smoke job keeps the default extras
     - uv run --extra dev -m warp.tests --junit-report-xml rspec.xml -s autodetect --failfast
   tags:
     - os/linux
@@ -567,6 +589,9 @@ linux-x86_64 cu12 test:
   image: $UV_TRIXIE_IMAGE
   variables:
     IPP_RUNNER_EXECUTION_DURATION: "3600"
+    # .ipp_lnx_x86_64_gpu_2x does not pick a GPU product. Some A40 runners return
+    # zeros from the second GPU in the multi-GPU JAX tests.
+    IPP_RUNNER_GPU_TYPE: "NVIDIA-L40S"
   extends:
     - .ipp_lnx_x86_64_gpu_2x
     - .test_common_with_coverage
@@ -574,8 +599,6 @@ linux-x86_64 cu12 test:
     - df -h
     - !reference [.snippets, print-cpu-info]
     - !reference [.snippets, move-linux-x86_64-binaries]
-    # HACK: disable P2P tests due to misbehaving agents
-    - export WARP_DISABLE_P2P_TESTS=1
   script:
     - uv run --extra dev --extra torch-cu12 --with "jax[cuda12]>=0.5" --with rmm-cu12 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
 
@@ -584,6 +607,9 @@ linux-x86_64 cu13 test:
   image: $UV_TRIXIE_IMAGE
   variables:
     IPP_RUNNER_EXECUTION_DURATION: "3600"
+    # .ipp_lnx_x86_64_gpu_2x does not pick a GPU product. Some A40 runners return
+    # zeros from the second GPU in the multi-GPU JAX tests.
+    IPP_RUNNER_GPU_TYPE: "NVIDIA-L40S"
   extends:
     - .ipp_lnx_x86_64_gpu_2x
     - .test_common_with_coverage
@@ -591,28 +617,25 @@ linux-x86_64 cu13 test:
     - df -h
     - !reference [.snippets, print-cpu-info]
     - !reference [.snippets, move-linux-x86_64-binaries]
-    # HACK: disable P2P tests due to misbehaving agents
-    - export WARP_DISABLE_P2P_TESTS=1
   script:
-    - uv run --extra dev --extra torch-cu13 --with "jax[cuda13]>=0.5" --with rmm-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
+    - uv run --locked --extra dev --extra torch-cu13 --extra cutile --group tests-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
 
-# A temporary job for testing on Blackwell until more runners are available
+# Each job gets a fresh VM with one RTX PRO 6000. These runners use the shell
+# executor and ignore `image:`, so the job installs uv itself.
 linux-x86_64 cu13 blackwell test:
   needs: [linux-x86_64 cu13 build]
-  image: $UV_TRIXIE_SLIM_IMAGE
   extends:
     - .test_common_with_coverage
   before_script:
     - df -h
     - !reference [.snippets, print-cpu-info]
     - !reference [.snippets, move-linux-x86_64-binaries]
+    - curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$CI_PROJECT_DIR/_uv" sh
+    - export PATH="$CI_PROJECT_DIR/_uv:$PATH"
   script:
-    - uv run --extra dev --extra torch-cu13 --with "jax[cuda13]>=0.5" --with rmm-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
+    - uv run --locked --extra dev --extra torch-cu13 --extra cutile --group tests-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
   tags:
-    - arch/x86_64
-    - gpu/B40
-    - os/linux
-    - platform/horde
+    - lnx-x86_64-gpu-1x-595.58.03-blackwell
 
 linux-x86_64 cu13 free-threaded test:
   stage: test
@@ -742,10 +765,12 @@ windows-x86_64 cu13 test:
   script:
     - |
       $env:PATH = "$env:CI_PROJECT_DIR\_uv;$env:PATH"
-      uv run --extra dev --extra torch-cu13 --with "jax>=0.5" -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
+      # the tests-cu13 group is Linux-only (jax[cuda13] has no Windows wheels); CPU JAX pulls no
+      # nvidia-* wheels into the overlay, so it does not split the nvidia.cu13 namespace
+      uv run --locked --extra dev --extra torch-cu13 --extra cutile --group tests-cu13 --with "jax>=0.5" -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
 
-# Exercise the omniblue KubeVirt development pool without replacing the generic
-# Windows GPU jobs that cover the existing A40/L40 fleet.
+# Each job gets a fresh VM with one RTX PRO 6000. The generic Windows GPU jobs
+# above cover the A40/L40 fleet.
 windows-x86_64 cu13 blackwell test:
   stage: test
   needs: [windows-x86_64 cu13 build]
@@ -763,7 +788,7 @@ windows-x86_64 cu13 blackwell test:
       $env:PATH = "$env:CI_PROJECT_DIR\_uv;$env:PATH"
       uv run --extra dev --extra torch-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect --failfast
   tags:
-    - win-x86_64-gpu-1x-595.97-kubevirt-dev
+    - win-x86_64-gpu-1x-595.97-blackwell
 
 # Optional multi-GPU Windows job (likely longer queue time)
 windows-x86_64 cu13 mgpu test:
@@ -845,7 +870,9 @@ linux-x86_64 cu13 mujoco-warp test:
     # Python environment
     - uv venv
     - uv pip install -e .
-    - uv pip install "git+https://github.com/google-deepmind/mujoco_warp@main"
+    # MuJoCo Warp's uv sources pull nightly mujoco-core; use the PyPI
+    # release, which upstream keeps MuJoCo Warp main compatible with.
+    - uv pip install --no-sources-package mujoco-core "git+https://github.com/google-deepmind/mujoco_warp@main"
     - uv pip install pytest pytest-xdist "jax[cuda13]"
     - |
       uv run --no-sync python - <<'PY'
@@ -883,7 +910,9 @@ linux-x86_64 cu13 mujoco-warp serial test:
     # Python environment
     - uv venv
     - uv pip install -e .
-    - uv pip install "git+https://github.com/google-deepmind/mujoco_warp@main"
+    # MuJoCo Warp's uv sources pull nightly mujoco-core; use the PyPI
+    # release, which upstream keeps MuJoCo Warp main compatible with.
+    - uv pip install --no-sources-package mujoco-core "git+https://github.com/google-deepmind/mujoco_warp@main"
     - uv pip install pytest
     - |
       uv run --no-sync python - <<'PY'
@@ -1018,21 +1047,16 @@ clang compilation:
     - .basic_test_changes_rules
     - .trigger_common
 
-# Paths that could affect an airspeed velocity (ASV) benchmark result.
-.asv-benchmark-paths:
+# Paths that change Warp or its build, and so can change an airspeed
+# velocity (ASV) benchmark result.
+.asv-warp-paths:
   changes:
-    - .gitlab-ci.yml
-    - .gitlab/ci/asv*.yml
-    - asv/**/*
-    - asv.conf.json
     - warp/*.py
-    - warp/*.pyi
-    - warp/py.typed
     - warp/_src/**/*
     - warp/examples/assets/**/*
     - warp/examples/fem/utils.py
+    - warp/experimental/**/*
     - warp/fem/**/*
-    - warp/jax_experimental/**/*
     - warp/native/**/*
     - warp/optim/**/*
     - warp/render/**/*
@@ -1041,6 +1065,15 @@ clang compilation:
     - deps/*
     - build_lib.py
     - build_llvm.py
+
+# Paths that change only how ASV runs. MRs run ASV to test changes to them;
+# main runs it only for the ASV CI files, whose main-only parts MRs skip.
+.asv-setup-paths:
+  changes:
+    - .gitlab-ci.yml
+    - .gitlab/ci/asv*.yml
+    - asv/**/*
+    - asv.conf.json
 
 # Run the ASV benchmark suite. Auto-triggers on MR pipelines whose diff
 # touches any path that could affect a benchmark result; the child pipeline
@@ -1056,16 +1089,18 @@ asv benchmarks:
     - .trigger_common
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
-      changes: !reference [.asv-benchmark-paths, changes]
-    # Manual fallback: any MR whose diff doesn't match the path filter
+      changes: !reference [.asv-warp-paths, changes]
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+      changes: !reference [.asv-setup-paths, changes]
+    # Manual fallback: any MR whose diff doesn't match the path filters
     # above can still opt in to bench via a play button (e.g. tooling
     # changes that affect codegen but live outside warp/**).
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
       when: manual
       allow_failure: true
 
-# Benchmark each push to main that touches the same paths against the main
-# tip before the push, on the L40 and RTX PRO 6000 pools.
+# Benchmark each push to main that changes Warp or the ASV CI files against
+# the main tip before the push, on the L40, RTX PRO 6000, and B200 pools.
 asv main benchmarks:
   stage: child pipelines
   trigger:
@@ -1078,20 +1113,11 @@ asv main benchmarks:
     ASV_PUSH_BEFORE_SHA: $CI_COMMIT_BEFORE_SHA
   rules:
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes: !reference [.asv-benchmark-paths, changes]
-
-# Benchmark the last day of main on the B200 pool from the daily schedule.
-asv nightly benchmarks:
-  stage: child pipelines
-  trigger:
-    include: /.gitlab/ci/asv-main.yml
-  needs: []
-  extends:
-    - .trigger_common
-  variables:
-    ASV_COMPARE_MODE: nightly
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: !reference [.asv-warp-paths, changes]
+    # MR pipelines don't run the main-only parts of the ASV CI files.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - .gitlab/ci/asv*.yml
 
 # ==============================================================================
 # Packaging Jobs
@@ -1340,6 +1366,7 @@ refresh intersphinx inventories:
           echo "$name: uploaded"
         fi
       done <<'EOF'
+      cutile https://docs.nvidia.com/cuda/cutile-python
       jax https://docs.jax.dev/en/latest
       numpy https://numpy.org/doc/stable
       python https://docs.python.org/3

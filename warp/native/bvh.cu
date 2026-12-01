@@ -154,7 +154,7 @@ public:
     ~LinearBVHBuilderGPU();
 
     // takes a bvh (host ref), and pointers to the GPU lower and upper bounds for each triangle
-    void build(
+    bool build(
         BVH& bvh,
         const vec3* item_lowers,
         const vec3* item_uppers,
@@ -512,14 +512,23 @@ LinearBVHBuilderGPU::~LinearBVHBuilderGPU()
     free_device_on_stream(WP_CURRENT_CONTEXT, total_lower, stream);
     free_device_on_stream(WP_CURRENT_CONTEXT, total_upper, stream);
     free_device_on_stream(WP_CURRENT_CONTEXT, total_inv_edges, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, indices, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, keys, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, deltas, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, range_lefts, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, range_rights, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, num_children, stream);
 }
 
 
-void LinearBVHBuilderGPU::build(
+bool LinearBVHBuilderGPU::build(
     BVH& bvh, const vec3* item_lowers, const vec3* item_uppers, int num_items, bounds3* total_bounds, int* item_groups
 )
 {
-    // allocate temporary memory used during  building
+    if (!total_lower || !total_upper || !total_inv_edges)
+        return false;
+
+    // Allocate temporary memory used during building.
     indices
         = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * num_items * 2, "(native:bvh)");  // *2 for radix sort
     keys = (uint64_t*)wp_alloc_device(
@@ -531,6 +540,9 @@ void LinearBVHBuilderGPU::build(
     range_lefts = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * bvh.max_nodes, "(native:bvh)");
     range_rights = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * bvh.max_nodes, "(native:bvh)");
     num_children = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * bvh.max_nodes, "(native:bvh)");
+    if ((num_items > 0 && (!indices || !keys || !deltas))
+        || (bvh.max_nodes > 0 && (!range_lefts || !range_rights || !num_children)))
+        return false;
 
     // if total bounds supplied by the host then we just
     // compute our edge length and upload it to the GPU directly
@@ -577,8 +589,10 @@ void LinearBVHBuilderGPU::build(
 
     // sort items based on Morton key (note the 64-bit sort key includes group in upper 32 bits and morton code in lower
     // 32 bits)
-    radix_sort_pairs_device(WP_CURRENT_CONTEXT, keys, indices, num_items);
-    wp_memcpy_d2d(WP_CURRENT_CONTEXT, bvh.primitive_indices, indices, sizeof(int) * num_items);
+    if (!radix_sort_pairs_device(WP_CURRENT_CONTEXT, keys, indices, num_items))
+        return false;
+    if (!wp_memcpy_d2d(WP_CURRENT_CONTEXT, bvh.primitive_indices, indices, sizeof(int) * num_items))
+        return false;
 
     // calculate deltas between adjacent keys
     wp_launch_device(WP_CURRENT_CONTEXT, compute_key_deltas, num_items, (keys, deltas, num_items - 1));
@@ -605,14 +619,7 @@ void LinearBVHBuilderGPU::build(
          bvh.leaf_size)
     );
 
-    // free temporary memory
-    free_device_on_stream(WP_CURRENT_CONTEXT, indices, stream);
-    free_device_on_stream(WP_CURRENT_CONTEXT, keys, stream);
-    free_device_on_stream(WP_CURRENT_CONTEXT, deltas, stream);
-
-    free_device_on_stream(WP_CURRENT_CONTEXT, range_lefts, stream);
-    free_device_on_stream(WP_CURRENT_CONTEXT, range_rights, stream);
-    free_device_on_stream(WP_CURRENT_CONTEXT, num_children, stream);
+    return true;
 }
 
 // buffer_size is the number of T, not the number of bytes
@@ -654,8 +661,8 @@ void copy_host_tree_to_device(void* context, BVH& bvh_host, BVH& bvh_device_on_h
         = make_device_buffer_of(context, bvh_host.primitive_indices, bvh_host.num_items);
 }
 
-// create in-place given existing descriptor
-void bvh_create_device(
+// Create in-place given an existing descriptor. Release partial allocations on failure.
+bool bvh_create_device(
     void* context,
     vec3* lowers,
     vec3* uppers,
@@ -667,15 +674,15 @@ void bvh_create_device(
 )
 {
     ContextGuard guard(context);
+    bvh_device_on_host = {};
     if (constructor_type == BVH_CONSTRUCTOR_CUBQL) {
         if (groups) {
             wp::set_error_string("Warp error: grouped BVHs are not supported with cuBQL construction");
-            memset(&bvh_device_on_host, 0, sizeof(BVH));
-            return;
+            return false;
         }
         cubql_bvh_create_device(context, lowers, uppers, num_items, leaf_size, bvh_device_on_host);
         bvh_device_on_host.constructor_type = constructor_type;
-        return;
+        return num_items == 0 || bvh_device_on_host.node_lowers;
     }
 
     if (constructor_type == BVH_CONSTRUCTOR_SAH || constructor_type == BVH_CONSTRUCTOR_MEDIAN)
@@ -712,25 +719,28 @@ void bvh_create_device(
         bvh_device_on_host.node_counts
             = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * bvh_device_on_host.max_nodes, "(native:bvh)");
         wp::bvh_destroy_host(bvh_host);
+        if (num_items > 0 && !bvh_device_on_host.node_lowers) {
+            bvh_destroy_device(bvh_device_on_host);
+            return false;
+        }
     } else if (constructor_type == BVH_CONSTRUCTOR_LBVH) {
         bvh_device_on_host.leaf_size = leaf_size;
         bvh_device_on_host.num_items = num_items;
+        bvh_device_on_host.item_lowers = lowers;
+        bvh_device_on_host.item_uppers = uppers;
+        bvh_device_on_host.item_groups = groups;
+        bvh_device_on_host.context = context ? context : wp_cuda_context_get_current();
+        bvh_device_on_host.constructor_type = constructor_type;
+        if (num_items == 0) {
+            return true;
+        }
         bvh_device_on_host.max_nodes = 2 * num_items - 1;
         bvh_device_on_host.num_leaf_nodes = num_items;
-        bvh_device_on_host.node_lowers = (BVHPackedNodeHalf*)wp_alloc_device(
-            WP_CURRENT_CONTEXT, sizeof(BVHPackedNodeHalf) * bvh_device_on_host.max_nodes, "(native:bvh)"
-        );
-        wp_memset_device(
-            WP_CURRENT_CONTEXT, bvh_device_on_host.node_lowers, 0,
-            sizeof(BVHPackedNodeHalf) * bvh_device_on_host.max_nodes
-        );
-        bvh_device_on_host.node_uppers = (BVHPackedNodeHalf*)wp_alloc_device(
-            WP_CURRENT_CONTEXT, sizeof(BVHPackedNodeHalf) * bvh_device_on_host.max_nodes, "(native:bvh)"
-        );
-        wp_memset_device(
-            WP_CURRENT_CONTEXT, bvh_device_on_host.node_uppers, 0,
-            sizeof(BVHPackedNodeHalf) * bvh_device_on_host.max_nodes
-        );
+        const size_t node_bytes = sizeof(BVHPackedNodeHalf) * bvh_device_on_host.max_nodes;
+        bvh_device_on_host.node_lowers
+            = (BVHPackedNodeHalf*)wp_alloc_device(WP_CURRENT_CONTEXT, node_bytes, "(native:bvh)");
+        bvh_device_on_host.node_uppers
+            = (BVHPackedNodeHalf*)wp_alloc_device(WP_CURRENT_CONTEXT, node_bytes, "(native:bvh)");
         bvh_device_on_host.node_parents
             = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * bvh_device_on_host.max_nodes, "(native:bvh)");
         bvh_device_on_host.node_counts
@@ -738,20 +748,24 @@ void bvh_create_device(
         bvh_device_on_host.root = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int), "(native:bvh)");
         bvh_device_on_host.primitive_indices
             = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * num_items, "(native:bvh)");
-        bvh_device_on_host.item_lowers = lowers;
-        bvh_device_on_host.item_uppers = uppers;
-        bvh_device_on_host.item_groups = groups;
-        bvh_device_on_host.context = context ? context : wp_cuda_context_get_current();
-        bvh_device_on_host.constructor_type = constructor_type;
+        if (!bvh_device_on_host.node_lowers || !bvh_device_on_host.node_uppers || !bvh_device_on_host.node_parents
+            || !bvh_device_on_host.node_counts || !bvh_device_on_host.root || !bvh_device_on_host.primitive_indices
+            || !wp_memset_device(WP_CURRENT_CONTEXT, bvh_device_on_host.node_lowers, 0, node_bytes)
+            || !wp_memset_device(WP_CURRENT_CONTEXT, bvh_device_on_host.node_uppers, 0, node_bytes)) {
+            bvh_destroy_device(bvh_device_on_host);
+            return false;
+        }
 
         LinearBVHBuilderGPU builder;
-        builder.build(bvh_device_on_host, lowers, uppers, num_items, NULL, groups);
+        if (!builder.build(bvh_device_on_host, lowers, uppers, num_items, nullptr, groups)) {
+            bvh_destroy_device(bvh_device_on_host);
+            return false;
+        }
     } else {
-        printf(
-            "Unrecognized Constructor type: %d! For GPU constructor it should be SAH (0), Median (1), or LBVH (2)!\n",
-            constructor_type
-        );
+        wp::set_error_string("Warp error: unrecognized GPU BVH constructor type: %d", constructor_type);
+        return false;
     }
+    return true;
 }
 
 void bvh_destroy_device(BVH& bvh)
@@ -790,19 +804,25 @@ void bvh_refit_device(BVH& bvh)
     );
 }
 
-void bvh_rebuild_device(BVH& bvh)
+bool bvh_rebuild_device(BVH& bvh)
 {
     ContextGuard guard(bvh.context);
+
+    if (bvh.num_items == 0) {
+        return true;
+    }
 
     if (bvh.constructor_type == BVH_CONSTRUCTOR_CUBQL) {
         cubql_bvh_rebuild_device(bvh);
         bvh.constructor_type = BVH_CONSTRUCTOR_CUBQL;
-        return;
+        return true;
     }
 
     LinearBVHBuilderGPU builder;
-    builder.build(bvh, bvh.item_lowers, bvh.item_uppers, bvh.num_items, NULL, bvh.item_groups);
+    if (!builder.build(bvh, bvh.item_lowers, bvh.item_uppers, bvh.num_items, NULL, bvh.item_groups))
+        return false;
     bvh.constructor_type = BVH_CONSTRUCTOR_LBVH;
+    return true;
 }
 
 
@@ -830,7 +850,8 @@ void wp_bvh_rebuild_device(uint64_t id)
         // struct unchanged.
         const bool was_cubql = (bvh.constructor_type == BVH_CONSTRUCTOR_CUBQL);
 
-        wp::bvh_rebuild_device(bvh);
+        if (!wp::bvh_rebuild_device(bvh))
+            return;
 
         // Refresh the host-side descriptor in case any fields changed.
         wp::bvh_add_descriptor(id, bvh);
@@ -858,19 +879,19 @@ uint64_t wp_bvh_create_device(
 {
     ContextGuard guard(context);
     wp::BVH bvh_device_on_host;
-    wp::BVH* bvh_device_ptr = nullptr;
-
-    wp::bvh_create_device(
-        WP_CURRENT_CONTEXT, lowers, uppers, num_items, constructor_type, groups, leaf_size, bvh_device_on_host
-    );
-
-    if (!bvh_device_on_host.node_lowers && num_items > 0) {
+    if (!wp::bvh_create_device(
+            WP_CURRENT_CONTEXT, lowers, uppers, num_items, constructor_type, groups, leaf_size, bvh_device_on_host
+        )) {
         return 0;
     }
 
     // create device-side BVH descriptor
-    bvh_device_ptr = (wp::BVH*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(wp::BVH), "(native:bvh)");
-    wp_memcpy_h2d(WP_CURRENT_CONTEXT, bvh_device_ptr, &bvh_device_on_host, sizeof(wp::BVH));
+    wp::BVH* bvh_device_ptr = (wp::BVH*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(wp::BVH), "(native:bvh)");
+    if (!bvh_device_ptr || !wp_memcpy_h2d(WP_CURRENT_CONTEXT, bvh_device_ptr, &bvh_device_on_host, sizeof(wp::BVH))) {
+        wp_free_device(WP_CURRENT_CONTEXT, bvh_device_ptr);
+        wp::bvh_destroy_device(bvh_device_on_host);
+        return 0;
+    }
 
     uint64_t bvh_id = (uint64_t)bvh_device_ptr;
     wp::bvh_add_descriptor(bvh_id, bvh_device_on_host);

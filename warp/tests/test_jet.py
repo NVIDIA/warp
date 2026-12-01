@@ -1,12 +1,16 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import threading
 import unittest
+import unittest.mock
 from typing import Any
 
 import numpy as np
 
 import warp as wp
+import warp._src.jet as jet_module
+from warp._src.codegen import _codegen_lock
 from warp.tests.unittest_utils import *
 
 # Two local variables per term, so width 2 seeds the identity and one forward
@@ -383,12 +387,93 @@ class TestJetSpace(unittest.TestCase):
         wp.JetSpace2(29, dtype=wp.float16)
         self.assertEqual(module_hash(), before)
 
+    def test_concurrent_space_creation_registers_once(self):
+        """Create one jet space from two overlapping threads and register its overloads once."""
+        add = wp._src.context.builtin_functions["add"]
+        # Widths no other test uses, so both spaces are created here.
+        before = len(add.overloads)
+        wp.JetSpace(31, dtype=wp.float64)
+        per_space = len(add.overloads) - before
+
+        make_jet_space = jet_module._make_jet_space
+        first_is_building = threading.Event()
+        resume_first = threading.Event()
+        build_count = 0
+
+        # Pause the first creator inside the build so the second one overlaps it deterministically.
+        def pausing_make_jet_space(width, dtype):
+            nonlocal build_count
+            build_count += 1
+            if build_count == 1:
+                first_is_building.set()
+                if not resume_first.wait(timeout=5.0):
+                    raise TimeoutError("Timed out waiting to resume the first jet space creator.")
+            return make_jet_space(width, dtype)
+
+        spaces = [None, None]
+        errors = []
+
+        def create(index):
+            try:
+                spaces[index] = wp.JetSpace(29, dtype=wp.float64)
+            except Exception as error:
+                errors.append(error)
+
+        before = len(add.overloads)
+        with unittest.mock.patch.object(jet_module, "_make_jet_space", pausing_make_jet_space):
+            first = threading.Thread(target=create, args=(0,))
+            second = threading.Thread(target=create, args=(1,))
+            first.start()
+            try:
+                self.assertTrue(first_is_building.wait(timeout=5.0), "The first creator did not start building.")
+
+                # The first creator must hold the codegen lock while it builds and caches the space.
+                acquired = _codegen_lock.acquire(blocking=False)
+                if acquired:
+                    _codegen_lock.release()
+                self.assertFalse(acquired, "Jet space creation does not hold the codegen lock while building.")
+
+                second.start()
+            finally:
+                resume_first.set()
+                # The first creator still has to finish building the space, which is slow on a loaded machine.
+                first.join(timeout=60.0)
+                if second.ident is not None:
+                    second.join(timeout=5.0)
+            self.assertFalse(first.is_alive(), "The first creator did not finish.")
+            self.assertFalse(second.is_alive(), "The second creator did not finish.")
+
+        if errors:
+            raise errors[0]
+
+        self.assertEqual(build_count, 1)
+        self.assertEqual(len(add.overloads) - before, per_space)
+        self.assertIs(spaces[0], spaces[1])
+
     def test_jet_space_is_cached(self):
         """Check that repeating a (width, dtype) request returns the cached space."""
         self.assertIs(wp.JetSpace(2), J2)
         self.assertIs(wp.JetSpace(2, dtype=wp.float32), J2)
         self.assertIsNot(wp.JetSpace(2, dtype=wp.float64), J2)
         self.assertIs(wp.JetSpace(2, dtype=wp.float64), J2D)
+
+    def test_register_rejects_mismatched_parameter_names(self):
+        """Reject a jet overload whose parameter names differ from the built-in's keyword names."""
+
+        # The first signature matches and the second does not: neither may be added.
+        @wp.func
+        def misnamed_sine(x: wp.float16) -> wp.float16:
+            return wp.sin(x)
+
+        @wp.func
+        def misnamed_sine(angle: wp.float64) -> wp.float64:
+            return wp.sin(angle)
+
+        sin = wp._src.context.builtin_functions["sin"]
+        before = len(sin.overloads)
+        with self.assertRaisesRegex(TypeError, r"keyword arguments to 'sin' use \[\('x',\)\]"):
+            jet_module._register("sin", misnamed_sine)
+        self.assertEqual(len(sin.overloads), before)
 
     def test_jet_space_rejects_bad_width(self):
         """Check that a non-positive width is rejected."""
@@ -452,7 +537,7 @@ class TestJetSpace(unittest.TestCase):
 
     def test_jet_space_rejects_unsupported_slots(self):
         """Check slot types without a jet type are rejected, as is an empty layout."""
-        for slot in (wp.vec4, wp.vec3i, wp.quat, int, "vec3"):
+        for slot in (wp.vec4, wp.vec3i, int, "vec3"):
             with self.subTest(slot=slot), self.assertRaises(TypeError):
                 wp.JetSpace((slot, wp.vec3))
 
@@ -1194,6 +1279,53 @@ def test_jet2_vector_ops(test, device):
     _check_against_fd(vec2_ops_energy_np, z_np, val, grad, hess)
 
 
+@wp.func
+def keyword_builtin_energy(a: Any, b: Any):
+    return wp.sin(x=a) + wp.pow(x=a, y=2.0) + wp.clamp(x=a, low=0.1, high=0.9) + wp.atan2(y=a, x=b) + wp.max(a=a, b=b)
+
+
+@wp.func
+def positional_builtin_energy(a: Any, b: Any):
+    return wp.sin(a) + wp.pow(a, 2.0) + wp.clamp(a, 0.1, 0.9) + wp.atan2(a, b) + wp.max(a, b)
+
+
+@wp.kernel(enable_backward=False)
+def keyword_builtin_kernel(out: wp.array2d[float]):
+    out[0, 0] = keyword_builtin_energy(0.3, 0.7)
+    out[1, 0] = positional_builtin_energy(0.3, 0.7)
+
+    a, b = J2.seed(0.3, 0.7)
+    first = keyword_builtin_energy(a, b)
+    out[0, 1] = first.value
+    out[0, 2] = first.grad[0]
+    out[0, 3] = first.grad[1]
+    first = positional_builtin_energy(a, b)
+    out[1, 1] = first.value
+    out[1, 2] = first.grad[0]
+    out[1, 3] = first.grad[1]
+
+    a2, b2 = J2_2ND.seed(0.3, 0.7)
+    second = keyword_builtin_energy(a2, b2)
+    out[0, 4] = second.value
+    out[0, 5] = second.grad[0]
+    out[0, 6] = second.hess[0, 0]
+    out[0, 7] = second.hess[0, 1]
+    second = positional_builtin_energy(a2, b2)
+    out[1, 4] = second.value
+    out[1, 5] = second.grad[0]
+    out[1, 6] = second.hess[0, 0]
+    out[1, 7] = second.hess[0, 1]
+
+
+def test_builtin_keyword_arguments(test, device):
+    """Accept built-in keyword arguments in generic functions called with jets, at both orders."""
+    out = wp.zeros((2, 8), dtype=float, device=device)
+    wp.launch(keyword_builtin_kernel, dim=1, outputs=[out], device=device)
+    keyword, positional = out.numpy()
+    np.testing.assert_array_equal(keyword, positional)
+    test.assertTrue(np.all(keyword[[2, 3, 5, 6, 7]] != 0.0), "the derivatives should be nonzero")
+
+
 devices = get_test_devices()
 
 
@@ -1202,6 +1334,7 @@ class TestJet(unittest.TestCase):
 
 
 add_function_test(TestJet, "test_jet_value", test_jet_value, devices=devices)
+add_function_test(TestJet, "test_builtin_keyword_arguments", test_builtin_keyword_arguments, devices=devices)
 add_function_test(TestJet, "test_jet_gradient", test_jet_gradient, devices=devices)
 add_function_test(TestJet, "test_jet_hessian", test_jet_hessian, devices=devices)
 add_function_test(TestJet, "test_jet_hessian_symmetric", test_jet_hessian_symmetric, devices=devices)

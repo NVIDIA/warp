@@ -1199,7 +1199,6 @@ def test_vec_indexing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize()
     fn()
 
 
@@ -1271,7 +1270,6 @@ def test_vec_slicing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize()
     fn()
 
 

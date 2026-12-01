@@ -466,7 +466,7 @@ PREDICATES = (
     "intersect_aabb_aabb",
     "intersect_seg_aabb",
     "intersect_tri_aabb",
-    "self_intersect_tri_tri",
+    "intersect_tri_tri_self",
 )
 
 
@@ -484,7 +484,7 @@ class TestIntersectTri(unittest.TestCase):
                     self.assertFalse(wp.geometry.intersect_tri_tri(a, b, c, far, far + p, far + r, *tol))
                     self.assertTrue(wp.geometry.intersect_seg_tri(p, q, a, b, c, *tol))
                     self.assertFalse(wp.geometry.intersect_seg_tri(far, far + q, a, b, c, *tol))
-                    self.assertTrue(wp.geometry.self_intersect_tri_tri(a, b, c, p, q, r, *ids, *tol))
+                    self.assertTrue(wp.geometry.intersect_tri_tri_self(a, b, c, p, q, r, *ids, *tol))
                 lower, upper = vec(0.0, 0.0, 0.0), vec(1.0, 1.0, 1.0)
                 self.assertTrue(wp.geometry.intersect_aabb_aabb(lower, upper, p, upper))
                 self.assertFalse(wp.geometry.intersect_aabb_aabb(lower, upper, far, far + upper))

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 
 #include <cub/cub.cuh>
 #include <cuda.h>
@@ -120,53 +121,35 @@ bool rebuild_alloc_key_scratch(
     RebuildKeyScratch& scratch, size_t num_points, bool active_voxel_grid, uint32_t* status, cudaStream_t stream
 )
 {
-    if (status) {
-        check_cuda(cudaMemsetAsync(status, 0, sizeof(uint32_t), stream));
-    }
-
-    if (num_points == 0 || num_points > size_t(std::numeric_limits<int>::max())) {
-        if (status) {
-            rebuild_write_status<<<1, 1, 0, stream>>>(status, WP_VOLUME_REBUILD_INVALID_INPUT);
-            check_cuda(cudaGetLastError());
-        }
+    if (status && !check_cuda(cudaMemsetAsync(status, 0, sizeof(uint32_t), stream))) {
         return false;
     }
 
     scratch.num_points = num_points;
     scratch.point_count = int(num_points);
     scratch.active_voxel_grid = active_voxel_grid;
-    scratch.keys_a = static_cast<uint64_t*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
-    );
-    scratch.keys_b = static_cast<uint64_t*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
-    );
-    scratch.leaf_keys = static_cast<uint64_t*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
-    );
-    scratch.lower_keys = static_cast<uint64_t*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
-    );
-    scratch.upper_keys = static_cast<uint64_t*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
-    );
-    scratch.voxel_keys = active_voxel_grid
-        ? static_cast<uint64_t*>(
-              wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
-          )
-        : nullptr;
-    scratch.parent_keys = static_cast<uint64_t*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
-    );
+    auto allocate_keys = [num_points](uint64_t*& keys) {
+        keys = static_cast<uint64_t*>(
+            wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint64_t), "(native:volume_builder)")
+        );
+        return keys != nullptr;
+    };
+    if (!allocate_keys(scratch.keys_a) || !allocate_keys(scratch.keys_b) || !allocate_keys(scratch.leaf_keys)
+        || !allocate_keys(scratch.lower_keys) || !allocate_keys(scratch.upper_keys)
+        || (active_voxel_grid && !allocate_keys(scratch.voxel_keys)) || !allocate_keys(scratch.parent_keys)) {
+        return false;
+    }
+
     scratch.run_counts = static_cast<uint32_t*>(
         wp_alloc_device(WP_CURRENT_CONTEXT, num_points * sizeof(uint32_t), "(native:volume_builder)")
     );
+    if (!scratch.run_counts)
+        return false;
     scratch.counts = static_cast<uint32_t*>(
         wp_alloc_device(WP_CURRENT_CONTEXT, REBUILD_COUNT_SLOT_COUNT * sizeof(uint32_t), "(native:volume_builder)")
     );
-
-    check_cuda(cudaMemsetAsync(scratch.counts, 0, REBUILD_COUNT_SLOT_COUNT * sizeof(uint32_t), stream));
-    return true;
+    return scratch.counts
+        && check_cuda(cudaMemsetAsync(scratch.counts, 0, REBUILD_COUNT_SLOT_COUNT * sizeof(uint32_t), stream));
 }
 
 template <typename PtrT> struct RebuildPointerTraits {
@@ -790,47 +773,32 @@ RebuildGridData make_rebuild_data(
     return data;
 }
 
-void rebuild_sort_keys(uint64_t* keys_in, uint64_t* keys_out, int count, cudaStream_t stream)
+template <typename Operation> bool rebuild_with_scratch(Operation operation)
 {
     size_t temp_size = 0;
-    check_cuda(cub::DeviceRadixSort::SortKeys(nullptr, temp_size, keys_in, keys_out, count, 0, 64, stream));
+    if (!check_cuda(operation(nullptr, temp_size)))
+        return false;
     ScopedTemporary<> temp(WP_CURRENT_CONTEXT, temp_size);
-    check_cuda(cub::DeviceRadixSort::SortKeys(temp.buffer(), temp_size, keys_in, keys_out, count, 0, 64, stream));
+    return temp.buffer() && check_cuda(operation(temp.buffer(), temp_size));
+}
+
+bool rebuild_sort_keys(uint64_t* keys_in, uint64_t* keys_out, int count, cudaStream_t stream)
+{
+    return rebuild_with_scratch([&](void* temp, size_t& size) {
+        return cub::DeviceRadixSort::SortKeys(temp, size, keys_in, keys_out, count, 0, 64, stream);
+    });
 }
 
 template <typename InputIt>
-void rebuild_encode_runs(
+bool rebuild_encode_runs(
     InputIt keys_in, uint64_t* unique_keys, uint32_t* run_counts, uint32_t* run_count, int count, cudaStream_t stream
 )
 {
-    size_t temp_size = 0;
-    check_cuda(
-        cub::DeviceRunLengthEncode::Encode(
-            nullptr, temp_size, keys_in, unique_keys, run_counts, run_count, count, stream
-        )
-    );
-    ScopedTemporary<> temp(WP_CURRENT_CONTEXT, temp_size);
-    check_cuda(
-        cub::DeviceRunLengthEncode::Encode(
-            temp.buffer(), temp_size, keys_in, unique_keys, run_counts, run_count, count, stream
-        )
-    );
-}
-
-template <typename T> void rebuild_exclusive_sum(T* in, T* out, int count, cudaStream_t stream)
-{
-    size_t temp_size = 0;
-    check_cuda(cub::DeviceScan::ExclusiveSum(nullptr, temp_size, in, out, count, stream));
-    ScopedTemporary<> temp(WP_CURRENT_CONTEXT, temp_size);
-    check_cuda(cub::DeviceScan::ExclusiveSum(temp.buffer(), temp_size, in, out, count, stream));
-}
-
-void rebuild_exclusive_sum_u32_to_u64(uint32_t* in, uint64_t* out, int count, cudaStream_t stream)
-{
-    size_t temp_size = 0;
-    check_cuda(cub::DeviceScan::ExclusiveSum(nullptr, temp_size, in, out, count, stream));
-    ScopedTemporary<> temp(WP_CURRENT_CONTEXT, temp_size);
-    check_cuda(cub::DeviceScan::ExclusiveSum(temp.buffer(), temp_size, in, out, count, stream));
+    return rebuild_with_scratch([&](void* temp, size_t& size) {
+        return cub::DeviceRunLengthEncode::Encode(
+            temp, size, keys_in, unique_keys, run_counts, run_count, count, stream
+        );
+    });
 }
 
 template <typename PtrT>
@@ -854,70 +822,77 @@ bool rebuild_count_points(
     rebuild_emit_upper_keys<<<rebuild_num_blocks(num_points), REBUILD_NUM_THREADS, 0, stream>>>(
         num_points, points, point_mask, map, scratch.keys_a
     );
-    check_cuda(cudaGetLastError());
-
-    rebuild_sort_keys(scratch.keys_a, scratch.keys_b, scratch.point_count, stream);
-    rebuild_encode_runs(
-        scratch.keys_b, scratch.upper_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_UPPER,
-        scratch.point_count, stream
-    );
+    if (!check_cuda(cudaGetLastError())
+        || !rebuild_sort_keys(scratch.keys_a, scratch.keys_b, scratch.point_count, stream)
+        || !rebuild_encode_runs(
+            scratch.keys_b, scratch.upper_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_UPPER,
+            scratch.point_count, stream
+        )) {
+        return false;
+    }
 
     rebuild_emit_hierarchy_keys<<<rebuild_num_blocks(num_points), REBUILD_NUM_THREADS, 0, stream>>>(
         num_points, points, point_mask, map, scratch.upper_keys, scratch.counts, scratch.keys_a, status
     );
-    check_cuda(cudaGetLastError());
-
-    rebuild_sort_keys(scratch.keys_a, scratch.keys_b, scratch.point_count, stream);
-    if (active_voxel_grid) {
-        rebuild_encode_runs(
-            scratch.keys_b, scratch.voxel_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_VOXEL,
-            scratch.point_count, stream
-        );
+    if (!check_cuda(cudaGetLastError())
+        || !rebuild_sort_keys(scratch.keys_a, scratch.keys_b, scratch.point_count, stream)
+        || (active_voxel_grid
+            && !rebuild_encode_runs(
+                scratch.keys_b, scratch.voxel_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_VOXEL,
+                scratch.point_count, stream
+            ))) {
+        return false;
     }
 
     rebuild_shift_keys<9u><<<rebuild_num_blocks(num_points), REBUILD_NUM_THREADS, 0, stream>>>(
         scratch.keys_b, scratch.parent_keys, num_points
     );
-    rebuild_encode_runs(
-        scratch.parent_keys, scratch.leaf_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_LEAF,
-        scratch.point_count, stream
-    );
+    if (!check_cuda(cudaGetLastError())
+        || !rebuild_encode_runs(
+            scratch.parent_keys, scratch.leaf_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_LEAF,
+            scratch.point_count, stream
+        )) {
+        return false;
+    }
 
     rebuild_shift_keys<21u><<<rebuild_num_blocks(num_points), REBUILD_NUM_THREADS, 0, stream>>>(
         scratch.keys_b, scratch.parent_keys, num_points
     );
-    rebuild_encode_runs(
-        scratch.parent_keys, scratch.lower_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_LOWER,
-        scratch.point_count, stream
-    );
-    check_cuda(cudaGetLastError());
+    if (!check_cuda(cudaGetLastError())
+        || !rebuild_encode_runs(
+            scratch.parent_keys, scratch.lower_keys, scratch.run_counts, scratch.counts + REBUILD_COUNT_LOWER,
+            scratch.point_count, stream
+        )) {
+        return false;
+    }
 
     rebuild_finalize_counts<<<1, 1, 0, stream>>>(
         scratch.leaf_keys, scratch.lower_keys, scratch.upper_keys, scratch.voxel_keys, scratch.counts, status,
         capacities, active_voxel_grid, enforce_capacities
     );
-    check_cuda(cudaGetLastError());
-
-    return true;
+    return check_cuda(cudaGetLastError());
 }
 
-VolumeRebuildCapacities rebuild_copy_exact_capacities(const RebuildKeyScratch& scratch, cudaStream_t stream)
+bool rebuild_copy_exact_capacities(
+    const RebuildKeyScratch& scratch, cudaStream_t stream, VolumeRebuildCapacities& capacities
+)
 {
     uint32_t counts[REBUILD_COUNT_SLOT_COUNT] = {};
-    wp_memcpy_d2h(WP_CURRENT_CONTEXT, counts, scratch.counts, sizeof(counts));
-    wp_cuda_stream_synchronize(stream);
+    if (!wp_memcpy_d2h(WP_CURRENT_CONTEXT, counts, scratch.counts, sizeof(counts), stream)
+        || !wp_cuda_stream_synchronize(stream)) {
+        return false;
+    }
 
-    VolumeRebuildCapacities capacities;
     capacities.leaf_count = counts[REBUILD_COUNT_LEAF];
     capacities.lower_count = counts[REBUILD_COUNT_LOWER];
     capacities.upper_count = counts[REBUILD_COUNT_UPPER];
     capacities.voxel_count = scratch.active_voxel_grid ? counts[REBUILD_COUNT_VOXEL]
                                                        : uint64_t(capacities.leaf_count) * PNANOVDB_LEAF_TABLE_COUNT;
-    return capacities;
+    return true;
 }
 
 template <typename BuildT>
-void rebuild_populate_grid_from_scratch(
+bool rebuild_populate_grid_from_scratch(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>* grid,
     size_t grid_size,
     const RebuildKeyScratch& scratch,
@@ -927,21 +902,39 @@ void rebuild_populate_grid_from_scratch(
     cudaStream_t stream
 )
 {
-    uint32_t* leaf_active_counts = nullptr;
-    uint64_t* leaf_active_prefix = nullptr;
-    if (scratch.active_voxel_grid && capacities.leaf_count > 0) {
-        leaf_active_counts = static_cast<uint32_t*>(
-            wp_alloc_device(WP_CURRENT_CONTEXT, capacities.leaf_count * sizeof(uint32_t), "(native:volume_builder)")
-        );
-        leaf_active_prefix = static_cast<uint64_t*>(
-            wp_alloc_device(WP_CURRENT_CONTEXT, capacities.leaf_count * sizeof(uint64_t), "(native:volume_builder)")
-        );
-        check_cuda(cudaMemsetAsync(leaf_active_counts, 0, capacities.leaf_count * sizeof(uint32_t), stream));
+    const bool build_active_leaves = scratch.active_voxel_grid && capacities.leaf_count > 0;
+    std::optional<ScopedTemporary<uint32_t>> leaf_active_counts;
+    std::optional<ScopedTemporary<uint64_t>> leaf_active_prefix;
+    std::optional<ScopedTemporary<>> prefix_scan;
+    size_t scan_size = 0;
+    if (build_active_leaves) {
+        leaf_active_counts.emplace(WP_CURRENT_CONTEXT, capacities.leaf_count);
+        if (!leaf_active_counts->buffer())
+            return false;
+        leaf_active_prefix.emplace(WP_CURRENT_CONTEXT, capacities.leaf_count);
+        if (!leaf_active_prefix->buffer())
+            return false;
+        if (!check_cuda(
+                cub::DeviceScan::ExclusiveSum(
+                    nullptr, scan_size, leaf_active_counts->buffer(), leaf_active_prefix->buffer(),
+                    int(capacities.leaf_count), stream
+                )
+            )) {
+            return false;
+        }
+        prefix_scan.emplace(WP_CURRENT_CONTEXT, scan_size);
+        if (!prefix_scan->buffer()
+            || !check_cuda(
+                cudaMemsetAsync(leaf_active_counts->buffer(), 0, capacities.leaf_count * sizeof(uint32_t), stream)
+            )) {
+            return false;
+        }
     }
 
     RebuildGridData data = make_rebuild_data(
         grid, grid_size, capacities, params, scratch.leaf_keys, scratch.lower_keys, scratch.upper_keys,
-        scratch.voxel_keys, scratch.counts, leaf_active_counts, leaf_active_prefix, status
+        scratch.voxel_keys, scratch.counts, leaf_active_counts ? leaf_active_counts->buffer() : nullptr,
+        leaf_active_prefix ? leaf_active_prefix->buffer() : nullptr, status
     );
 
     rebuild_init_grid_tree_root<<<1, 1, 0, stream>>>(data);
@@ -960,15 +953,24 @@ void rebuild_populate_grid_from_scratch(
             data, scratch.active_voxel_grid
         );
     }
-    check_cuda(cudaGetLastError());
+    if (!check_cuda(cudaGetLastError()))
+        return false;
 
-    if (scratch.active_voxel_grid && data.grid_type == PNANOVDB_GRID_TYPE_ONINDEX && capacities.leaf_count > 0) {
+    if (build_active_leaves) {
         if (capacities.voxel_count > 0) {
             rebuild_set_active_voxels<<<rebuild_num_blocks(capacities.voxel_count), REBUILD_NUM_THREADS, 0, stream>>>(
                 data
             );
         }
-        rebuild_exclusive_sum_u32_to_u64(leaf_active_counts, leaf_active_prefix, int(capacities.leaf_count), stream);
+        if (!check_cuda(cudaGetLastError())
+            || !check_cuda(
+                cub::DeviceScan::ExclusiveSum(
+                    prefix_scan->buffer(), scan_size, leaf_active_counts->buffer(), leaf_active_prefix->buffer(),
+                    int(capacities.leaf_count), stream
+                )
+            )) {
+            return false;
+        }
         rebuild_finalize_onindex_leaves<<<rebuild_num_blocks(capacities.leaf_count), REBUILD_NUM_THREADS, 0, stream>>>(
             data
         );
@@ -996,16 +998,26 @@ void rebuild_populate_grid_from_scratch(
         );
     }
     rebuild_finalize_world_bbox<<<1, 1, 0, stream>>>(data);
-    check_cuda(cudaGetLastError());
+    return check_cuda(cudaGetLastError());
+}
 
-    if (leaf_active_counts)
-        free_device_on_stream(WP_CURRENT_CONTEXT, leaf_active_counts, stream);
-    if (leaf_active_prefix)
-        free_device_on_stream(WP_CURRENT_CONTEXT, leaf_active_prefix, stream);
+bool rebuild_valid_point_count(size_t count) { return count > 0 && count <= size_t(std::numeric_limits<int>::max()); }
+
+bool rebuild_check_allocation_point_count(size_t count, uint32_t* status)
+{
+    if (rebuild_valid_point_count(count)) {
+        return true;
+    }
+    if (status) {
+        cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
+        rebuild_write_status<<<1, 1, 0, stream>>>(status, WP_VOLUME_REBUILD_INVALID_INPUT);
+        check_cuda(cudaGetLastError());
+    }
+    return false;
 }
 
 template <typename BuildT, typename PtrT>
-void rebuild_grid_from_points_impl(
+bool rebuild_grid_from_points_impl(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>* grid,
     size_t grid_size,
     const PtrT points,
@@ -1018,24 +1030,23 @@ void rebuild_grid_from_points_impl(
 )
 {
     cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
-    if (capacities.leaf_count == 0 || capacities.lower_count == 0 || capacities.upper_count == 0) {
+    if (capacities.leaf_count == 0 || capacities.lower_count == 0 || capacities.upper_count == 0
+        || !rebuild_valid_point_count(num_points)) {
         if (status) {
-            check_cuda(cudaMemsetAsync(status, 0, sizeof(uint32_t), stream));
             rebuild_write_status<<<1, 1, 0, stream>>>(status, WP_VOLUME_REBUILD_INVALID_INPUT);
-            check_cuda(cudaGetLastError());
+            return check_cuda(cudaGetLastError());
         }
-        return;
+        return true;
     }
 
     RebuildKeyScratch scratch;
-    if (!rebuild_count_points(
-            scratch, points, num_points, point_mask, active_voxel_grid, capacities, params.map, true, status, stream
-        )) {
-        return;
-    }
-
-    rebuild_populate_grid_from_scratch(grid, grid_size, scratch, capacities, params, status, stream);
+    bool success
+        = rebuild_count_points(
+              scratch, points, num_points, point_mask, active_voxel_grid, capacities, params.map, true, status, stream
+          )
+        && rebuild_populate_grid_from_scratch(grid, grid_size, scratch, capacities, params, status, stream);
     rebuild_free_key_scratch(scratch, stream);
+    return success;
 }
 
 template <typename BuildT, typename PtrT>
@@ -1051,23 +1062,31 @@ void allocate_exact_grid_from_points_impl(
 {
     out_grid = nullptr;
     out_grid_size = 0;
+    if (!rebuild_valid_point_count(num_points))
+        return;
 
     cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
     RebuildKeyScratch scratch;
     VolumeRebuildCapacities empty_capacities;
+    VolumeRebuildCapacities capacities;
     if (!rebuild_count_points(
             scratch, points, num_points, point_mask, active_voxel_grid, empty_capacities, params.map, false, nullptr,
             stream
-        )) {
+        )
+        || !rebuild_copy_exact_capacities(scratch, stream, capacities)) {
+        rebuild_free_key_scratch(scratch, stream);
         return;
     }
 
-    const VolumeRebuildCapacities capacities = rebuild_copy_exact_capacities(scratch, stream);
     out_grid_size = rebuildable_grid_size<BuildT>(capacities);
     out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
         wp_alloc_device(WP_CURRENT_CONTEXT, out_grid_size, "(native:volume_builder)")
     );
-    rebuild_populate_grid_from_scratch(out_grid, out_grid_size, scratch, capacities, params, nullptr, stream);
+    if (out_grid
+        && !rebuild_populate_grid_from_scratch(out_grid, out_grid_size, scratch, capacities, params, nullptr, stream)) {
+        free_device_on_stream(WP_CURRENT_CONTEXT, out_grid, stream);
+        out_grid = nullptr;
+    }
     rebuild_free_key_scratch(scratch, stream);
 }
 
@@ -1136,7 +1155,7 @@ template void allocate_grid_from_tiles(
 );
 
 template <typename BuildT>
-void rebuild_grid_from_tiles(
+bool rebuild_grid_from_tiles(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>* grid,
     size_t grid_size,
     const void* points,
@@ -1149,16 +1168,15 @@ void rebuild_grid_from_tiles(
 )
 {
     if (points_in_world_space) {
-        rebuild_grid_from_points_impl(
+        return rebuild_grid_from_points_impl(
             grid, grid_size, static_cast<const nanovdb::Vec3f*>(points), num_points, point_mask, false, capacities,
             params, status
         );
-    } else {
-        rebuild_grid_from_points_impl(
-            grid, grid_size, static_cast<const nanovdb::Coord*>(points), num_points, point_mask, false, capacities,
-            params, status
-        );
     }
+    return rebuild_grid_from_points_impl(
+        grid, grid_size, static_cast<const nanovdb::Coord*>(points), num_points, point_mask, false, capacities, params,
+        status
+    );
 }
 
 template <typename BuildT>
@@ -1174,16 +1192,26 @@ void allocate_rebuildable_grid_from_tiles(
     uint32_t* status
 )
 {
+    out_grid = nullptr;
+    out_grid_size = 0;
+    if (!rebuild_check_allocation_point_count(num_points, status)) {
+        return;
+    }
+
     out_grid_size = rebuildable_grid_size<BuildT>(capacities);
     out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
         wp_alloc_device(WP_CURRENT_CONTEXT, out_grid_size, "(native:volume_builder)")
     );
-    rebuild_grid_from_tiles(
-        out_grid, out_grid_size, points, num_points, points_in_world_space, point_mask, capacities, params, status
-    );
+    if (out_grid
+        && !rebuild_grid_from_tiles(
+            out_grid, out_grid_size, points, num_points, points_in_world_space, point_mask, capacities, params, status
+        )) {
+        wp_free_device(WP_CURRENT_CONTEXT, out_grid);
+        out_grid = nullptr;
+    }
 }
 
-void rebuild_grid_from_active_voxels(
+bool rebuild_grid_from_active_voxels(
     nanovdb::Grid<nanovdb::NanoTree<nanovdb::ValueOnIndex>>* grid,
     size_t grid_size,
     const void* points,
@@ -1196,16 +1224,15 @@ void rebuild_grid_from_active_voxels(
 )
 {
     if (points_in_world_space) {
-        rebuild_grid_from_points_impl(
+        return rebuild_grid_from_points_impl(
             grid, grid_size, static_cast<const nanovdb::Vec3f*>(points), num_points, point_mask, true, capacities,
             params, status
         );
-    } else {
-        rebuild_grid_from_points_impl(
-            grid, grid_size, static_cast<const nanovdb::Coord*>(points), num_points, point_mask, true, capacities,
-            params, status
-        );
     }
+    return rebuild_grid_from_points_impl(
+        grid, grid_size, static_cast<const nanovdb::Coord*>(points), num_points, point_mask, true, capacities, params,
+        status
+    );
 }
 
 void allocate_rebuildable_grid_from_active_voxels(
@@ -1220,13 +1247,23 @@ void allocate_rebuildable_grid_from_active_voxels(
     uint32_t* status
 )
 {
+    out_grid = nullptr;
+    out_grid_size = 0;
+    if (!rebuild_check_allocation_point_count(num_points, status)) {
+        return;
+    }
+
     out_grid_size = rebuildable_grid_size<nanovdb::ValueOnIndex>(capacities);
     out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<nanovdb::ValueOnIndex>>*>(
         wp_alloc_device(WP_CURRENT_CONTEXT, out_grid_size, "(native:volume_builder)")
     );
-    rebuild_grid_from_active_voxels(
-        out_grid, out_grid_size, points, num_points, points_in_world_space, point_mask, capacities, params, status
-    );
+    if (out_grid
+        && !rebuild_grid_from_active_voxels(
+            out_grid, out_grid_size, points, num_points, points_in_world_space, point_mask, capacities, params, status
+        )) {
+        wp_free_device(WP_CURRENT_CONTEXT, out_grid);
+        out_grid = nullptr;
+    }
 }
 
 #define EXPAND_BUILDER_TYPE(type)                                                                                      \
@@ -1234,7 +1271,7 @@ void allocate_rebuildable_grid_from_active_voxels(
         nanovdb::Grid<nanovdb::NanoTree<type>>*&, size_t&, const void*, size_t, bool, const int32_t*,                  \
         const VolumeRebuildCapacities&, const BuildGridParams<type>&, uint32_t*                                        \
     );                                                                                                                 \
-    template void rebuild_grid_from_tiles(                                                                             \
+    template bool rebuild_grid_from_tiles(                                                                             \
         nanovdb::Grid<nanovdb::NanoTree<type>>*, size_t, const void*, size_t, bool, const int32_t*,                    \
         const VolumeRebuildCapacities&, const BuildGridParams<type>&, uint32_t*                                        \
     );
@@ -1253,7 +1290,7 @@ template void allocate_rebuildable_grid_from_tiles(
     const BuildGridParams<nanovdb::ValueIndex>&,
     uint32_t*
 );
-template void rebuild_grid_from_tiles(
+template bool rebuild_grid_from_tiles(
     nanovdb::Grid<nanovdb::NanoTree<nanovdb::ValueIndex>>*,
     size_t,
     const void*,

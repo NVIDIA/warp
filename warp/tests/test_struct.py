@@ -248,7 +248,6 @@ def kernel_nested_mat(out: wp.array[wp.mat44]):
 def test_nested_mat(test, device):
     m = wp.array([wp.mat44()], dtype=wp.mat44, device=device)
     wp.launch(kernel_nested_mat, dim=1, outputs=[m], device=device)
-    wp.synchronize()
 
     out = m.numpy()
     assert_np_equal(out[0][0, 0], 2.0)
@@ -628,8 +627,6 @@ def test_nested_empty_struct(test, device):
         wp.launch(empty_nest_kernel, dim=1, inputs=[e6])
         wp.launch(empty_nest_kernel, dim=1, inputs=[e7])
         wp.launch(empty_nest_kernel, dim=1, inputs=[e8])
-
-        wp.synchronize_device()
 
 
 @wp.struct

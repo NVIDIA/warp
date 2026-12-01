@@ -7,8 +7,15 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 
 ## 2026
 
+- **FOCI: Trajectory Optimization on Gaussian Splats for Gaussian Robots**. *M. Gomez Andreu, C. Martinez Cuenca, M. Wilder-Smith, V. Klemm, V. Patil, M. Hutter, J. Tordesillas*. November 2026. [arXiv:2611.33380](https://arxiv.org/abs/2611.33380)
+- **Slipstream: nonlinear beam dynamics in PyTorch**. *J. K. Jones, A. D. Brynes, M. King, H. L. Owen, A. Pollard*. November 2026. [arXiv:2611.32300](https://arxiv.org/abs/2611.32300)
+- **CodeHOI: Code with Agents for Physically Plausible 4D Hand-Object Interaction**. *S. Park, I. Chang, M.-G. Park*. November 2026. [arXiv:2611.31976](https://arxiv.org/abs/2611.31976)
+- **LiDAR Signals for Robot Locomotion: Spherical Range Images Enable Robust Sim-to-Real Transfer**. *N. Liu, X. Tong, M. Ren, L. Ye, Z. He*. November 2026. [arXiv:2611.27223](https://arxiv.org/abs/2611.27223)
+- **Agile Monoped Hopping on Complex and Discrete Terrain via Kinodynamic Planning with Distilled MPPI Steering**. *Y. Qin, D. Cheng, J. Liu, Y. Ding*. November 2026. [arXiv:2611.21905](https://arxiv.org/abs/2611.21905)
 - **Alloy: A Multi-Material Physics Engine for Robot Learning**. *P. Gupta, D. Rohilla*. November 2026. [arXiv:2611.16312](https://arxiv.org/abs/2611.16312)
 - **MechFoundry: An agentic loop that poses and performs engineering analyses and optimization of real-world objects**. *X.-L. Luo, M. Conte, P. Y. Chen, N. Bouklas*. November 2026. [arXiv:2611.14571](https://arxiv.org/abs/2611.14571)
+- **Implicit velocity projection method for incompressible SPH fluids**. *M. H. Kee, J. Ahn, S. Park, K. Um, J. Han*. November 2026. [DOI:10.1145/3829340.3842220](https://doi.org/10.1145/3829340.3842220)
+- **A Finite-Element Method for Elastic Stress Inversion from Wellbore Deformation**. *D. Wang, Y. Li, K. Zhang, X. Hu, J. Sun*. November 2026. [DOI:10.3390/app162211395](https://doi.org/10.3390/app162211395)
 - **CuPIQP: A Batched and Differentiable QP Solver on GPUs for Robot Learning and Control**. *F. Song, R. Schwan, Y. Chen, Y. Jiang, C. N. Jones*. October 2026. [arXiv:2610.41021](https://arxiv.org/abs/2610.41021)
 - **Multimodal MPC via Bayesian Set Optimization for Dynamic Manipulation of Deformable Linear Objects**. *Y. Long, G. Solak, A. Ajoudani*. October 2026. [arXiv:2610.31852](https://arxiv.org/abs/2610.31852)
 - **RLMuscle: Muscle-Driven Character Animation via Reinforcement Learning**. *C. Li, S. Yu, Y. Gao, S. Li, P. Yu, A. Hao, H. Wang*. October 2026. [arXiv:2610.30033](https://arxiv.org/abs/2610.30033)
@@ -23,6 +30,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 - **Bundled Contact Gradients: Stabilizing Differentiable Simulation for Deployable Dynamic Tasks**. *D. Aditya, J. Cheng, C. Schwarke, Q. Nguyen, G. Sukhatme, S. Coros, G. Fadini*. September 2026. [arXiv:2609.30951](https://arxiv.org/abs/2609.30951)
 - **Real-Time Force Regulation for Whole-Hand Dexterous Grasping**. *S. M. Kim, A. Alexiev, T.-Y. Lin, S. Kim, Y. M. Kim, Y. Lee*. September 2026. [arXiv:2609.30082](https://arxiv.org/abs/2609.30082)
 - **Accelerating Branch MPC with Two-Level Parallel Direct Solves on GPUs**. *F. Song, L. Zhang, L. Wu, J. Drgoňa, C. N. Jones*. September 2026. [arXiv:2609.29977](https://arxiv.org/abs/2609.29977)
+- **A unified multirate lattice Boltzmann framework for thermosolutal dendritic solidification**. *Y. Liu, X. Wu, C. Zhan*. September 2026. [arXiv:2609.25670](https://arxiv.org/abs/2609.25670)
 - **Warp-Geo: Differentiable Geometry Representation for Dynamic-Boundary Simulation and Shape Optimization**. *W. Zhang, X. Fan, J.-X. Wang*. September 2026. [arXiv:2609.20964](https://arxiv.org/abs/2609.20964)
 - **S4R: Scaling for Rigid-Body Interpenetration Resolution**. *Z. Dou, A. Zhao, C. Peng, M. Guo, H. Wu, C. Lin, Y. Liu, J. Yao, X. Guo, W. Wang, W. Matusik*. September 2026. [arXiv:2609.20524](https://arxiv.org/abs/2609.20524)
 - **EasyFashion: A Human-AI Co-Creation System for Personalized Fashion Design and Sewing Pattern Generation**. *H. Qu, Z. Xu, J. Luo, Y. Zhao, J. Zhang, Y. Yang*. September 2026. [arXiv:2609.18483](https://arxiv.org/abs/2609.18483)
@@ -114,7 +122,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 - **Co-Design of Soft Gripper with Neural Physics**. *S. Yi, X. Bai, A. Singh, J. Ye, M. T. Tolley, X. Wang*. May 2025. [arXiv:2505.20404](https://arxiv.org/abs/2505.20404)
 - **MAGIC: Motion-Aware Generative Inference via Confidence-Guided LLM**. *S. Meng, Y. Luo, P. Liu*. May 2025. [arXiv:2505.16456](https://arxiv.org/abs/2505.16456)
 - **NavBench: A Unified Robotics Benchmark for Reinforcement Learning-Based Autonomous Navigation**. *M. El-Hariry, A. Richard, R. M. Castan, L. F. W. Batista, M. Geist, C. Pradalier, M. Olivares-Mendez*. May 2025. [arXiv:2505.14526](https://arxiv.org/abs/2505.14526)
-- **FOCI: Trajectory Optimization on Gaussian Splats**. *M. G. Andreu, M. Wilder-Smith, V. Klemm, V. Patil, J. Tordesillas, M. Hutter*. May 2025. [arXiv:2505.08510](https://arxiv.org/abs/2505.08510)
+- **FOCI: Trajectory Optimization on Gaussian Splats**. *M. Gomez Andreu, M. Wilder-Smith, V. Klemm, V. Patil, J. Tordesillas, M. Hutter*. May 2025. [arXiv:2505.08510](https://arxiv.org/abs/2505.08510)
 - **Dynamic Robot Tool Use with Vision Language Models**. *N. Trupin, Z. Wang, A. H. Qureshi*. May 2025. [arXiv:2505.01399](https://arxiv.org/abs/2505.01399)
 - **AI-Enhanced Automatic Design of Efficient Underwater Gliders**. *P. Y. Chen, P. Ma, N. Hagemann, J. Romanishin, W. Wang, D. Rus, W. Matusik*. April 2025. [arXiv:2505.00222](https://arxiv.org/abs/2505.00222)
 - **Dexonomy: Synthesizing All Dexterous Grasp Types in a Grasp Taxonomy**. *J. Chen, Y. Ke, L. Peng, H. Wang*. April 2025. [arXiv:2504.18829](https://arxiv.org/abs/2504.18829)

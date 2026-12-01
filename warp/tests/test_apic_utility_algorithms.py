@@ -24,7 +24,11 @@ import numpy as np
 
 import warp as wp
 import warp._src.context as context
-from warp.tests.unittest_utils import add_function_test, get_test_devices
+from warp.tests.unittest_utils import (
+    add_function_test,
+    get_test_devices,
+    get_test_devices_with_graph_capture_allocation,
+)
 
 
 @wp.kernel
@@ -174,7 +178,7 @@ def test_save_load_array_scan_temp_storage(test, device):
 
 
 def test_save_load_array_scan_temp_storage_capture_while(test, device):
-    """Scans in a conditional body must not allocate when a loaded CUDA graph is rebuilt (GH-2247)."""
+    """Scans in a conditional body must not allocate when a loaded CUDA graph is rebuilt."""
     _save_load_array_scan_temp_storage(test, device, conditional=True)
 
 
@@ -507,7 +511,241 @@ def test_runlength_encode_host_return_rejected_during_cpu_apic_capture(test, dev
         test.assertEqual(wp.utils.runlength_encode(values, run_values, run_lengths, value_count=0), 0)
 
 
+def _launch_loaded_graph(graph, device, outputs):
+    """Save ``graph`` with ``outputs``, load and launch it, and return each output's value in the loaded graph."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "graph")
+        wp.capture_save(graph, path, outputs=outputs)
+        loaded = wp.capture_load(path, device=device)
+        wp.capture_launch(loaded)
+        results = {}
+        for name, array in outputs.items():
+            result = wp.empty_like(array)
+            loaded.get_param(name, result)
+            results[name] = result.numpy()
+    return results
+
+
+def test_save_load_skips_foreign_stream_array_scan(test, device):
+    """Keep an array scan on a stream outside the capture out of the saved graph."""
+    n = 4
+    src = wp.array(np.ones(n, dtype=np.int32), dtype=wp.int32, device=device)
+    captured = wp.zeros(n, dtype=wp.int32, device=device)
+    foreign = wp.zeros(n, dtype=wp.int32, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    # Temporary allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        wp.utils.array_scan(src, captured, inclusive=True)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.utils.array_scan(src, foreign, inclusive=True)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.numpy(), np.array([1, 2, 3, 4], dtype=np.int32))
+
+    captured.fill_(-1)
+    foreign.fill_(-1)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.array([1, 2, 3, 4], dtype=np.int32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1, dtype=np.int32))
+
+    captured.fill_(-1)
+    foreign.fill_(-1)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["captured"], np.array([1, 2, 3, 4], dtype=np.int32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1, dtype=np.int32))
+
+
+def test_save_load_skips_foreign_stream_radix_sort(test, device):
+    """Keep a radix sort on a stream outside the capture out of the saved graph."""
+    n = 4
+    # Sorting needs twice the count as capacity.
+    unsorted_keys = np.array([3.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    unsorted_values = np.array([0, 1, 2, 3, 0, 0, 0, 0], dtype=np.int32)
+    keys_captured = wp.array(unsorted_keys, dtype=wp.float32, device=device)
+    values_captured = wp.array(unsorted_values, dtype=wp.int32, device=device)
+    keys_foreign = wp.array(unsorted_keys, dtype=wp.float32, device=device)
+    values_foreign = wp.array(unsorted_values, dtype=wp.int32, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    # Temporary allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        wp.utils.radix_sort_pairs(keys_captured, values_captured, n)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.utils.radix_sort_pairs(keys_foreign, values_foreign, n)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(keys_foreign.numpy()[:n], np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(values_foreign.numpy()[:n], np.array([3, 1, 2, 0], dtype=np.int32))
+
+    keys_captured.assign(unsorted_keys)
+    values_captured.assign(unsorted_values)
+    keys_foreign.assign(unsorted_keys)
+    values_foreign.assign(unsorted_values)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(keys_captured.numpy()[:n], np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(values_captured.numpy()[:n], np.array([3, 1, 2, 0], dtype=np.int32))
+    np.testing.assert_array_equal(keys_foreign.numpy()[:n], unsorted_keys[:n])
+    np.testing.assert_array_equal(values_foreign.numpy()[:n], unsorted_values[:n])
+
+    keys_captured.assign(unsorted_keys)
+    values_captured.assign(unsorted_values)
+    keys_foreign.assign(unsorted_keys)
+    values_foreign.assign(unsorted_values)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {
+            "keys_captured": keys_captured,
+            "values_captured": values_captured,
+            "keys_foreign": keys_foreign,
+            "values_foreign": values_foreign,
+        },
+    )
+    np.testing.assert_array_equal(loaded["keys_captured"][:n], np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(loaded["values_captured"][:n], np.array([3, 1, 2, 0], dtype=np.int32))
+    np.testing.assert_array_equal(loaded["keys_foreign"][:n], unsorted_keys[:n])
+    np.testing.assert_array_equal(loaded["values_foreign"][:n], unsorted_values[:n])
+
+
+def test_save_load_skips_foreign_stream_segmented_sort(test, device):
+    """Keep a segmented sort on a stream outside the capture out of the saved graph."""
+    n = 4
+    # Sorting needs twice the count as capacity.
+    unsorted_keys = np.array([3.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    unsorted_values = np.array([0, 1, 2, 3, 0, 0, 0, 0], dtype=np.int32)
+    keys_captured = wp.array(unsorted_keys, dtype=wp.float32, device=device)
+    values_captured = wp.array(unsorted_values, dtype=wp.int32, device=device)
+    keys_foreign = wp.array(unsorted_keys, dtype=wp.float32, device=device)
+    values_foreign = wp.array(unsorted_values, dtype=wp.int32, device=device)
+    segments = wp.array([0, n], dtype=wp.int32, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    # Temporary allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        wp.utils.segmented_sort_pairs(keys_captured, values_captured, n, segments)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.utils.segmented_sort_pairs(keys_foreign, values_foreign, n, segments)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(keys_foreign.numpy()[:n], np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(values_foreign.numpy()[:n], np.array([3, 1, 2, 0], dtype=np.int32))
+
+    keys_captured.assign(unsorted_keys)
+    values_captured.assign(unsorted_values)
+    keys_foreign.assign(unsorted_keys)
+    values_foreign.assign(unsorted_values)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(keys_captured.numpy()[:n], np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(values_captured.numpy()[:n], np.array([3, 1, 2, 0], dtype=np.int32))
+    np.testing.assert_array_equal(keys_foreign.numpy()[:n], unsorted_keys[:n])
+    np.testing.assert_array_equal(values_foreign.numpy()[:n], unsorted_values[:n])
+
+    keys_captured.assign(unsorted_keys)
+    values_captured.assign(unsorted_values)
+    keys_foreign.assign(unsorted_keys)
+    values_foreign.assign(unsorted_values)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {
+            "keys_captured": keys_captured,
+            "values_captured": values_captured,
+            "keys_foreign": keys_foreign,
+            "values_foreign": values_foreign,
+        },
+    )
+    np.testing.assert_array_equal(loaded["keys_captured"][:n], np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(loaded["values_captured"][:n], np.array([3, 1, 2, 0], dtype=np.int32))
+    np.testing.assert_array_equal(loaded["keys_foreign"][:n], unsorted_keys[:n])
+    np.testing.assert_array_equal(loaded["values_foreign"][:n], unsorted_values[:n])
+
+
+def test_save_load_skips_foreign_stream_runlength_encode(test, device):
+    """Keep a run-length encode on a stream outside the capture out of the saved graph."""
+    n = 4
+    values = wp.array([0, 0, 1, 1], dtype=wp.int32, device=device)
+    run_values_captured = wp.zeros(n, dtype=wp.int32, device=device)
+    run_lengths_captured = wp.zeros(n, dtype=wp.int32, device=device)
+    run_count_captured = wp.zeros(1, dtype=wp.int32, device=device)
+    run_values_foreign = wp.zeros(n, dtype=wp.int32, device=device)
+    run_lengths_foreign = wp.zeros(n, dtype=wp.int32, device=device)
+    run_count_foreign = wp.zeros(1, dtype=wp.int32, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    # Temporary allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        wp.utils.runlength_encode(
+            values, run_values_captured, run_lengths_captured, run_count=run_count_captured, value_count=n
+        )
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.utils.runlength_encode(
+                values, run_values_foreign, run_lengths_foreign, run_count=run_count_foreign, value_count=n
+            )
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(run_count_foreign.numpy(), np.array([2], dtype=np.int32))
+    np.testing.assert_array_equal(run_values_foreign.numpy()[:2], np.array([0, 1], dtype=np.int32))
+    np.testing.assert_array_equal(run_lengths_foreign.numpy()[:2], np.array([2, 2], dtype=np.int32))
+
+    run_values_captured.fill_(-1)
+    run_lengths_captured.fill_(-1)
+    run_count_captured.fill_(-1)
+    run_values_foreign.fill_(-1)
+    run_lengths_foreign.fill_(-1)
+    run_count_foreign.fill_(-1)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(run_count_captured.numpy(), np.array([2], dtype=np.int32))
+    np.testing.assert_array_equal(run_values_captured.numpy()[:2], np.array([0, 1], dtype=np.int32))
+    np.testing.assert_array_equal(run_lengths_captured.numpy()[:2], np.array([2, 2], dtype=np.int32))
+    np.testing.assert_array_equal(run_count_foreign.numpy(), np.array([-1], dtype=np.int32))
+    np.testing.assert_array_equal(run_values_foreign.numpy(), np.full(n, -1, dtype=np.int32))
+    np.testing.assert_array_equal(run_lengths_foreign.numpy(), np.full(n, -1, dtype=np.int32))
+
+    run_values_captured.fill_(-1)
+    run_lengths_captured.fill_(-1)
+    run_count_captured.fill_(-1)
+    run_values_foreign.fill_(-1)
+    run_lengths_foreign.fill_(-1)
+    run_count_foreign.fill_(-1)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {
+            "run_values_captured": run_values_captured,
+            "run_lengths_captured": run_lengths_captured,
+            "run_count_captured": run_count_captured,
+            "run_values_foreign": run_values_foreign,
+            "run_lengths_foreign": run_lengths_foreign,
+            "run_count_foreign": run_count_foreign,
+        },
+    )
+    np.testing.assert_array_equal(loaded["run_count_captured"], np.array([2], dtype=np.int32))
+    np.testing.assert_array_equal(loaded["run_values_captured"][:2], np.array([0, 1], dtype=np.int32))
+    np.testing.assert_array_equal(loaded["run_lengths_captured"][:2], np.array([2, 2], dtype=np.int32))
+    np.testing.assert_array_equal(loaded["run_count_foreign"], np.array([-1], dtype=np.int32))
+    np.testing.assert_array_equal(loaded["run_values_foreign"], np.full(n, -1, dtype=np.int32))
+    np.testing.assert_array_equal(loaded["run_lengths_foreign"], np.full(n, -1, dtype=np.int32))
+
+
 devices = get_test_devices()
+cuda_devices_with_graph_capture_allocation = [d for d in get_test_devices_with_graph_capture_allocation() if d.is_cuda]
 
 add_function_test(
     TestApicSegmentedSort,
@@ -593,6 +831,30 @@ add_function_test(
     "test_save_load_array_scan_temp_storage_capture_while",
     test_save_load_array_scan_temp_storage_capture_while,
     devices=devices,
+)
+add_function_test(
+    TestApicSegmentedSort,
+    "test_save_load_skips_foreign_stream_segmented_sort",
+    test_save_load_skips_foreign_stream_segmented_sort,
+    devices=cuda_devices_with_graph_capture_allocation,
+)
+add_function_test(
+    TestApicUtilityAlgorithms,
+    "test_save_load_skips_foreign_stream_array_scan",
+    test_save_load_skips_foreign_stream_array_scan,
+    devices=cuda_devices_with_graph_capture_allocation,
+)
+add_function_test(
+    TestApicUtilityAlgorithms,
+    "test_save_load_skips_foreign_stream_radix_sort",
+    test_save_load_skips_foreign_stream_radix_sort,
+    devices=cuda_devices_with_graph_capture_allocation,
+)
+add_function_test(
+    TestApicUtilityAlgorithms,
+    "test_save_load_skips_foreign_stream_runlength_encode",
+    test_save_load_skips_foreign_stream_runlength_encode,
+    devices=cuda_devices_with_graph_capture_allocation,
 )
 
 

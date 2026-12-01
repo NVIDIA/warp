@@ -1198,6 +1198,63 @@ def native_value_tape_kernel(image: NativeImage, values: wp.array[float], loss: 
     loss[0] = values[0] * 2.0
 
 
+def test_captured_native_type_identity(test, device):
+    """Keep equal-byte captures of different native types in separate compiled kernels."""
+
+    class First(ctypes.Structure):
+        _fields_ = [("value", ctypes.c_int32)]
+
+    class Second(ctypes.Structure):
+        _fields_ = [("value", ctypes.c_int32)]
+
+    for dtype, name in ((First, "First"), (Second, "Second")):
+        wp.experimental.build.add_native_type(
+            dtype,
+            native_name=f"warp_capture_identity::{name}",
+            fields={"value": wp.int32},
+            initializer="aggregate",
+        )
+        wp.experimental.build.add_builtin(
+            "_test_capture_identity_read",
+            {"value": dtype},
+            wp.int32,
+            native_name="warp_capture_identity::read",
+        )
+
+    preamble = """
+namespace warp_capture_identity {
+struct First { int value; };
+struct Second { int value; };
+CUDA_CALLABLE inline int read(First value) { return value.value + 10; }
+CUDA_CALLABLE inline int read(Second value) { return value.value + 20; }
+}
+"""
+
+    def make_kernel(captured):
+        """Build the same kernel source around a typed native capture."""
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def read_kernel(out: wp.array[wp.int32]):
+            """Dispatch the native overload selected by the captured value type."""
+            out[0] = wp._test_capture_identity_read(captured)
+
+        wp.set_module_options(
+            {"extra_build_options": wp.ModuleBuildOptions(extra_cpu_preamble=preamble, extra_cuda_preamble=preamble)},
+            module=read_kernel.module,
+        )
+        return read_kernel
+
+    # Both overloads exist before either kernel is built, so the external function
+    # contract is identical. Only the captured value's native schema differs.
+    first = make_kernel(First(7))
+    second = make_kernel(Second(7))
+    out = wp.zeros(1, dtype=wp.int32, device=device)
+    wp.launch(first, dim=1, outputs=[out], device=device)
+    test.assertEqual(int(out.numpy()[0]), 17)
+    wp.launch(second, dim=1, outputs=[out], device=device)
+    test.assertEqual(int(out.numpy()[0]), 27)
+
+
 def test_native_value_tape_adjoint(test, device):
     values = wp.array([3.0], dtype=wp.float32, device=device, requires_grad=True)
     loss = wp.zeros(1, dtype=wp.float32, device=device, requires_grad=True)
@@ -1225,6 +1282,103 @@ def _capture_warp_warnings():
         sys.stderr = old_stderr
         _logger_module._warnings_seen.clear()
         _logger_module._warnings_seen.update(saved_warnings_seen)
+
+
+def test_captured_struct_type_identity(test, device):
+    """Keep nested capture schemas distinct while deduplicating equivalent values."""
+
+    class First(ctypes.Structure):
+        _fields_ = [("value", ctypes.c_int32)]
+
+    class Second(ctypes.Structure):
+        _fields_ = [("value", ctypes.c_int32)]
+
+    for dtype in (First, Second):
+        wp.experimental.build.add_native_type(
+            dtype,
+            native_name=f"warp_nested_capture_identity::{dtype.__name__}",
+            fields={"value": wp.int32},
+            initializer="aggregate",
+        )
+        wp.experimental.build.add_builtin(
+            "_test_nested_capture_identity_read",
+            {"value": dtype},
+            wp.int32,
+            native_name="warp_nested_capture_identity::read",
+        )
+
+    preamble = """
+namespace warp_nested_capture_identity {
+struct First { int value; };
+struct Second { int value; };
+CUDA_CALLABLE inline int read(First value) { return value.value + 1; }
+CUDA_CALLABLE inline int read(Second value) { return value.value + 9; }
+}
+"""
+
+    def make_capture(dtype, payload):
+        """Construct a heterogeneous nested value with the given payload type."""
+
+        @wp.struct
+        class Inner:
+            value: dtype
+            offset: int
+
+        @wp.struct
+        class Outer:
+            inner: Inner
+            scale: float
+
+        captured = Outer()
+        captured.inner.value = payload
+        captured.inner.offset = 3
+        captured.scale = 4.0
+        return captured
+
+    @wp.func
+    def read_native(value: Any):
+        """Dispatch the overload selected by the nested native schema."""
+        return wp._test_nested_capture_identity_read(value.inner.value) + value.inner.offset + int(value.scale)
+
+    @wp.func
+    def read_scalar(value: Any):
+        """Interpret the nested scalar using its captured Warp type."""
+        return int(value.inner.value) + value.inner.offset + int(value.scale)
+
+    def make_kernel(captured, reader):
+        """Create a unique kernel for a capture and generic reader."""
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def read_kernel(out: wp.array[wp.int32]):
+            """Read the statically captured struct through a generic function."""
+            out[0] = reader(wp.static(captured))
+
+        wp.set_module_options(
+            {"extra_build_options": wp.ModuleBuildOptions(extra_cpu_preamble=preamble, extra_cuda_preamble=preamble)},
+            module=read_kernel.module,
+        )
+        return read_kernel
+
+    # Reuse the same outer names: the schema must also include nested field types.
+    # The scalar case has identical bytes for the int32 and float32 representations.
+    for reader, first_type, second_type, first_value, second_value, changed_value, expected in (
+        (read_native, First, Second, First(7), Second(7), First(11), (15, 23, 19)),
+        (read_scalar, wp.int32, wp.float32, 1073741824, 2.0, 11, (1073741831, 9, 18)),
+    ):
+        with test.subTest(reader=reader.key):
+            first = make_capture(first_type, first_value)
+            second = make_capture(second_type, second_value)
+            test.assertEqual(bytes(first._ctype), bytes(second._ctype))
+            kernels = (
+                make_kernel(first, reader),
+                make_kernel(second, reader),
+                make_kernel(make_capture(first_type, changed_value), reader),
+            )
+            test.assertIs(kernels[0], make_kernel(make_capture(first_type, first_value), reader))
+            out = wp.zeros(1, dtype=wp.int32, device=device)
+            for kernel, value in zip(kernels, expected, strict=True):
+                wp.launch(kernel, dim=1, outputs=[out], device=device)
+                test.assertEqual(int(out.numpy()[0]), value)
 
 
 class TestExternalBuild(unittest.TestCase):
@@ -2227,6 +2381,18 @@ wp.experimental.build.add_builtin(
 
 add_function_test(
     TestExternalBuild, "test_external_function_execution", test_external_function_execution, devices=get_test_devices()
+)
+add_function_test(
+    TestExternalBuild,
+    "test_captured_native_type_identity",
+    test_captured_native_type_identity,
+    devices=get_test_devices(),
+)
+add_function_test(
+    TestExternalBuild,
+    "test_captured_struct_type_identity",
+    test_captured_struct_type_identity,
+    devices=get_test_devices(),
 )
 add_function_test(TestExternalBuild, "test_native_value_types", test_native_value_types, devices=get_test_devices())
 add_function_test(

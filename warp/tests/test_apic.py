@@ -100,7 +100,7 @@ def shift_indices_kernel(indices: wp.array[wp.int32], shift: wp.int32, modulus: 
 
 
 @wp.kernel
-def bvh_query_aabb_hits(bvh: wp.uint64, lower: wp.vec3, upper: wp.vec3, hits: wp.array(dtype=wp.int32)):
+def bvh_query_aabb_hits(bvh: wp.uint64, lower: wp.vec3, upper: wp.vec3, hits: wp.array[wp.int32]):
     # Marks hits[i] = 1 for every BVH primitive whose bounds overlap [lower, upper].
     query = wp.bvh_query_aabb(bvh, lower, upper)
     index = int(0)
@@ -2527,14 +2527,20 @@ def test_apic_h2d_rejected_during_capture(test, device):
     host = np.arange(n, dtype=np.float32)
     dst = wp.zeros(n, dtype=float, device=device)
     src_cpu = wp.array(host, device="cpu")
+    other_stream = wp.Stream(device)
 
     wp.load_module(device=device)
     with wp.ScopedCapture(device=device, apic=True, force_module_load=False):
+        capture_stream = wp.get_stream(device)
         dst.fill_(0.0)  # a recorded op so the capture is non-empty
         with test.assertRaises(NotImplementedError):
             wp.copy(dst, src_cpu)
         with test.assertRaises(NotImplementedError):
             wp.array(host, dtype=float, device=device)
+        # The copy runs on the given stream, not the current one.
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            with test.assertRaises(NotImplementedError):
+                wp.copy(dst, src_cpu, stream=capture_stream)
 
 
 def test_apic_cuda_copy_gaps_rejected_during_capture(test, device):
@@ -2550,16 +2556,33 @@ def test_apic_cuda_copy_gaps_rejected_during_capture(test, device):
     src4 = wp.zeros(4, dtype=wp.float32, device=device)
     cuda_src = wp.zeros(4, dtype=wp.float32, device=device)
     cpu_dst = wp.zeros(4, dtype=wp.float32, device="cpu")
+    other_stream = wp.Stream(device)
 
     wp.load_module(device=device)
-    with wp.ScopedCapture(device=device, apic=True, force_module_load=False):
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        capture_stream = wp.get_stream(device)
         base.fill_(0.0)  # a recorded op so the capture is non-empty
         # Non-contiguous (indexed) CUDA copy: no APIC record -> must reject, not silently drop.
         with test.assertRaises(NotImplementedError):
             wp.copy(indexed_dst, src4)
+        # The copy kernel runs on the destination's current stream, which waits on the given stream first, so the
+        # copy lands in the capture when either stream is part of it.
+        with test.assertRaises(NotImplementedError):
+            wp.copy(indexed_dst, src4, stream=other_stream)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            with test.assertRaises(NotImplementedError):
+                wp.copy(indexed_dst, src4, stream=capture_stream)
         # Device-to-host copy: no host-destination region model yet -> must reject.
         with test.assertRaises(NotImplementedError):
             wp.copy(cpu_dst, cuda_src)
+        # The legacy stream can't run work while a blocking stream captures, so a readback on it is rejected too.
+        with test.assertRaises(NotImplementedError):
+            wp.copy(cpu_dst, cuda_src, stream=wp.get_device(device).null_stream)
+
+    # The rejected readbacks left the capture valid.
+    base.fill_(1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(base.numpy(), np.zeros(8, dtype=np.float32))
 
 
 def test_capture_strided_fill(test, device):
@@ -4304,21 +4327,28 @@ def test_capture_if_cpu(test, device):
 
 
 def test_save_load_capture_if_cuda(test, device):
-    """Rebuild CUDA APIC conditional operations during graph loading.
+    """Preserve persistent conditional callback allocations during graph loading.
 
     CUDA loaded-graph replay DOES support APIC conditional ops --
     apic_replay_ops_into_cuda_capture rebuilds the conditional nodes from the
-    byte stream. Save/load a capture_if graph and confirm the recorded branch
-    runs on the rebuilt graph."""
+    byte stream. Callback allocations retain their contents outside capture,
+    so a saved graph must snapshot their current data rather than regenerate it."""
     if not wp.is_conditional_graph_supported():
         test.skipTest("CUDA conditional graph nodes require Toolkit and driver 12.4+")
 
     n = 4
     out = wp.zeros(n, dtype=float, device=device)
+    scratch_out = wp.zeros_like(out)
     cond = wp.array([1], dtype=wp.int32, device=device)  # selects on_true at capture
+    # Keep conditional save/load coverage when capture-time allocation is disabled.
+    scratch = None if device.is_mempool_enabled else wp.empty_like(out)
 
     def on_true():
+        nonlocal scratch
         wp.launch(write_value_kernel, dim=n, inputs=[out, 11.0], device=device)
+        if scratch is None:
+            scratch = wp.empty_like(out)
+        wp.copy(scratch_out, scratch)
 
     def on_false():
         wp.launch(write_value_kernel, dim=n, inputs=[out, 22.0], device=device)
@@ -4327,9 +4357,18 @@ def test_save_load_capture_if_cuda(test, device):
     with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
         wp.capture_if(cond, on_true=on_true, on_false=on_false)
 
+    # The callback backing persists after capture, and this write is not recorded.
+    scratch.fill_(7.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_allclose(scratch_out.numpy(), np.full(n, 7.0, dtype=np.float32))
+    out.zero_()
+    scratch_out.zero_()
+
     with tempfile.TemporaryDirectory() as tmpdir:
         path = os.path.join(tmpdir, "capture_if")
-        wp.capture_save(capture.graph, path, outputs={"out": out})
+        wp.capture_save(
+            capture.graph, path, inputs={"scratch": scratch}, outputs={"out": out, "scratch_out": scratch_out}
+        )
 
         loaded = wp.capture_load(path, device=device)
         wp.capture_launch(loaded)
@@ -4338,6 +4377,8 @@ def test_save_load_capture_if_cuda(test, device):
         result = wp.zeros(n, dtype=float, device=device)
         loaded.get_param("out", result)
         np.testing.assert_allclose(result.numpy(), np.full(n, 11.0, dtype=np.float32))
+        loaded.get_param("scratch_out", result)
+        np.testing.assert_allclose(result.numpy(), np.full(n, 7.0, dtype=np.float32))
 
 
 def test_capture_while_cpu(test, device):
@@ -5707,6 +5748,791 @@ def test_capture_save_load_bsr_compress_skips_uncaptured_stream(test, device):
         np.testing.assert_array_equal(columns_out.numpy(), np.array([1, 0]))
 
 
+def _launch_loaded_graph(graph, device, outputs):
+    """Save ``graph`` with ``outputs``, load and launch it, and return each output's value in the loaded graph."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "graph")
+        wp.capture_save(graph, path, outputs=outputs)
+        loaded = wp.capture_load(path, device=device)
+        wp.capture_launch(loaded)
+        results = {}
+        for name, array in outputs.items():
+            result = wp.empty_like(array)
+            loaded.get_param(name, result)
+            results[name] = result.numpy()
+    return results
+
+
+def test_save_load_skips_foreign_stream_launch(test, device):
+    """Keep a launch on a stream outside the capture out of the saved graph, as CUDA keeps it out of the live one."""
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    foreign = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(write_value_kernel, dim=n, inputs=[captured, 1.0], device=device)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.launch(write_value_kernel, dim=n, inputs=[foreign, 2.0], device=device)
+    wp.synchronize_device(device)
+
+    # The launch on the other stream ran once, at capture time.
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, 2.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_explicit_foreign_stream_launch(test, device):
+    """Keep a launch given a stream outside the capture out of the saved graph."""
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    foreign = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(write_value_kernel, dim=n, inputs=[captured, 1.0], device=device)
+        wp.launch(write_value_kernel, dim=n, inputs=[foreign, 2.0], device=device, stream=other_stream)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, 2.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_adjoint_launch(test, device):
+    """Keep an adjoint launch on a stream outside the capture out of the saved graph."""
+    n = 4
+    x_captured = wp.ones(n, dtype=float, device=device, requires_grad=True)
+    y_captured = wp.zeros(n, dtype=float, device=device, requires_grad=True)
+    x_foreign = wp.ones(n, dtype=float, device=device, requires_grad=True)
+    y_foreign = wp.zeros(n, dtype=float, device=device, requires_grad=True)
+    y_captured.grad.fill_(1.0)
+    y_foreign.grad.fill_(1.0)
+    other_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(
+            scale_kernel,
+            dim=n,
+            inputs=[x_captured, y_captured, 2.0],
+            adj_inputs=[x_captured.grad, y_captured.grad, 0.0],
+            adjoint=True,
+            device=device,
+        )
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.launch(
+                scale_kernel,
+                dim=n,
+                inputs=[x_foreign, y_foreign, 3.0],
+                adj_inputs=[x_foreign.grad, y_foreign.grad, 0.0],
+                adjoint=True,
+                device=device,
+            )
+    wp.synchronize_device(device)
+
+    # Each adjoint launch adds s * y.grad to x.grad, then zeroes y.grad.
+    np.testing.assert_array_equal(x_foreign.grad.numpy(), np.full(n, 3.0, dtype=np.float32))
+
+    x_captured.grad.zero_()
+    x_foreign.grad.zero_()
+    y_captured.grad.fill_(1.0)
+    y_foreign.grad.fill_(1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(x_captured.grad.numpy(), np.full(n, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(x_foreign.grad.numpy(), np.zeros(n, dtype=np.float32))
+
+    x_captured.grad.zero_()
+    x_foreign.grad.zero_()
+    y_captured.grad.fill_(1.0)
+    y_foreign.grad.fill_(1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": x_captured.grad, "foreign": x_foreign.grad})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign"], np.zeros(n, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_record_cmd_launch(test, device):
+    """Keep a reusable launch command given a stream outside the capture out of the saved graph."""
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    foreign = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+    cmd = wp.launch(write_value_kernel, dim=n, inputs=[foreign, 2.0], device=device, record_cmd=True)
+
+    wp.load_module(device=device)
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(write_value_kernel, dim=n, inputs=[captured, 1.0], device=device)
+        cmd.launch(stream=other_stream)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, 2.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_memcpy(test, device):
+    """Keep device copies on a stream outside the capture out of the saved graph."""
+    n = 4
+    src = wp.full(n, 5.0, dtype=float, device=device)
+    captured = wp.zeros(n, dtype=float, device=device)
+    foreign_scoped = wp.zeros(n, dtype=float, device=device)
+    foreign_explicit = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.copy(captured, src)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.copy(foreign_scoped, src)
+        wp.copy(foreign_explicit, src, stream=other_stream)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign_scoped.numpy(), np.full(n, 5.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign_explicit.numpy(), np.full(n, 5.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign_scoped.fill_(-1.0)
+    foreign_explicit.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 5.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign_scoped.numpy(), np.full(n, -1.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign_explicit.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign_scoped.fill_(-1.0)
+    foreign_explicit.fill_(-1.0)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {"captured": captured, "foreign_scoped": foreign_scoped, "foreign_explicit": foreign_explicit},
+    )
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 5.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign_scoped"], np.full(n, -1.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign_explicit"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_memset(test, device):
+    """Keep ``array.zero_()`` on a stream outside the capture out of the saved graph."""
+    n = 4
+    captured = wp.full(n, 5.0, dtype=float, device=device)
+    foreign = wp.full(n, 5.0, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        captured.zero_()
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            foreign.zero_()
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.numpy(), np.zeros(n, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.zeros(n, dtype=np.float32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["captured"], np.zeros(n, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_memtile(test, device):
+    """Keep ``array.fill_()`` on a stream outside the capture out of the saved graph."""
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    foreign = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        captured.fill_(3.0)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            foreign.fill_(3.0)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, 3.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 3.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 3.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_strided_fill(test, device):
+    """Keep strided and indexed fills on a stream outside the capture out of the saved graph."""
+    n = 4
+    strided_captured_base = wp.zeros((n, 2), dtype=float, device=device)
+    strided_foreign_base = wp.zeros((n, 2), dtype=float, device=device)
+    indexed_captured_base = wp.zeros(2 * n, dtype=float, device=device)
+    indexed_foreign_base = wp.zeros(2 * n, dtype=float, device=device)
+    indices = wp.array([0, 2, 4, 6], dtype=wp.int32, device=device)
+    strided_captured = strided_captured_base[:, 0]
+    strided_foreign = strided_foreign_base[:, 0]
+    indexed_captured = wp.indexedarray1d(indexed_captured_base, [indices])
+    indexed_foreign = wp.indexedarray1d(indexed_foreign_base, [indices])
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        strided_captured.fill_(1.0)
+        indexed_captured.fill_(2.0)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            strided_foreign.fill_(1.0)
+            indexed_foreign.fill_(2.0)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(strided_foreign_base.numpy(), np.array([[1.0, 0.0]] * n, dtype=np.float32))
+    np.testing.assert_array_equal(indexed_foreign_base.numpy(), np.array([2.0, 0.0] * n, dtype=np.float32))
+
+    strided_captured_base.fill_(-1.0)
+    strided_foreign_base.fill_(-1.0)
+    indexed_captured_base.fill_(-1.0)
+    indexed_foreign_base.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(strided_captured_base.numpy(), np.array([[1.0, -1.0]] * n, dtype=np.float32))
+    np.testing.assert_array_equal(indexed_captured_base.numpy(), np.array([2.0, -1.0] * n, dtype=np.float32))
+    np.testing.assert_array_equal(strided_foreign_base.numpy(), np.full((n, 2), -1.0, dtype=np.float32))
+    np.testing.assert_array_equal(indexed_foreign_base.numpy(), np.full(2 * n, -1.0, dtype=np.float32))
+
+    strided_captured_base.fill_(-1.0)
+    strided_foreign_base.fill_(-1.0)
+    indexed_captured_base.fill_(-1.0)
+    indexed_foreign_base.fill_(-1.0)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {
+            "strided_captured": strided_captured_base,
+            "strided_foreign": strided_foreign_base,
+            "indexed_captured": indexed_captured_base,
+            "indexed_foreign": indexed_foreign_base,
+        },
+    )
+    np.testing.assert_array_equal(loaded["strided_captured"], np.array([[1.0, -1.0]] * n, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["indexed_captured"], np.array([2.0, -1.0] * n, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["strided_foreign"], np.full((n, 2), -1.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["indexed_foreign"], np.full(2 * n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_reductions(test, device):
+    """Keep array reductions on a stream outside the capture out of the saved graph."""
+    n = 4
+    a = wp.array(np.arange(1, n + 1, dtype=np.float32), dtype=float, device=device)
+    b = wp.full(n, 2.0, dtype=float, device=device)
+    sum_captured = wp.zeros(1, dtype=float, device=device)
+    sum_foreign = wp.zeros(1, dtype=float, device=device)
+    inner_captured = wp.zeros(1, dtype=float, device=device)
+    inner_foreign = wp.zeros(1, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    # Temporary allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        wp.utils.array_sum(a, out=sum_captured)
+        wp.utils.array_inner(a, b, out=inner_captured)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.utils.array_sum(a, out=sum_foreign)
+            wp.utils.array_inner(a, b, out=inner_foreign)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(sum_foreign.numpy(), np.array([10.0], dtype=np.float32))
+    np.testing.assert_array_equal(inner_foreign.numpy(), np.array([20.0], dtype=np.float32))
+
+    sum_captured.fill_(-1.0)
+    sum_foreign.fill_(-1.0)
+    inner_captured.fill_(-1.0)
+    inner_foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(sum_captured.numpy(), np.array([10.0], dtype=np.float32))
+    np.testing.assert_array_equal(sum_foreign.numpy(), np.array([-1.0], dtype=np.float32))
+    np.testing.assert_array_equal(inner_captured.numpy(), np.array([20.0], dtype=np.float32))
+    np.testing.assert_array_equal(inner_foreign.numpy(), np.array([-1.0], dtype=np.float32))
+
+    sum_captured.fill_(-1.0)
+    sum_foreign.fill_(-1.0)
+    inner_captured.fill_(-1.0)
+    inner_foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {
+            "sum_captured": sum_captured,
+            "sum_foreign": sum_foreign,
+            "inner_captured": inner_captured,
+            "inner_foreign": inner_foreign,
+        },
+    )
+    np.testing.assert_array_equal(loaded["sum_captured"], np.array([10.0], dtype=np.float32))
+    np.testing.assert_array_equal(loaded["sum_foreign"], np.array([-1.0], dtype=np.float32))
+    np.testing.assert_array_equal(loaded["inner_captured"], np.array([20.0], dtype=np.float32))
+    np.testing.assert_array_equal(loaded["inner_foreign"], np.array([-1.0], dtype=np.float32))
+
+
+def _make_apic_foreign_stream_triplets(device):
+    rows = wp.array([0, 1, 2, 3], dtype=int, device=device)
+    columns = wp.array([1, 2, 3, 0], dtype=int, device=device)
+    values = wp.array([1.0, 2.0, 3.0, 4.0], dtype=wp.float32, device=device)
+    return rows, columns, values
+
+
+def test_save_load_skips_foreign_stream_bsr_from_triplets(test, device):
+    """Keep ``bsr_set_from_triplets()`` on a stream outside the capture out of the saved graph."""
+    rows, columns, values = _make_apic_foreign_stream_triplets(device)
+    captured = bsr_zeros(4, 4, wp.float32, device=device)
+    foreign = bsr_zeros(4, 4, wp.float32, device=device)
+    # Size the matrices and load the sparse kernels before the capture.
+    bsr_set_from_triplets(captured, rows, columns, values)
+    bsr_set_from_triplets(foreign, rows, columns, values)
+    captured.columns.fill_(-1)
+    captured.values.fill_(-1.0)
+    foreign.columns.fill_(-1)
+    foreign.values.fill_(-1.0)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    # Temporary allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        bsr_set_from_triplets(captured, rows, columns, values)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            bsr_set_from_triplets(foreign, rows, columns, values)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.columns.numpy()[:4], np.array([1, 2, 3, 0]))
+    np.testing.assert_array_equal(foreign.values.numpy()[:4], np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32))
+
+    captured.columns.fill_(-1)
+    captured.values.fill_(-1.0)
+    foreign.columns.fill_(-1)
+    foreign.values.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.columns.numpy()[:4], np.array([1, 2, 3, 0]))
+    np.testing.assert_array_equal(captured.values.numpy()[:4], np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32))
+    np.testing.assert_array_equal(foreign.columns.numpy()[:4], np.full(4, -1))
+    np.testing.assert_array_equal(foreign.values.numpy()[:4], np.full(4, -1.0, dtype=np.float32))
+
+    captured.columns.fill_(-1)
+    captured.values.fill_(-1.0)
+    foreign.columns.fill_(-1)
+    foreign.values.fill_(-1.0)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {
+            "captured_columns": captured.columns,
+            "captured_values": captured.values,
+            "foreign_columns": foreign.columns,
+            "foreign_values": foreign.values,
+        },
+    )
+    np.testing.assert_array_equal(loaded["captured_columns"][:4], np.array([1, 2, 3, 0]))
+    np.testing.assert_array_equal(loaded["captured_values"][:4], np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign_columns"][:4], np.full(4, -1))
+    np.testing.assert_array_equal(loaded["foreign_values"][:4], np.full(4, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_foreign_stream_bsr_transpose(test, device):
+    """Keep ``bsr_set_transpose()`` on a stream outside the capture out of the saved graph."""
+    rows, columns, values = _make_apic_foreign_stream_triplets(device)
+    matrix = bsr_zeros(4, 4, wp.float32, device=device)
+    bsr_set_from_triplets(matrix, rows, columns, values)
+    captured = bsr_zeros(4, 4, wp.float32, device=device)
+    foreign = bsr_zeros(4, 4, wp.float32, device=device)
+    # Size the matrices and load the sparse kernels before the capture.
+    bsr_set_transpose(captured, matrix)
+    bsr_set_transpose(foreign, matrix)
+    captured.columns.fill_(-1)
+    captured.values.fill_(-1.0)
+    foreign.columns.fill_(-1)
+    foreign.values.fill_(-1.0)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    # Temporary allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        bsr_set_transpose(captured, matrix)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            bsr_set_transpose(foreign, matrix)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.columns.numpy()[:4], np.array([3, 0, 1, 2]))
+    np.testing.assert_array_equal(foreign.values.numpy()[:4], np.array([4.0, 1.0, 2.0, 3.0], dtype=np.float32))
+
+    captured.columns.fill_(-1)
+    captured.values.fill_(-1.0)
+    foreign.columns.fill_(-1)
+    foreign.values.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.columns.numpy()[:4], np.array([3, 0, 1, 2]))
+    np.testing.assert_array_equal(captured.values.numpy()[:4], np.array([4.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(foreign.columns.numpy()[:4], np.full(4, -1))
+    np.testing.assert_array_equal(foreign.values.numpy()[:4], np.full(4, -1.0, dtype=np.float32))
+
+    captured.columns.fill_(-1)
+    captured.values.fill_(-1.0)
+    foreign.columns.fill_(-1)
+    foreign.values.fill_(-1.0)
+    loaded = _launch_loaded_graph(
+        capture.graph,
+        device,
+        {
+            "captured_columns": captured.columns,
+            "captured_values": captured.values,
+            "foreign_columns": foreign.columns,
+            "foreign_values": foreign.values,
+        },
+    )
+    np.testing.assert_array_equal(loaded["captured_columns"][:4], np.array([3, 0, 1, 2]))
+    np.testing.assert_array_equal(loaded["captured_values"][:4], np.array([4.0, 1.0, 2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign_columns"][:4], np.full(4, -1))
+    np.testing.assert_array_equal(loaded["foreign_values"][:4], np.full(4, -1.0, dtype=np.float32))
+
+
+def test_save_load_keeps_forked_stream_ops(test, device):
+    """Keep operations on a stream that joins the capture in the saved graph."""
+    n = 4
+    src = wp.full(n, 5.0, dtype=float, device=device)
+    forked_launch = wp.zeros(n, dtype=float, device=device)
+    forked_copy = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        # Waiting on the capture stream joins the other stream to the capture, and the capture stream waits on
+        # it again on exit.
+        with wp.ScopedStream(other_stream, sync_enter=True, sync_exit=True):
+            wp.launch(write_value_kernel, dim=n, inputs=[forked_launch, 2.0], device=device)
+            wp.copy(forked_copy, src)
+
+    forked_launch.fill_(-1.0)
+    forked_copy.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(forked_launch.numpy(), np.full(n, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(forked_copy.numpy(), np.full(n, 5.0, dtype=np.float32))
+
+    forked_launch.fill_(-1.0)
+    forked_copy.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"forked_launch": forked_launch, "forked_copy": forked_copy})
+    np.testing.assert_array_equal(loaded["forked_launch"], np.full(n, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["forked_copy"], np.full(n, 5.0, dtype=np.float32))
+
+
+def test_save_load_skips_other_capture_launch(test, device):
+    """Keep a launch that belongs to another capture running at the same time out of the saved graph."""
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    other_captured = wp.zeros(n, dtype=float, device=device)
+    other_capture_stream = wp.Stream(device)
+    apic_capture_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    wp.capture_begin(device=device, stream=other_capture_stream, force_module_load=False)
+    try:
+        wp.capture_begin(device=device, stream=apic_capture_stream, apic=True, force_module_load=False)
+        try:
+            wp.launch(write_value_kernel, dim=n, inputs=[captured, 1.0], device=device, stream=apic_capture_stream)
+            wp.launch(
+                write_value_kernel, dim=n, inputs=[other_captured, 2.0], device=device, stream=other_capture_stream
+            )
+        finally:
+            apic_graph = wp.capture_end(device=device, stream=apic_capture_stream)
+    finally:
+        other_graph = wp.capture_end(device=device, stream=other_capture_stream)
+
+    captured.fill_(-1.0)
+    other_captured.fill_(-1.0)
+    wp.capture_launch(apic_graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(other_captured.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    # The launch belongs to the other graph.
+    wp.capture_launch(other_graph)
+    np.testing.assert_array_equal(other_captured.numpy(), np.full(n, 2.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    other_captured.fill_(-1.0)
+    loaded = _launch_loaded_graph(apic_graph, device, {"captured": captured, "other_captured": other_captured})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["other_captured"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_foreign_stream_allocation_keeps_data(test, device):
+    """Save the data of an array allocated and uploaded on a stream outside the capture."""
+    n = 4
+    dst = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    # Allocations on a stream outside the capture need the relaxed capture mode.
+    with wp.ScopedCapture(
+        device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED
+    ) as capture:
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            src = wp.array(np.full(n, 7.0, dtype=np.float32), dtype=float, device=device)
+        wp.launch(assign_kernel, dim=n, inputs=[src, dst], device=device)
+    wp.synchronize_device(device)
+
+    dst.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(dst.numpy(), np.full(n, 7.0, dtype=np.float32))
+
+    dst.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"dst": dst})
+    np.testing.assert_array_equal(loaded["dst"], np.full(n, 7.0, dtype=np.float32))
+
+
+def test_foreign_stream_unsupported_ops_run_during_capture(test, device):
+    """Run operations that APIC can't record when they're issued on a stream outside the capture."""
+    n = 4
+    host = wp.array(np.arange(n, dtype=np.float32), dtype=float, device="cpu")
+    h2d_dst = wp.zeros(n, dtype=float, device=device)
+    d2h_src = wp.full(n, 6.0, dtype=float, device=device)
+    d2h_dst = wp.zeros(n, dtype=float, device="cpu")
+    reversed_base = wp.zeros(n, dtype=float, device=device)
+    # A reversed view of reversed_base: element i is reversed_base[n - 1 - i].
+    reversed_view = wp.array(ptr=reversed_base.ptr + 4 * (n - 1), shape=(n,), strides=(-4,), dtype=float, device=device)
+    indices = wp.array([0, 2, 4, 6], dtype=wp.int32, device=device)
+    copy_base = wp.zeros(2 * n, dtype=float, device=device)
+    indexed_copy_dst = wp.indexedarray1d(copy_base, [indices])
+    copy_src = wp.full(n, 4.0, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED):
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.copy(h2d_dst, host)
+            wp.copy(d2h_dst, d2h_src)
+            reversed_view.fill_(1.0)
+            wp.copy(indexed_copy_dst, copy_src)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(h2d_dst.numpy(), np.arange(n, dtype=np.float32))
+    np.testing.assert_array_equal(d2h_dst.numpy(), np.full(n, 6.0, dtype=np.float32))
+    np.testing.assert_array_equal(reversed_base.numpy(), np.ones(n, dtype=np.float32))
+    np.testing.assert_array_equal(copy_base.numpy(), np.array([4.0, 0.0] * n, dtype=np.float32))
+
+
+def test_save_load_capture_if_skips_foreign_stream_launch(test, device):
+    """Keep a launch on a stream outside the capture out of a saved conditional branch."""
+    if not wp.is_conditional_graph_supported():
+        test.skipTest("CUDA conditional graph nodes require Toolkit and driver 12.4+")
+
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    foreign = wp.zeros(n, dtype=float, device=device)
+    cond = wp.array([1], dtype=wp.int32, device=device)
+    other_stream = wp.Stream(device)
+
+    def on_true():
+        wp.launch(write_value_kernel, dim=n, inputs=[captured, 1.0], device=device)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.launch(write_value_kernel, dim=n, inputs=[foreign, 2.0], device=device)
+
+    wp.load_module(device=device)
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.capture_if(cond, on_true=on_true)
+    wp.synchronize_device(device)
+
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, 2.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_keeps_explicit_capture_stream_launch(test, device):
+    """Keep a launch given the capture stream in the saved graph while another stream is current."""
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        capture_stream = wp.get_stream(device)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.launch(write_value_kernel, dim=n, inputs=[captured, 1.0], device=device, stream=capture_stream)
+    wp.synchronize_device(device)
+
+    # The launch is in the capture, so it hasn't run yet.
+    np.testing.assert_array_equal(captured.numpy(), np.zeros(n, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(captured.numpy(), np.full(n, 1.0, dtype=np.float32))
+
+    captured.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 1.0, dtype=np.float32))
+
+
+def test_save_load_capture_if_keeps_forked_stream_launch(test, device):
+    """Keep a launch on a stream forked inside a conditional branch in the saved graph."""
+    if not wp.is_conditional_graph_supported():
+        test.skipTest("CUDA conditional graph nodes require Toolkit and driver 12.4+")
+
+    n = 4
+    forked = wp.zeros(n, dtype=float, device=device)
+    cond = wp.array([1], dtype=wp.int32, device=device)
+    forked_stream = wp.Stream(device)
+
+    def on_true():
+        # The branch is captured under its own capture ID, which the forked stream joins.
+        with wp.ScopedStream(forked_stream, sync_enter=True, sync_exit=True):
+            wp.launch(write_value_kernel, dim=n, inputs=[forked, 3.0], device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.capture_if(cond, on_true=on_true)
+    wp.synchronize_device(device)
+
+    forked.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(forked.numpy(), np.full(n, 3.0, dtype=np.float32))
+
+    forked.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"forked": forked})
+    np.testing.assert_array_equal(loaded["forked"], np.full(n, 3.0, dtype=np.float32))
+
+
+def test_save_load_capture_while_skips_foreign_stream_launch(test, device):
+    """Keep a launch on a stream outside the capture out of a saved loop body."""
+    if not wp.is_conditional_graph_supported():
+        test.skipTest("CUDA conditional graph nodes require Toolkit and driver 12.4+")
+
+    n = 4
+    counter = wp.array([3], dtype=wp.int32, device=device)
+    foreign = wp.zeros(n, dtype=float, device=device)
+    other_stream = wp.Stream(device)
+
+    def body():
+        wp.launch(decrement_counter_kernel, dim=1, inputs=[counter], device=device)
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            wp.launch(write_value_kernel, dim=n, inputs=[foreign, 2.0], device=device)
+
+    wp.load_module(device=device)
+    # The foreign stream doesn't wait for setup work on the device's stream, so finish it first.
+    wp.synchronize_device(device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.capture_while(counter, while_body=body)
+    wp.synchronize_device(device)
+
+    # The body ran once at capture time, so the launch on the other stream ran once.
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, 2.0, dtype=np.float32))
+
+    counter.assign([3])
+    foreign.fill_(-1.0)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(counter.numpy(), np.zeros(1, dtype=np.int32))
+    np.testing.assert_array_equal(foreign.numpy(), np.full(n, -1.0, dtype=np.float32))
+
+    counter.assign([3])
+    foreign.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"counter": counter, "foreign": foreign})
+    np.testing.assert_array_equal(loaded["counter"], np.zeros(1, dtype=np.int32))
+    np.testing.assert_array_equal(loaded["foreign"], np.full(n, -1.0, dtype=np.float32))
+
+
+def test_save_load_skips_other_device_memcpy(test, device):
+    """Keep a copy on another device out of the saved graph."""
+    other_devices = [d for d in wp.get_cuda_devices() if d != device]
+    if not other_devices:
+        test.skipTest("Requires a second CUDA device")
+    other_device = other_devices[0]
+
+    n = 4
+    captured = wp.zeros(n, dtype=float, device=device)
+    other_src = wp.full(n, 5.0, dtype=float, device=other_device)
+    other_dst = wp.zeros(n, dtype=float, device=other_device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(write_value_kernel, dim=n, inputs=[captured, 1.0], device=device)
+        wp.copy(other_dst, other_src)
+    wp.synchronize_device(other_device)
+
+    np.testing.assert_array_equal(other_dst.numpy(), np.full(n, 5.0, dtype=np.float32))
+    # Only the launch on the capture's device is recorded.
+    test.assertEqual(capture.graph._apic_capture.operation_count, 1)
+
+    captured.fill_(-1.0)
+    loaded = _launch_loaded_graph(capture.graph, device, {"captured": captured})
+    np.testing.assert_array_equal(loaded["captured"], np.full(n, 1.0, dtype=np.float32))
+
+
 def test_capture_with_padded_bsr_transpose(test, device):
     """Verify that padded BSR transpose replay must preserve row_counts and status pointers."""
     from warp.sparse import (  # noqa: PLC0415
@@ -6147,10 +6973,13 @@ def test_end_recording_null_state_preserves_active(test, device):
         # in another component) calls wp_apic_end_recording(NULL).
         core = wp_context.runtime.core
         # The host recording-state accessor is gated to CPU captures and the CUDA
-        # accessor to CUDA captures; pick the one matching this capture's
-        # device so this device-agnostic null-clobber check reads the active state.
+        # accessor to CUDA captures on a stream in the capture; pick the one matching
+        # this capture's device so this device-agnostic null-clobber check reads the
+        # active state.
         get_state = (
-            core.wp_apic_get_recording_state if wp.get_device(device).is_cpu else core.wp_apic_get_cuda_recording_state
+            core.wp_apic_get_recording_state
+            if wp.get_device(device).is_cpu
+            else partial(core.wp_apic_get_cuda_recording_state, wp.get_stream(device).cuda_stream)
         )
         active_before = get_state()
         test.assertIsNotNone(active_before, "expected active recording state")
@@ -6373,6 +7202,95 @@ def test_capture_with_bvh_rebuild_save_rejected(test, device):
         test.assertFalse(os.path.exists(path + ".wrp"))
 
 
+def _make_triangle_mesh(device):
+    points = wp.array([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], dtype=wp.vec3, device=device)
+    velocities = wp.zeros(3, dtype=wp.vec3, device=device)
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+    return wp.Mesh(points=points, indices=indices, velocities=velocities)
+
+
+def _assert_capture_save_rejected(test, graph, name, pattern):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, name)
+        with test.assertRaisesRegex(RuntimeError, pattern):
+            wp.capture_save(graph, path)
+        test.assertFalse(os.path.exists(path + ".wrp"))
+
+
+def test_capture_with_mesh_refit_save_rejected(test, device):
+    """Reject saving a graph that records a mesh refit, which replays against a process-local mesh handle."""
+    mesh = _make_triangle_mesh(device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        mesh.refit()
+
+    _assert_capture_save_rejected(test, capture.graph, "mesh_refit_should_not_save", r"wp\.Mesh\.refit\(\)")
+
+
+def test_capture_with_mesh_points_save_rejected(test, device):
+    """Reject saving a graph that records a mesh points assignment."""
+    mesh = _make_triangle_mesh(device)
+    new_points = wp.clone(mesh.points)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        mesh.points = new_points
+
+    _assert_capture_save_rejected(test, capture.graph, "mesh_points_should_not_save", r"wp\.Mesh\.points")
+
+
+def test_capture_with_mesh_velocities_save_rejected(test, device):
+    """Reject saving a graph that records a mesh velocities assignment."""
+    mesh = _make_triangle_mesh(device)
+    new_velocities = wp.clone(mesh.velocities)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        mesh.velocities = new_velocities
+
+    _assert_capture_save_rejected(test, capture.graph, "mesh_velocities_should_not_save", r"wp\.Mesh\.velocities")
+
+
+def _make_rebuildable_voxel_volume(device):
+    return wp.Volume.allocate_by_voxels(
+        wp.array([[0, 0, 0]], dtype=wp.int32, device=device),
+        voxel_size=1.0,
+        device=device,
+        rebuildable=True,
+        max_active_voxels=2,
+        max_leaf_nodes=2,
+        max_lower_nodes=2,
+        max_upper_nodes=2,
+    )
+
+
+def test_capture_with_volume_rebuild_save_rejected(test, device):
+    """Reject saving a graph that records a volume rebuild, which replays against a process-local volume handle."""
+    volume = _make_rebuildable_voxel_volume(device)
+    points = wp.array([[1, 2, 3]], dtype=wp.int32, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        volume.rebuild(points)
+
+    _assert_capture_save_rejected(test, capture.graph, "volume_rebuild_should_not_save", r"wp\.Volume\.rebuild\(\)")
+
+
+def test_capture_with_volume_get_voxels_save_rejected(test, device):
+    """Reject saving a graph that records a volume voxel query."""
+    volume = _make_rebuildable_voxel_volume(device)
+    voxels = wp.zeros((2, 3), dtype=wp.int32, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        volume.get_voxels(out=voxels)
+
+    _assert_capture_save_rejected(
+        test, capture.graph, "volume_get_voxels_should_not_save", r"wp\.Volume\.get_voxels\(\)"
+    )
+
+
 def test_discarded_bvh_op_does_not_block_save(test, device):
     """Verify that a BVH op discarded when a branch body unwinds must not block a later save.
 
@@ -6441,6 +7359,36 @@ add_function_test(
     TestApic,
     "test_capture_with_bvh_rebuild_save_rejected",
     test_capture_with_bvh_rebuild_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_mesh_refit_save_rejected",
+    test_capture_with_mesh_refit_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_mesh_points_save_rejected",
+    test_capture_with_mesh_points_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_mesh_velocities_save_rejected",
+    test_capture_with_mesh_velocities_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_volume_rebuild_save_rejected",
+    test_capture_with_volume_rebuild_save_rejected,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_volume_get_voxels_save_rejected",
+    test_capture_with_volume_get_voxels_save_rejected,
     devices=[d for d in devices if d.is_cpu],
 )
 add_function_test(
@@ -6900,6 +7848,126 @@ add_function_test(
     "test_capture_save_load_bsr_compress_skips_uncaptured_stream",
     test_capture_save_load_bsr_compress_skips_uncaptured_stream,
     devices=cuda_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_launch",
+    test_save_load_skips_foreign_stream_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_explicit_foreign_stream_launch",
+    test_save_load_skips_explicit_foreign_stream_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_adjoint_launch",
+    test_save_load_skips_foreign_stream_adjoint_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_record_cmd_launch",
+    test_save_load_skips_foreign_stream_record_cmd_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_memcpy",
+    test_save_load_skips_foreign_stream_memcpy,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_memset",
+    test_save_load_skips_foreign_stream_memset,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_memtile",
+    test_save_load_skips_foreign_stream_memtile,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_strided_fill",
+    test_save_load_skips_foreign_stream_strided_fill,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_reductions",
+    test_save_load_skips_foreign_stream_reductions,
+    devices=cuda_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_bsr_from_triplets",
+    test_save_load_skips_foreign_stream_bsr_from_triplets,
+    devices=cuda_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_foreign_stream_bsr_transpose",
+    test_save_load_skips_foreign_stream_bsr_transpose,
+    devices=cuda_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+)
+add_function_test(
+    TestApic,
+    "test_save_load_keeps_forked_stream_ops",
+    test_save_load_keeps_forked_stream_ops,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_other_capture_launch",
+    test_save_load_skips_other_capture_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_foreign_stream_allocation_keeps_data",
+    test_save_load_foreign_stream_allocation_keeps_data,
+    devices=cuda_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+)
+add_function_test(
+    TestApic,
+    "test_foreign_stream_unsupported_ops_run_during_capture",
+    test_foreign_stream_unsupported_ops_run_during_capture,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_capture_if_skips_foreign_stream_launch",
+    test_save_load_capture_if_skips_foreign_stream_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_keeps_explicit_capture_stream_launch",
+    test_save_load_keeps_explicit_capture_stream_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_capture_if_keeps_forked_stream_launch",
+    test_save_load_capture_if_keeps_forked_stream_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_capture_while_skips_foreign_stream_launch",
+    test_save_load_capture_while_skips_foreign_stream_launch,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestApic,
+    "test_save_load_skips_other_device_memcpy",
+    test_save_load_skips_other_device_memcpy,
+    devices=get_cuda_test_devices(),
 )
 add_function_test(
     TestApic,
