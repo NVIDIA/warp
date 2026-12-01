@@ -7,6 +7,7 @@
 #include "apic.h"
 #include "apic_internal.h"
 #include "cuda_util.h"
+#include "error.h"
 #include "sparse_util.h"
 #include "temp_buffer.h"
 
@@ -119,7 +120,7 @@ struct BsrColumnIsActive {
 };
 
 template <typename T, int BlockSize>
-void bsr_select_compact_value_chunk_impl(
+bool bsr_select_compact_value_chunk_impl(
     void* temp,
     size_t& temp_bytes,
     T* values,
@@ -131,7 +132,7 @@ void bsr_select_compact_value_chunk_impl(
     cudaStream_t stream
 )
 {
-    check_cuda(
+    return check_cuda(
         cub::DeviceSelect::FlaggedIf(
             temp, temp_bytes, BlockIterator<T, BlockSize>(values + component_offset, block_size), bsr_columns,
             selected_count, nnz_upper_bound, BsrColumnIsActive(), stream
@@ -140,7 +141,7 @@ void bsr_select_compact_value_chunk_impl(
 }
 
 template <typename T>
-void bsr_select_compact_value_chunk(
+bool bsr_select_compact_value_chunk(
     void* temp,
     size_t& temp_bytes,
     T* values,
@@ -155,33 +156,27 @@ void bsr_select_compact_value_chunk(
 {
     switch (chunk_size) {
     case 1:
-        bsr_select_compact_value_chunk_impl<T, 1>(
+        return bsr_select_compact_value_chunk_impl<T, 1>(
             temp, temp_bytes, values, block_size, component_offset, bsr_columns, selected_count, nnz_upper_bound, stream
         );
-        break;
     case 2:
-        bsr_select_compact_value_chunk_impl<T, 2>(
+        return bsr_select_compact_value_chunk_impl<T, 2>(
             temp, temp_bytes, values, block_size, component_offset, bsr_columns, selected_count, nnz_upper_bound, stream
         );
-        break;
     case 4:
-        bsr_select_compact_value_chunk_impl<T, 4>(
+        return bsr_select_compact_value_chunk_impl<T, 4>(
             temp, temp_bytes, values, block_size, component_offset, bsr_columns, selected_count, nnz_upper_bound, stream
         );
-        break;
     case 8:
-        bsr_select_compact_value_chunk_impl<T, 8>(
+        return bsr_select_compact_value_chunk_impl<T, 8>(
             temp, temp_bytes, values, block_size, component_offset, bsr_columns, selected_count, nnz_upper_bound, stream
         );
-        break;
     case 16:
-        bsr_select_compact_value_chunk_impl<T, 16>(
+        return bsr_select_compact_value_chunk_impl<T, 16>(
             temp, temp_bytes, values, block_size, component_offset, bsr_columns, selected_count, nnz_upper_bound, stream
         );
-        break;
     default:
-        check_cuda(cudaErrorInvalidValue);
-        break;
+        return check_cuda(cudaErrorInvalidValue);
     }
 }
 
@@ -199,7 +194,7 @@ inline int bsr_select_compact_value_chunk_size(int remaining)
 }
 
 template <typename T>
-void bsr_select_compact_value_chunks(
+bool bsr_select_compact_value_chunks(
     void* temp,
     size_t& temp_bytes,
     T* values,
@@ -216,10 +211,12 @@ void bsr_select_compact_value_chunks(
     for (int comp = 0; comp < block_size;) {
         const int chunk_size = bsr_select_compact_value_chunk_size(block_size - comp);
         size_t chunk_temp_bytes = temp ? available_temp_bytes : 0;
-        bsr_select_compact_value_chunk<T>(
-            temp, chunk_temp_bytes, values, block_size, comp, chunk_size, bsr_columns, selected_count, nnz_upper_bound,
-            stream
-        );
+        if (!bsr_select_compact_value_chunk<T>(
+                temp, chunk_temp_bytes, values, block_size, comp, chunk_size, bsr_columns, selected_count,
+                nnz_upper_bound, stream
+            )) {
+            return false;
+        }
 
         if (!temp && chunk_temp_bytes > max_temp_bytes) {
             max_temp_bytes = chunk_temp_bytes;
@@ -231,6 +228,7 @@ void bsr_select_compact_value_chunks(
     if (!temp) {
         temp_bytes = max_temp_bytes;
     }
+    return true;
 }
 
 // ``row_bits`` deliberately uses the bit width of row_count, rather than
@@ -1266,7 +1264,7 @@ static void apic_capture_bsr_from_triplets_device(
     );
 }
 
-WP_API void wp_bsr_matrix_from_triplets_device(
+WP_API bool wp_bsr_matrix_from_triplets_device(
     const int block_size,
     int scalar_size,
     const int row_count,
@@ -1303,11 +1301,17 @@ WP_API void wp_bsr_matrix_from_triplets_device(
     ScopedTemporary<BsrRowCol> combined_row_col(context, 2 * size_t(nnz));
     ScopedTemporary<int> unique_triplet_count(context, 1);
 
-    bool return_summed_blocks = tpl_block_offsets != nullptr && tpl_block_indices != nullptr;
+    if (!combined_row_col.buffer() || !unique_triplet_count.buffer())
+        return false;
+
+    const bool return_summed_blocks = tpl_block_offsets != nullptr && tpl_block_indices != nullptr;
+    std::optional<ScopedTemporary<int>> triplet_scratch;
     if (!return_summed_blocks) {
-        // if not provided, allocate temporary offset and indices buffers
-        tpl_block_offsets = static_cast<int*>(wp_alloc_device(context, size_t(nnz) * sizeof(int), "(native:sparse)"));
-        tpl_block_indices = static_cast<int*>(wp_alloc_device(context, size_t(nnz) * sizeof(int), "(native:sparse)"));
+        triplet_scratch.emplace(context, 2 * size_t(nnz));
+        tpl_block_offsets = triplet_scratch->buffer();
+        if (!tpl_block_offsets)
+            return false;
+        tpl_block_indices = tpl_block_offsets + nnz;
     }
 
     cub::DoubleBuffer<int> d_keys(tpl_block_indices, tpl_block_offsets);
@@ -1358,40 +1362,69 @@ WP_API void wp_bsr_matrix_from_triplets_device(
     // Sort
     {
         size_t buff_size = 0;
-        check_cuda(
-            cub::DeviceRadixSort::SortPairs(nullptr, buff_size, d_values, d_keys, nnz, 0, radix_end_bit, stream)
-        );
+        if (!check_cuda(
+                cub::DeviceRadixSort::SortPairs(nullptr, buff_size, d_values, d_keys, nnz, 0, radix_end_bit, stream)
+            ))
+            return false;
         ScopedTemporary<> temp(context, buff_size);
-        check_cuda(
-            cub::DeviceRadixSort::SortPairs(temp.buffer(), buff_size, d_values, d_keys, nnz, 0, radix_end_bit, stream)
-        );
+        if (!temp.buffer())
+            return false;
+        if (!check_cuda(
+                cub::DeviceRadixSort::SortPairs(
+                    temp.buffer(), buff_size, d_values, d_keys, nnz, 0, radix_end_bit, stream
+                )
+            ))
+            return false;
 
         // Depending on data size and GPU architecture buffers may have been swapped
         // or not Ensures the sorted keys are available in summed_block_indices if
         // needed
         if (return_summed_blocks && d_keys.Current() != tpl_block_indices) {
-            check_cuda(cudaMemcpyAsync(
-                tpl_block_indices, d_keys.Current(), nnz * sizeof(int), cudaMemcpyDeviceToDevice, stream
-            ));
+            if (!check_cuda(cudaMemcpyAsync(
+                    tpl_block_indices, d_keys.Current(), nnz * sizeof(int), cudaMemcpyDeviceToDevice, stream
+                )))
+                return false;
         }
     }
 
     // Runlength encode row-col sequences
     {
         size_t buff_size = 0;
-        check_cuda(
-            cub::DeviceRunLengthEncode::Encode(
-                nullptr, buff_size, d_values.Current(), d_values.Alternate(), tpl_block_offsets,
-                unique_triplet_count.buffer(), nnz, stream
-            )
-        );
+        if (!check_cuda(
+                cub::DeviceRunLengthEncode::Encode(
+                    nullptr, buff_size, d_values.Current(), d_values.Alternate(), tpl_block_offsets,
+                    unique_triplet_count.buffer(), nnz, stream
+                )
+            ))
+            return false;
         ScopedTemporary<> temp(context, buff_size);
-        check_cuda(
-            cub::DeviceRunLengthEncode::Encode(
-                temp.buffer(), buff_size, d_values.Current(), d_values.Alternate(), tpl_block_offsets,
-                unique_triplet_count.buffer(), nnz, stream
-            )
-        );
+        if (!temp.buffer())
+            return false;
+        if (!check_cuda(
+                cub::DeviceRunLengthEncode::Encode(
+                    temp.buffer(), buff_size, d_values.Current(), d_values.Alternate(), tpl_block_offsets,
+                    unique_triplet_count.buffer(), nnz, stream
+                )
+            ))
+            return false;
+    }
+
+    // Scan repeated block counts
+    if (return_summed_blocks) {
+        size_t buff_size = 0;
+        if (!check_cuda(
+                cub::DeviceScan::InclusiveSum(nullptr, buff_size, tpl_block_offsets, tpl_block_offsets, nnz, stream)
+            ))
+            return false;
+        ScopedTemporary<> temp(context, buff_size);
+        if (!temp.buffer())
+            return false;
+        if (!check_cuda(
+                cub::DeviceScan::InclusiveSum(
+                    temp.buffer(), buff_size, tpl_block_offsets, tpl_block_offsets, nnz, stream
+                )
+            ))
+            return false;
     }
 
     // Compute row offsets from sorted unique blocks
@@ -1404,22 +1437,7 @@ WP_API void wp_bsr_matrix_from_triplets_device(
     wp_launch_device(
         WP_CURRENT_CONTEXT, bsr_set_column, nnz, (bsr_offsets + row_count, d_values.Alternate(), col_bits, bsr_columns)
     );
-
-    // Scan repeated block counts
-    if (return_summed_blocks) {
-        size_t buff_size = 0;
-        check_cuda(
-            cub::DeviceScan::InclusiveSum(nullptr, buff_size, tpl_block_offsets, tpl_block_offsets, nnz, stream)
-        );
-        ScopedTemporary<> temp(context, buff_size);
-        check_cuda(
-            cub::DeviceScan::InclusiveSum(temp.buffer(), buff_size, tpl_block_offsets, tpl_block_offsets, nnz, stream)
-        );
-    } else {
-        // free our temporary buffers
-        free_device_on_stream(context, tpl_block_offsets, stream);
-        free_device_on_stream(context, tpl_block_indices, stream);
-    }
+    return true;
 }
 
 // Record-and-execute a BSR transpose under CUDA APIC capture: record the source
@@ -1498,7 +1516,7 @@ static void apic_capture_bsr_transpose_device(
     );
 }
 
-WP_API void wp_bsr_transpose_device(
+WP_API bool wp_bsr_transpose_device(
     int row_count,
     int col_count,
     int nnz,
@@ -1523,13 +1541,18 @@ WP_API void wp_bsr_transpose_device(
     cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
     const bool padded = transposed_bsr_row_counts != nullptr;
 
-    ScopedTemporary<BsrRowCol> combined_row_col(context, 2 * nnz);
+    ScopedTemporary<BsrRowCol> combined_row_col(context, 2 * size_t(nnz));
+    if (!combined_row_col.buffer())
+        return false;
     std::optional<ScopedTemporary<int>> active_count_storage;
     const int* active_count = bsr_offsets + row_count;
     if (bsr_row_counts != nullptr) {
         active_count_storage.emplace(context, 1);
         active_count = active_count_storage->buffer();
-        check_cuda(cudaMemsetAsync(active_count_storage->buffer(), 0, sizeof(int), stream));
+        if (!active_count)
+            return false;
+        if (!check_cuda(cudaMemsetAsync(active_count_storage->buffer(), 0, sizeof(int), stream)))
+            return false;
         wp_launch_device(
             WP_CURRENT_CONTEXT, bsr_count_active_blocks, row_count,
             (row_count, bsr_row_counts, active_count_storage->buffer())
@@ -1551,37 +1574,50 @@ WP_API void wp_bsr_transpose_device(
         ++row_bits;
     {
         size_t buff_size = 0;
-        check_cuda(
-            cub::DeviceRadixSort::SortPairs(nullptr, buff_size, d_values, d_keys, nnz, 32, 32 + row_bits, stream)
-        );
+        if (!check_cuda(
+                cub::DeviceRadixSort::SortPairs(nullptr, buff_size, d_values, d_keys, nnz, 32, 32 + row_bits, stream)
+            ))
+            return false;
         ScopedTemporary<> temp(context, buff_size);
-        check_cuda(
-            cub::DeviceRadixSort::SortPairs(temp.buffer(), buff_size, d_values, d_keys, nnz, 32, 32 + row_bits, stream)
-        );
+        if (!temp.buffer())
+            return false;
+        if (!check_cuda(
+                cub::DeviceRadixSort::SortPairs(
+                    temp.buffer(), buff_size, d_values, d_keys, nnz, 32, 32 + row_bits, stream
+                )
+            ))
+            return false;
 
         // Depending on data size and GPU architecture buffers may have been swapped
         // or not. For compact output, ensure the sorted keys are available in
         // src_block_indices.
         if (!padded && d_keys.Current() != src_block_indices) {
-            check_cuda(cudaMemcpyAsync(
-                src_block_indices, src_block_indices + nnz, size_t(nnz) * sizeof(int), cudaMemcpyDeviceToDevice, stream
-            ));
+            if (!check_cuda(cudaMemcpyAsync(
+                    src_block_indices, src_block_indices + nnz, size_t(nnz) * sizeof(int), cudaMemcpyDeviceToDevice,
+                    stream
+                )))
+                return false;
         }
     }
 
     ScopedTemporary<int> sorted_src_block_indices(context, padded ? size_t(nnz) : size_t(1));
+    if (!sorted_src_block_indices.buffer())
+        return false;
     const int* sorted_src_blocks = d_keys.Current();
     if (padded) {
         sorted_src_blocks = sorted_src_block_indices.buffer();
-        check_cuda(cudaMemcpyAsync(
-            sorted_src_block_indices.buffer(), d_keys.Current(), size_t(nnz) * sizeof(int), cudaMemcpyDeviceToDevice,
-            stream
-        ));
+        if (!check_cuda(cudaMemcpyAsync(
+                sorted_src_block_indices.buffer(), d_keys.Current(), size_t(nnz) * sizeof(int),
+                cudaMemcpyDeviceToDevice, stream
+            )))
+            return false;
     } else {
         sorted_src_blocks = src_block_indices;
     }
 
     ScopedTemporary<int> padded_offsets(context, padded ? size_t(col_count + 1) : size_t(1));
+    if (!padded_offsets.buffer())
+        return false;
     int* compact_offsets = padded ? padded_offsets.buffer() : transposed_bsr_offsets;
 
     // Compute row offsets from sorted unique blocks
@@ -1596,16 +1632,17 @@ WP_API void wp_bsr_transpose_device(
             (col_count, compact_offsets, d_values.Current(), sorted_src_blocks, transposed_bsr_offsets,
              transposed_bsr_row_counts, transposed_bsr_columns, src_block_indices, status)
         );
-        return;
+        return true;
     }
 
     wp_launch_device(
         WP_CURRENT_CONTEXT, bsr_set_column, nnz, (active_count, d_values.Current(), 32, transposed_bsr_columns)
     );
+    return true;
 }
 
 template <typename T, bool CompressValues>
-void wp_bsr_compress_inplace_device_impl(
+bool wp_bsr_compress_inplace_device_impl(
     int row_count,
     int col_count,
     int block_size,
@@ -1628,17 +1665,53 @@ void wp_bsr_compress_inplace_device_impl(
         values_for_pruning = static_cast<const T*>(bsr_values);
     }
     if (row_count <= 0) {
-        return;
+        return true;
     }
 
     void* context = wp_cuda_context_get_current();
     ContextGuard guard(context);
     cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
     std::optional<ScopedTemporary<int>> compact_row_counts;
+    std::optional<ScopedTemporary<>> scratch;
+    size_t scratch_bytes = 0;
     int* out_row_counts = bsr_row_counts;
     if (make_compact) {
         compact_row_counts.emplace(context, size_t(row_count) + 1);
         out_row_counts = compact_row_counts->buffer();
+        if (!out_row_counts)
+            return false;
+
+        // Reserve all CUB scratch before changing the matrix in place. Scan and
+        // select use the same stream so they can reuse the backing.
+        if (!check_cuda(
+                cub::DeviceScan::ExclusiveSum(
+                    nullptr, scratch_bytes, out_row_counts, bsr_offsets, row_count + 1, stream
+                )
+            ))
+            return false;
+        if (nnz_upper_bound > 0) {
+            size_t column_select_bytes = 0;
+            if (!check_cuda(
+                    cub::DeviceSelect::If(
+                        nullptr, column_select_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound,
+                        BsrColumnIsActive(), stream
+                    )
+                ))
+                return false;
+            scratch_bytes = std::max(scratch_bytes, column_select_bytes);
+            if constexpr (CompressValues) {
+                size_t value_select_bytes = 0;
+                if (!bsr_select_compact_value_chunks<T>(
+                        nullptr, value_select_bytes, values_to_compress, block_size, bsr_columns,
+                        bsr_offsets + row_count, nnz_upper_bound, stream
+                    ))
+                    return false;
+                scratch_bytes = std::max(scratch_bytes, value_select_bytes);
+            }
+        }
+        scratch.emplace(context, scratch_bytes);
+        if (!scratch->buffer())
+            return false;
     }
 
     {
@@ -1687,7 +1760,7 @@ void wp_bsr_compress_inplace_device_impl(
     }
 
     if (!make_compact) {
-        return;
+        return true;
     }
 
     int* row_counts = compact_row_counts->buffer();
@@ -1702,62 +1775,45 @@ void wp_bsr_compress_inplace_device_impl(
 #endif
     end_cuda_range(WP_TIMING_KERNEL_BUILTIN, stream);
 
-    {
-        size_t buff_size = 0;
-        check_cuda(cub::DeviceScan::ExclusiveSum(nullptr, buff_size, row_counts, bsr_offsets, row_count + 1, stream));
-        ScopedTemporary<> temp(context, buff_size);
-        check_cuda(
-            cub::DeviceScan::ExclusiveSum(temp.buffer(), buff_size, row_counts, bsr_offsets, row_count + 1, stream)
-        );
-    }
+    size_t temp_bytes = scratch_bytes;
+    if (!check_cuda(
+            cub::DeviceScan::ExclusiveSum(scratch->buffer(), temp_bytes, row_counts, bsr_offsets, row_count + 1, stream)
+        ))
+        return false;
 
     if (nnz_upper_bound > 0) {
-        size_t column_select_bytes = 0;
-        check_cuda(
-            cub::DeviceSelect::If(
-                nullptr, column_select_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound,
-                BsrColumnIsActive(), stream
-            )
-        );
-
-        size_t value_select_bytes = 0;
-        if constexpr (CompressValues) {
-            bsr_select_compact_value_chunks<T>(
-                nullptr, value_select_bytes, values_to_compress, block_size, bsr_columns, bsr_offsets + row_count,
-                nnz_upper_bound, stream
-            );
-        }
-
-        const size_t select_bytes = column_select_bytes > value_select_bytes ? column_select_bytes : value_select_bytes;
-        ScopedTemporary<> select_temp(context, select_bytes);
-
         if constexpr (CompressValues) {
             begin_cuda_range(
                 WP_TIMING_KERNEL_BUILTIN, stream, context, "cub::DeviceSelect::FlaggedIf(bsr_value_blocks)"
             );
-            size_t temp_bytes = select_bytes;
-            bsr_select_compact_value_chunks<T>(
-                select_temp.buffer(), temp_bytes, values_to_compress, block_size, bsr_columns, bsr_offsets + row_count,
+            size_t temp_bytes = scratch_bytes;
+            const bool ok = bsr_select_compact_value_chunks<T>(
+                scratch->buffer(), temp_bytes, values_to_compress, block_size, bsr_columns, bsr_offsets + row_count,
                 nnz_upper_bound, stream
             );
             end_cuda_range(WP_TIMING_KERNEL_BUILTIN, stream);
+            if (!ok)
+                return false;
         }
 
         {
             begin_cuda_range(WP_TIMING_KERNEL_BUILTIN, stream, context, "cub::DeviceSelect::If(bsr_columns)");
-            size_t temp_bytes = select_bytes;
-            check_cuda(
+            size_t temp_bytes = scratch_bytes;
+            const bool ok = check_cuda(
                 cub::DeviceSelect::If(
-                    select_temp.buffer(), temp_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound,
+                    scratch->buffer(), temp_bytes, bsr_columns, bsr_offsets + row_count, nnz_upper_bound,
                     BsrColumnIsActive(), stream
                 )
             );
             end_cuda_range(WP_TIMING_KERNEL_BUILTIN, stream);
+            if (!ok)
+                return false;
         }
     }
+    return true;
 }
 
-WP_API void wp_bsr_compress_inplace_device(
+WP_API bool wp_bsr_compress_inplace_device(
     int row_count,
     int col_count,
     int block_size,
@@ -1792,57 +1848,55 @@ WP_API void wp_bsr_compress_inplace_device(
     void* values_to_write = compress_values ? bsr_values : nullptr;
 
     if (values_to_write == nullptr && !prune_from_input_values) {
-        wp_bsr_compress_inplace_device_impl<wp::float32, false>(
+        return wp_bsr_compress_inplace_device_impl<wp::float32, false>(
             row_count, col_count, 0, nnz_upper_bound, false, make_compact, bsr_offsets, bsr_row_counts, bsr_columns,
             nullptr, 0
         );
-        return;
     }
 
     if (!compress_values) {
         switch (scalar_size_in_bytes) {
         case sizeof(uint8_t):
-            wp_bsr_compress_inplace_device_impl<uint8_t, false>(
+            return wp_bsr_compress_inplace_device_impl<uint8_t, false>(
                 row_count, col_count, block_size, nnz_upper_bound, true, make_compact, bsr_offsets, bsr_row_counts,
                 bsr_columns, bsr_values, scalar_zero_mask
             );
-            break;
         case sizeof(uint16_t):
-            wp_bsr_compress_inplace_device_impl<uint16_t, false>(
+            return wp_bsr_compress_inplace_device_impl<uint16_t, false>(
                 row_count, col_count, block_size, nnz_upper_bound, true, make_compact, bsr_offsets, bsr_row_counts,
                 bsr_columns, bsr_values, scalar_zero_mask
             );
-            break;
         case sizeof(uint32_t):
-            wp_bsr_compress_inplace_device_impl<uint32_t, false>(
+            return wp_bsr_compress_inplace_device_impl<uint32_t, false>(
                 row_count, col_count, block_size, nnz_upper_bound, true, make_compact, bsr_offsets, bsr_row_counts,
                 bsr_columns, bsr_values, scalar_zero_mask
             );
-            break;
         case sizeof(uint64_t):
-            wp_bsr_compress_inplace_device_impl<uint64_t, false>(
+            return wp_bsr_compress_inplace_device_impl<uint64_t, false>(
                 row_count, col_count, block_size, nnz_upper_bound, true, make_compact, bsr_offsets, bsr_row_counts,
                 bsr_columns, bsr_values, scalar_zero_mask
             );
-            break;
         }
-        return;
+        wp::set_error_string("Warp error: unsupported BSR compression scalar size");
+        return false;
     }
 
     switch (scalar_type) {
     case BSR_SCALAR_FLOAT32:
         if (scalar_size_in_bytes == sizeof(wp::float32))
-            wp_bsr_compress_inplace_device_impl<wp::float32, true>(
+            return wp_bsr_compress_inplace_device_impl<wp::float32, true>(
                 row_count, col_count, block_size, nnz_upper_bound, prune_numerical_zeros, make_compact, bsr_offsets,
                 bsr_row_counts, bsr_columns, values_to_write, 0
             );
         break;
     case BSR_SCALAR_FLOAT64:
         if (scalar_size_in_bytes == sizeof(wp::float64))
-            wp_bsr_compress_inplace_device_impl<wp::float64, true>(
+            return wp_bsr_compress_inplace_device_impl<wp::float64, true>(
                 row_count, col_count, block_size, nnz_upper_bound, prune_numerical_zeros, make_compact, bsr_offsets,
                 bsr_row_counts, bsr_columns, values_to_write, 0
             );
         break;
     }
+    wp::set_error_string("Warp error: unsupported BSR compression scalar type");
+    return false;
 }

@@ -716,6 +716,19 @@ def tile_bvh_query_ray_kernel(
             wp.atomic_add(bounds_intersected, result_idx, 1)
 
 
+def test_empty_bvh_queries(test, device):
+    bounds = wp.empty(0, dtype=wp.vec3, device=device)
+    bvh = wp.Bvh(bounds, bounds)
+    hits = wp.zeros(1, dtype=int, device=device)
+    inputs = [bvh.id, wp.vec3(-1.0), wp.vec3(1.0), hits]
+
+    wp.launch(bvh_query_aabb, dim=1, inputs=inputs, device=device)
+    test.assertEqual(hits.numpy()[0], 0)
+
+    wp.launch_tiled(tile_bvh_query_aabb_kernel, dim=1, inputs=inputs, block_dim=32, device=device)
+    test.assertEqual(hits.numpy()[0], 0)
+
+
 def test_tile_bvh_query(test, device):
     """Test tile-based BVH query and compare with single-threaded version."""
     rng = np.random.default_rng(456)
@@ -1371,6 +1384,7 @@ add_function_test(
     devices=devices,
 )
 add_function_test(TestBvh, "test_bvh_refit_root_leaves", test_bvh_refit_root_leaves, devices=cuda_devices)
+add_function_test(TestBvh, "test_empty_bvh_queries", test_empty_bvh_queries, devices=devices)
 add_function_test(TestBvh, "test_tile_bvh_query_aabb", test_tile_bvh_query, devices=devices)
 add_function_test(TestBvh, "test_tile_bvh_query_ray", test_tile_bvh_query_ray, devices=devices)
 add_function_test(TestBvh, "test_tile_bvh_query_aabb_dense", test_tile_bvh_query_aabb_dense, devices=cuda_devices)

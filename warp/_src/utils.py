@@ -440,7 +440,8 @@ def radix_sort_pairs(
                 f"Unsupported keys and values data types: {type_repr(keys.dtype)}, {type_repr(values.dtype)}"
             )
         with keys.device.context_guard:
-            native_func(keys.ptr, values.ptr, count, begin_bit, end_bit, value_size)
+            if not native_func(keys.ptr, values.ptr, count, begin_bit, end_bit, value_size):
+                raise RuntimeError(runtime.get_error_string())
 
 
 @warp_function
@@ -627,14 +628,15 @@ def segmented_sort_pairs(
         else:
             raise RuntimeError(f"Unsupported data type: {type_repr(keys.dtype)}")
         with keys.device.context_guard:
-            native_func(
+            if not native_func(
                 keys.ptr,
                 values.ptr,
                 count,
                 segment_start_indices_ptr,
                 segment_end_indices_ptr,
                 num_segments,
-            )
+            ):
+                raise RuntimeError(runtime.get_error_string())
 
 
 @warp_function
@@ -737,9 +739,10 @@ def runlength_encode(
     elif values.device.is_cuda:
         if values.dtype == wp.int32:
             with values.device.context_guard:
-                runtime.core.wp_runlength_encode_int_device(
+                if not runtime.core.wp_runlength_encode_int_device(
                     values.ptr, run_values.ptr, run_lengths.ptr, run_count.ptr, value_count
-                )
+                ):
+                    raise RuntimeError(runtime.get_error_string())
         else:
             raise RuntimeError(f"Unsupported data type: {type_repr(values.dtype)}")
 
@@ -943,7 +946,9 @@ def array_sum(
             values = values.contiguous()
         stride = wp._src.types.type_size_in_bytes(values.dtype)
         with _cuda_device_scope(values.device):
-            native_func(values.ptr, out.ptr, value_count, stride, type_size)
+            status = native_func(values.ptr, out.ptr, value_count, stride, type_size)
+            if values.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
         if host_return:
             return out.numpy()[0]
@@ -955,13 +960,15 @@ def array_sum(
             out_offset = sum(i * s for i, s in zip(idx, out.strides, strict=True))
             val_offset = sum(i * s for i, s in zip(idx, values.strides, strict=True))
 
-            native_func(
+            status = native_func(
                 values.ptr + val_offset,
                 out.ptr + out_offset,
                 value_count,
                 stride,
                 type_size,
             )
+            if values.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
     return out
 
@@ -1120,7 +1127,9 @@ def array_inner(
         stride_a = wp._src.types.type_size_in_bytes(a.dtype)
         stride_b = wp._src.types.type_size_in_bytes(b.dtype)
         with _cuda_device_scope(a.device):
-            native_func(a.ptr, b.ptr, out.ptr, count, stride_a, stride_b, type_size)
+            status = native_func(a.ptr, b.ptr, out.ptr, count, stride_a, stride_b, type_size)
+            if a.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
         if host_return:
             return out.numpy()[0]
@@ -1135,7 +1144,7 @@ def array_inner(
             a_offset = sum(i * s for i, s in zip(idx, a.strides, strict=True))
             b_offset = sum(i * s for i, s in zip(idx, b.strides, strict=True))
 
-            native_func(
+            status = native_func(
                 a.ptr + a_offset,
                 b.ptr + b_offset,
                 out.ptr + out_offset,
@@ -1144,6 +1153,8 @@ def array_inner(
                 stride_b,
                 type_size,
             )
+            if a.device.is_cuda and not status:
+                raise RuntimeError(context.runtime.get_error_string())
 
     return out
 

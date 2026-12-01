@@ -1489,7 +1489,7 @@ uint64_t wp_volume_from_active_voxels_device(
     return wp_volume_create_device(context, grid, gridSize, false, true);
 }
 
-void wp_volume_rebuild_from_tiles_device(
+bool wp_volume_rebuild_from_tiles_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -1507,9 +1507,9 @@ void wp_volume_rebuild_from_tiles_device(
     if (!volume_get_descriptor(id, volume) || !volume->rebuildable) {
         if (status) {
             uint32_t invalid = WP_VOLUME_REBUILD_INVALID_INPUT;
-            wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
+            return wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
         }
-        return;
+        return true;
     }
 
     ContextGuard guard(volume->context);
@@ -1523,11 +1523,10 @@ void wp_volume_rebuild_from_tiles_device(
         BuildGridParams<type> params;                                                                                  \
         memcpy(&params.background_value, value_ptr, value_size);                                                       \
         volume_set_map(params.map, transform, translation);                                                            \
-        rebuild_grid_from_tiles(                                                                                       \
+        return rebuild_grid_from_tiles(                                                                                \
             reinterpret_cast<nanovdb::Grid<nanovdb::NanoTree<type>>*>(volume->buffer), volume->size_in_bytes, points,  \
             num_points, points_in_world_space, point_mask, volume->capacities, params, status                          \
         );                                                                                                             \
-        return;                                                                                                        \
     }
 
     WP_VOLUME_BUILDER_INSTANTIATE_TYPES
@@ -1535,12 +1534,12 @@ void wp_volume_rebuild_from_tiles_device(
 
     if (status) {
         uint32_t invalid = WP_VOLUME_REBUILD_INVALID_INPUT;
-        wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
+        return wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
     }
-    return;
+    return true;
 }
 
-void wp_volume_index_rebuild_from_tiles_device(
+bool wp_volume_index_rebuild_from_tiles_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -1555,22 +1554,22 @@ void wp_volume_index_rebuild_from_tiles_device(
     if (!volume_get_descriptor(id, volume) || !volume->rebuildable) {
         if (status) {
             uint32_t invalid = WP_VOLUME_REBUILD_INVALID_INPUT;
-            wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
+            return wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
         }
-        return;
+        return true;
     }
 
     ContextGuard guard(volume->context);
 
     BuildGridParams<nanovdb::ValueIndex> params;
     volume_set_map(params.map, transform, translation);
-    rebuild_grid_from_tiles(
+    return rebuild_grid_from_tiles(
         reinterpret_cast<nanovdb::IndexGrid*>(volume->buffer), volume->size_in_bytes, points, num_points,
         points_in_world_space, point_mask, volume->capacities, params, status
     );
 }
 
-void wp_volume_rebuild_from_active_voxels_device(
+bool wp_volume_rebuild_from_active_voxels_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -1585,16 +1584,16 @@ void wp_volume_rebuild_from_active_voxels_device(
     if (!volume_get_descriptor(id, volume) || !volume->rebuildable) {
         if (status) {
             uint32_t invalid = WP_VOLUME_REBUILD_INVALID_INPUT;
-            wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
+            return wp_memcpy_h2d(WP_CURRENT_CONTEXT, status, &invalid, sizeof(uint32_t));
         }
-        return;
+        return true;
     }
 
     ContextGuard guard(volume->context);
 
     BuildGridParams<nanovdb::ValueOnIndex> params;
     volume_set_map(params.map, transform, translation);
-    rebuild_grid_from_active_voxels(
+    return rebuild_grid_from_active_voxels(
         reinterpret_cast<nanovdb::OnIndexGrid*>(volume->buffer), volume->size_in_bytes, points, num_points,
         points_in_world_space, point_mask, volume->capacities, params, status
     );
@@ -1697,7 +1696,7 @@ uint64_t wp_volume_from_active_voxels_device(
     return 0;
 }
 
-void wp_volume_rebuild_from_tiles_device(
+bool wp_volume_rebuild_from_tiles_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -1711,9 +1710,10 @@ void wp_volume_rebuild_from_tiles_device(
     uint32_t* status
 )
 {
+    return false;
 }
 
-void wp_volume_index_rebuild_from_tiles_device(
+bool wp_volume_index_rebuild_from_tiles_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -1724,9 +1724,10 @@ void wp_volume_index_rebuild_from_tiles_device(
     uint32_t* status
 )
 {
+    return false;
 }
 
-void wp_volume_rebuild_from_active_voxels_device(
+bool wp_volume_rebuild_from_active_voxels_device(
     uint64_t id,
     void* points,
     int num_points,
@@ -1737,6 +1738,7 @@ void wp_volume_rebuild_from_active_voxels_device(
     uint32_t* status
 )
 {
+    return false;
 }
 
 void wp_volume_get_tiles_device(uint64_t id, void* buf) { }

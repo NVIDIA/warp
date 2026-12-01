@@ -6,30 +6,36 @@
 #include "apic.h"
 #include "apic_internal.h"
 #include "cuda_util.h"
+#include "error.h"
 
 #define THRUST_IGNORE_CUB_VERSION_CHECK
 #include <cub/device/device_run_length_encode.cuh>
 
 template <typename T>
-void runlength_encode_device(int n, const T* values, T* run_values, int* run_lengths, int* run_count)
+bool runlength_encode_device(int n, const T* values, T* run_values, int* run_lengths, int* run_count)
 {
     ContextGuard guard(wp_cuda_context_get_current());
     cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
 
     size_t buff_size = 0;
-    check_cuda(
-        cub::DeviceRunLengthEncode::Encode(nullptr, buff_size, values, run_values, run_lengths, run_count, n, stream)
-    );
+    if (!check_cuda(
+            cub::DeviceRunLengthEncode::Encode(
+                nullptr, buff_size, values, run_values, run_lengths, run_count, n, stream
+            )
+        ))
+        return false;
 
     void* temp_buffer = wp_alloc_device(WP_CURRENT_CONTEXT, buff_size, "(native:runlength_encode)");
+    if (buff_size > 0 && !temp_buffer)
+        return false;
 
-    check_cuda(
+    bool success = check_cuda(
         cub::DeviceRunLengthEncode::Encode(
             temp_buffer, buff_size, values, run_values, run_lengths, run_count, n, stream
         )
     );
-
     free_device_on_stream(WP_CURRENT_CONTEXT, temp_buffer, stream);
+    return success;
 }
 
 // Record-and-execute a run-length-encode under CUDA APIC capture: record params
@@ -58,15 +64,17 @@ static void apic_capture_runlength_encode_device(
     );
 }
 
-void wp_runlength_encode_int_device(
+bool wp_runlength_encode_int_device(
     uint64_t values, uint64_t run_values, uint64_t run_lengths, uint64_t run_count, int n
 )
 {
     // A negative count is invalid; reject it before the device fallback so a bad
     // length can't drive CUB DeviceRunLengthEncode with a negative num_items.
     // Mirrors wp_runlength_encode_int_host().
-    if (n < 0)
-        return;
+    if (n < 0) {
+        wp::set_error_string("Warp error: runlength_encode() count must be nonnegative");
+        return false;
+    }
     apic_capture_runlength_encode_device(values, run_values, run_lengths, run_count, n);
     return runlength_encode_device<int>(
         n, reinterpret_cast<const int*>(values), reinterpret_cast<int*>(run_values),

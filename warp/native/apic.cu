@@ -645,24 +645,24 @@ static bool apic_replay_ops_into_cuda_capture(
             // record native graph nodes. GPU work runs only at graph launch.
             if (rec->kind == APIC_REDUCTION_SUM) {
                 if (rec->dtype == APIC_TYPE_FLOAT32)
-                    wp_array_sum_float_device(
+                    success = wp_array_sum_float_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(output),
                         static_cast<int>(rec->count), rec->input_a_stride, rec->type_len
                     );
                 else
-                    wp_array_sum_double_device(
+                    success = wp_array_sum_double_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(output),
                         static_cast<int>(rec->count), rec->input_a_stride, rec->type_len
                     );
             } else {
                 if (rec->dtype == APIC_TYPE_FLOAT32)
-                    wp_array_inner_float_device(
+                    success = wp_array_inner_float_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(input_b),
                         reinterpret_cast<uint64_t>(output), static_cast<int>(rec->count), rec->input_a_stride,
                         rec->input_b_stride, rec->type_len
                     );
                 else
-                    wp_array_inner_double_device(
+                    success = wp_array_inner_double_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(input_b),
                         reinterpret_cast<uint64_t>(output), static_cast<int>(rec->count), rec->input_a_stride,
                         rec->input_b_stride, rec->type_len
@@ -699,13 +699,13 @@ static bool apic_replay_ops_into_cuda_capture(
             // g_apic_state is null during rebuild, so these execute (not record)
             // on the capture stream set as current above.
             if (rec->dtype == APIC_TYPE_INT32)
-                wp_segmented_sort_pairs_int_device(
+                success = wp_segmented_sort_pairs_int_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     reinterpret_cast<uint64_t>(segstart), reinterpret_cast<uint64_t>(segend),
                     static_cast<int>(rec->num_segments)
                 );
             else
-                wp_segmented_sort_pairs_float_device(
+                success = wp_segmented_sort_pairs_float_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     reinterpret_cast<uint64_t>(segstart), reinterpret_cast<uint64_t>(segend),
                     static_cast<int>(rec->num_segments)
@@ -728,32 +728,32 @@ static bool apic_replay_ops_into_cuda_capture(
             // g_apic_state is null during rebuild, so these execute (not record)
             // on the capture stream set as current above.
             if (rec->dtype == APIC_TYPE_INT32)
-                wp_radix_sort_pairs_int_device(
+                success = wp_radix_sort_pairs_int_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_UINT32)
-                wp_radix_sort_pairs_uint_device(
+                success = wp_radix_sort_pairs_uint_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_INT64)
-                wp_radix_sort_pairs_int64_device(
+                success = wp_radix_sort_pairs_int64_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_UINT64)
-                wp_radix_sort_pairs_uint64_device(
+                success = wp_radix_sort_pairs_uint64_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_FLOAT32)
-                wp_radix_sort_pairs_float_device(
+                success = wp_radix_sort_pairs_float_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else
-                wp_radix_sort_pairs_double_device(
+                success = wp_radix_sort_pairs_double_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
@@ -779,7 +779,7 @@ static bool apic_replay_ops_into_cuda_capture(
             }
             // g_apic_state is null during rebuild, so this executes (not record)
             // on the capture stream set as current above.
-            wp_runlength_encode_int_device(
+            success = wp_runlength_encode_int_device(
                 reinterpret_cast<uint64_t>(values), reinterpret_cast<uint64_t>(run_values),
                 reinterpret_cast<uint64_t>(run_lengths), reinterpret_cast<uint64_t>(run_count),
                 static_cast<int>(rec->value_count)
@@ -830,7 +830,7 @@ static bool apic_replay_ops_into_cuda_capture(
             }
             // Reissue the native topology builder while reconstruction capture
             // is active. Its CUB scratch allocations become graph-memory nodes.
-            wp_bsr_matrix_from_triplets_device(
+            success = wp_bsr_matrix_from_triplets_device(
                 rec->block_size, rec->scalar_size_in_bytes, rec->row_count, rec->col_count, rec->nnz_upper_bound,
                 reinterpret_cast<const int*>(tpl_nnz), reinterpret_cast<const int*>(tpl_rows),
                 reinterpret_cast<const int*>(tpl_columns), tpl_values, rec->scalar_zero_mask, rec->masked_topology != 0,
@@ -893,7 +893,7 @@ static bool apic_replay_ops_into_cuda_capture(
             }
             // g_apic_state is null during rebuild, so this executes (not record)
             // on the capture stream set as current above.
-            wp_bsr_transpose_device(
+            success = wp_bsr_transpose_device(
                 rec->row_count, rec->col_count, rec->nnz_upper_bound, reinterpret_cast<const int*>(bsr_offsets),
                 reinterpret_cast<const int*>(bsr_row_counts), reinterpret_cast<const int*>(bsr_columns),
                 reinterpret_cast<int*>(t_offsets), reinterpret_cast<int*>(t_row_counts),
@@ -931,7 +931,7 @@ static bool apic_replay_ops_into_cuda_capture(
             // on the capture stream set as current above. Unlike the CPU replay,
             // the row ranges are device memory that cannot be checked against
             // the recorded storage here.
-            wp_bsr_compress_inplace_device(
+            success = wp_bsr_compress_inplace_device(
                 rec->row_count, rec->col_count, rec->block_size, rec->scalar_size_in_bytes, rec->scalar_type,
                 rec->nnz_upper_bound, rec->prune_numerical_zeros != 0, rec->scalar_zero_mask, rec->make_compact != 0,
                 reinterpret_cast<int*>(offsets), reinterpret_cast<int*>(row_counts), reinterpret_cast<int*>(columns),

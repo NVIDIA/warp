@@ -1130,6 +1130,20 @@ def test_volume_rebuild_voxels(test, device):
     np.testing.assert_array_equal(_sort_rows(_valid_coord_rows(world_voxels.numpy())), [[1, 2, 3], [4, 5, 6]])
 
 
+def test_volume_empty_rebuildable_allocation(test, device):
+    points = wp.empty((0, 3), dtype=wp.int32, device=device)
+    status = wp.zeros(1, dtype=wp.uint32, device=device)
+    for allocate, capacity in (
+        (wp.Volume.allocate_by_tiles, {"max_tiles": 1}),
+        (wp.Volume.allocate_by_voxels, {"max_active_voxels": 1}),
+    ):
+        with test.subTest(allocate=allocate.__name__):
+            status.zero_()
+            with test.assertRaisesRegex(RuntimeError, "Failed to create volume"):
+                allocate(points, voxel_size=1.0, device=device, status=status, **capacity)
+            test.assertEqual(int(status.numpy()[0]), wp.Volume.REBUILD_INVALID_INPUT)
+
+
 def test_volume_rebuild_capacity_status(test, device):
     """Verify that exceeding the voxel capacity sets the capacity-exceeded status on rebuild and allocation.
 
@@ -2022,6 +2036,12 @@ add_function_test(
 )
 add_function_test(TestVolumeWrite, "test_volume_rebuild_tiles", test_volume_rebuild_tiles, devices=devices)
 add_function_test(TestVolumeWrite, "test_volume_rebuild_voxels", test_volume_rebuild_voxels, devices=devices)
+add_function_test(
+    TestVolumeWrite,
+    "test_volume_empty_rebuildable_allocation",
+    test_volume_empty_rebuildable_allocation,
+    devices=devices,
+)
 add_function_test(
     TestVolumeWrite,
     "test_volume_rebuild_capacity_status",

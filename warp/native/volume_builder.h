@@ -428,7 +428,7 @@ void allocate_empty_rebuildable_grid_host(
 );
 
 template <typename BuildT>
-void rebuild_grid_from_tiles(
+bool rebuild_grid_from_tiles(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>* grid,
     size_t grid_size,
     const void* points,
@@ -465,7 +465,7 @@ void allocate_rebuildable_grid_from_active_voxels(
     uint32_t* status
 );
 
-void rebuild_grid_from_active_voxels(
+bool rebuild_grid_from_active_voxels(
     nanovdb::Grid<nanovdb::NanoTree<nanovdb::ValueOnIndex>>* grid,
     size_t grid_size,
     const void* points,

@@ -52,36 +52,12 @@ using TempMapPerStream = std::unordered_map<CUstream, TempBuffer>;
 using TempMapPerCapture = std::unordered_map<uint64_t, TempMapPerStream>;
 static TempMapPerCapture g_temp_cache_per_capture;
 
-// Side streams for unsafe operations during capture (e.g., side allocs).
-static std::unordered_map<CUcontext, CUstream> g_side_streams;
-
-// Protect g_temp_cache, g_temp_cache_per_capture, and g_side_streams.
+// Protect g_temp_cache and g_temp_cache_per_capture.
 static std::mutex g_cache_mutex;
 
 template <int Size> struct SortPayload {
     uint8_t data[Size];
 };
-
-static CUstream get_side_stream(void* context)
-{
-    if (!context) {
-        context = wp_cuda_context_get_current();
-    }
-
-    auto it = g_side_streams.find(static_cast<CUcontext>(context));
-    if (it != g_side_streams.end()) {
-        return it->second;
-    }
-
-    CUstream stream = (CUstream)wp_cuda_stream_create(WP_CURRENT_CONTEXT, 0);
-    if (stream) {
-        g_side_streams[static_cast<CUcontext>(context)] = stream;
-    } else {
-        wp::set_error_string("Warp sort error: Failed to create side stream");
-    }
-
-    return stream;
-}
 
 static void cached_side_alloc(
     size_t size, bool async, CUstream stream, uint64_t capture_id, CaptureInfo* capture, TempBuffer& temp_ret
@@ -101,42 +77,23 @@ static void cached_side_alloc(
         return;
     }
 
-    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
-    void* ptr = NULL;
-
-    // Don't free the previous cached buffer here, just allocate a bigger one.
-    // All temps must be retained by the graph and freed once the graph is destroyed.
-    if (async) {
-        // allocate on a non-capturing side stream
-        check_cuda(cudaThreadExchangeStreamCaptureMode(&mode));
-        cudaStream_t side_stream = get_side_stream(WP_CURRENT_CONTEXT);
-        if (side_stream) {
-            ptr = wp_alloc_device_async(WP_CURRENT_CONTEXT, size, side_stream, "(native:sort)");
-            wp_cuda_stream_synchronize(side_stream);
-        }
-        check_cuda(cudaThreadExchangeStreamCaptureMode(&mode));
+    void* ptr;
+    if (async && capture) {
+        // Use the same retained backing as other allocations in a conditional body.
+        // The cache borrows the pointer. Dropping the allocation reference leaves
+        // its lifetime with the parent graph, including when the cache grows.
+        ptr = wp_alloc_device_async(WP_CURRENT_CONTEXT, size, stream, "(native:sort)");
+        if (!ptr)
+            return;
+        wp_free_device_async(WP_CURRENT_CONTEXT, ptr);
     } else {
-        // use synchronous cudaMalloc()
-        check_cuda(cudaThreadExchangeStreamCaptureMode(&mode));
-        ptr = wp_alloc_device_default(WP_CURRENT_CONTEXT, size, "(native:sort)");
-        check_cuda(cudaThreadExchangeStreamCaptureMode(&mode));
-    }
-
-    temp.mem = ptr;
-    temp.size = ptr ? size : 0;
-    temp.is_ephemeral = false;
-
-    // Ensure the alloc is freed when the graph is destroyed.
-    if (ptr) {
+        // Preserve the existing fallback for non-pool devices and unregistered captures.
+        ptr = alloc_capture_backing(WP_CURRENT_CONTEXT, size, async, "(native:sort)");
+        if (!ptr)
+            return;
         if (capture) {
-            FreeInfo free_info;
-            free_info.context = wp_cuda_context_get_current();
-            free_info.ptr = ptr;
-            free_info.is_async = async;
-            capture->tmp_allocs.push_back(free_info);
+            capture->tmp_allocs.push_back({ wp_cuda_context_get_current(), ptr, async });
         } else {
-            // This is an unregistered capture without a graph destruction callback.
-            // The alloc will leak, so inform user how to fix it.
             fprintf(
                 stderr,
                 "Warp sort warning: Allocating a temporary sort buffer during unregistered graph capture. "
@@ -145,6 +102,10 @@ static void cached_side_alloc(
             );
         }
     }
+
+    temp.mem = ptr;
+    temp.size = size;
+    temp.is_ephemeral = false;
 
     temp_ret = temp;
 }
@@ -174,6 +135,10 @@ static bool acquire_temp_buffer(size_t size, TempBuffer& temp_ret)
             temp_ret.is_ephemeral = true;
         } else {
             cached_side_alloc(size, mempool_supported, stream, capture_id, capture, temp_ret);
+        }
+        if (!temp_ret.mem && capture && capture->id != capture_id) {
+            capture->conditional_alloc_failed = true;
+            cudaGetLastError();  // The allocator has already reported the failure.
         }
     } else {
         // No capture, use global temp cache.
@@ -252,26 +217,6 @@ void radix_sort_stream_release(void* context, void* stream)
     }
 }
 
-void radix_sort_context_release(void* context)
-{
-    if (!context)
-        context = wp_cuda_context_get_current();
-
-    CUstream side_stream = NULL;
-    {
-        std::lock_guard<std::mutex> lock(g_cache_mutex);
-        auto it = g_side_streams.find(static_cast<CUcontext>(context));
-        if (it != g_side_streams.end()) {
-            side_stream = it->second;
-            g_side_streams.erase(it);
-        }
-    }
-
-    // destroy outside the lock: stream destruction re-enters radix_sort_stream_release()
-    if (side_stream)
-        wp_cuda_stream_destroy(context, side_stream);
-}
-
 void radix_sort_end_capture(uint64_t capture_id)
 {
     std::lock_guard<std::mutex> lock(g_cache_mutex);
@@ -279,7 +224,7 @@ void radix_sort_end_capture(uint64_t capture_id)
 }
 
 template <typename KeyType, typename ValueType>
-void radix_sort_pairs_device(void* context, KeyType* keys, ValueType* values, int n, int begin_bit, int end_bit)
+bool radix_sort_pairs_device(void* context, KeyType* keys, ValueType* values, int n, int begin_bit, int end_bit)
 {
     ContextGuard guard(context);
 
@@ -290,70 +235,70 @@ void radix_sort_pairs_device(void* context, KeyType* keys, ValueType* values, in
     size_t temp_size = radix_sort_temp_size<KeyType, ValueType>(WP_CURRENT_CONTEXT, n, begin_bit, end_bit);
 
     TempBuffer temp;
-    if (!acquire_temp_buffer(temp_size, temp)) {
-        wp::set_error_string("Warp sort error: Failed to acquire radix sort buffer");
-        return;
-    }
+    if (!temp_size || !acquire_temp_buffer(temp_size, temp))
+        return false;
 
     // sort
-    check_cuda(cub::DeviceRadixSort::SortPairs(temp.mem, temp.size, d_keys, d_values, n, begin_bit, end_bit, stream));
+    const bool success = check_cuda(
+        cub::DeviceRadixSort::SortPairs(temp.mem, temp.size, d_keys, d_values, n, begin_bit, end_bit, stream)
+    );
 
     release_temp_buffer(temp);
 
-    if (d_keys.Current() != keys)
-        wp_memcpy_d2d(WP_CURRENT_CONTEXT, keys, d_keys.Current(), sizeof(KeyType) * n);
-
-    if (d_values.Current() != values)
-        wp_memcpy_d2d(WP_CURRENT_CONTEXT, values, d_values.Current(), sizeof(ValueType) * n);
+    return success
+        && (d_keys.Current() == keys || wp_memcpy_d2d(WP_CURRENT_CONTEXT, keys, d_keys.Current(), sizeof(KeyType) * n))
+        && (d_values.Current() == values
+            || wp_memcpy_d2d(WP_CURRENT_CONTEXT, values, d_values.Current(), sizeof(ValueType) * n));
 }
 
 template <typename KeyType>
-void radix_sort_pairs_device_dispatch_value(
+bool radix_sort_pairs_device_dispatch_value(
     void* context, KeyType* keys, void* values, int n, int begin_bit, int end_bit, int value_size
 )
 {
     if (value_size == 4) {
-        radix_sort_pairs_device<KeyType, SortPayload<4>>(
+        return radix_sort_pairs_device<KeyType, SortPayload<4>>(
             context, keys, reinterpret_cast<SortPayload<4>*>(values), n, begin_bit, end_bit
         );
     } else if (value_size == 8) {
-        radix_sort_pairs_device<KeyType, SortPayload<8>>(
+        return radix_sort_pairs_device<KeyType, SortPayload<8>>(
             context, keys, reinterpret_cast<SortPayload<8>*>(values), n, begin_bit, end_bit
         );
     } else {
         wp::set_error_string("Warp sort error: Unsupported radix sort value size %d", value_size);
         assert(false && "Unsupported radix sort value size");
+        return false;
     }
 }
 
-void radix_sort_pairs_device(void* context, int* keys, int* values, int n, int begin_bit, int end_bit)
+bool radix_sort_pairs_device(void* context, int* keys, int* values, int n, int begin_bit, int end_bit)
 {
-    radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
+    return radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
 }
 
-void radix_sort_pairs_device(void* context, uint32_t* keys, int* values, int n, int begin_bit, int end_bit)
+bool radix_sort_pairs_device(void* context, uint32_t* keys, int* values, int n, int begin_bit, int end_bit)
 {
-    radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
+    return radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
 }
 
-void radix_sort_pairs_device(void* context, float* keys, int* values, int n, int begin_bit, int end_bit)
+bool radix_sort_pairs_device(void* context, float* keys, int* values, int n, int begin_bit, int end_bit)
 {
-    radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
+    return radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
 }
 
-void radix_sort_pairs_device(void* context, double* keys, int* values, int n, int begin_bit, int end_bit)
+bool radix_sort_pairs_device(void* context, double* keys, int* values, int n, int begin_bit, int end_bit)
 {
-    radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
+    return radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
 }
 
-void radix_sort_pairs_device(void* context, int64_t* keys, int* values, int n, int begin_bit, int end_bit)
+bool radix_sort_pairs_device(void* context, int64_t* keys, int* values, int n, int begin_bit, int end_bit)
 {
-    radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
+    return radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
 }
 
-void radix_sort_pairs_device(void* context, uint64_t* keys, int* values, int n, int begin_bit, int end_bit)
+bool radix_sort_pairs_device(void* context, uint64_t* keys, int* values, int n, int begin_bit, int end_bit)
 {
-    radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
+    return radix_sort_pairs_device_dispatch_value(context, keys, values, n, begin_bit, end_bit, sizeof(int));
 }
 
 // Record-and-execute a radix sort under CUDA APIC capture: record params into
@@ -411,59 +356,59 @@ static void apic_capture_segmented_sort_device(
     );
 }
 
-void wp_radix_sort_pairs_int_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_int_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
     apic_capture_radix_sort_device(keys, values, n, begin_bit, end_bit, value_size, APIC_TYPE_INT32, sizeof(int32_t));
-    radix_sort_pairs_device_dispatch_value(
+    return radix_sort_pairs_device_dispatch_value(
         WP_CURRENT_CONTEXT, reinterpret_cast<int*>(keys), reinterpret_cast<void*>(values), n, begin_bit, end_bit,
         value_size
     );
 }
 
-void wp_radix_sort_pairs_uint_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_uint_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
     apic_capture_radix_sort_device(keys, values, n, begin_bit, end_bit, value_size, APIC_TYPE_UINT32, sizeof(uint32_t));
-    radix_sort_pairs_device_dispatch_value(
+    return radix_sort_pairs_device_dispatch_value(
         WP_CURRENT_CONTEXT, reinterpret_cast<uint32_t*>(keys), reinterpret_cast<void*>(values), n, begin_bit, end_bit,
         value_size
     );
 }
 
-void wp_radix_sort_pairs_float_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_float_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
     apic_capture_radix_sort_device(keys, values, n, begin_bit, end_bit, value_size, APIC_TYPE_FLOAT32, sizeof(float));
-    radix_sort_pairs_device_dispatch_value(
+    return radix_sort_pairs_device_dispatch_value(
         WP_CURRENT_CONTEXT, reinterpret_cast<float*>(keys), reinterpret_cast<void*>(values), n, begin_bit, end_bit,
         value_size
     );
 }
 
-void wp_radix_sort_pairs_double_device(
+bool wp_radix_sort_pairs_double_device(
     uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size
 )
 {
     apic_capture_radix_sort_device(keys, values, n, begin_bit, end_bit, value_size, APIC_TYPE_FLOAT64, sizeof(double));
-    radix_sort_pairs_device_dispatch_value(
+    return radix_sort_pairs_device_dispatch_value(
         WP_CURRENT_CONTEXT, reinterpret_cast<double*>(keys), reinterpret_cast<void*>(values), n, begin_bit, end_bit,
         value_size
     );
 }
 
-void wp_radix_sort_pairs_int64_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_int64_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
     apic_capture_radix_sort_device(keys, values, n, begin_bit, end_bit, value_size, APIC_TYPE_INT64, sizeof(int64_t));
-    radix_sort_pairs_device_dispatch_value(
+    return radix_sort_pairs_device_dispatch_value(
         WP_CURRENT_CONTEXT, reinterpret_cast<int64_t*>(keys), reinterpret_cast<void*>(values), n, begin_bit, end_bit,
         value_size
     );
 }
 
-void wp_radix_sort_pairs_uint64_device(
+bool wp_radix_sort_pairs_uint64_device(
     uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size
 )
 {
     apic_capture_radix_sort_device(keys, values, n, begin_bit, end_bit, value_size, APIC_TYPE_UINT64, sizeof(uint64_t));
-    radix_sort_pairs_device_dispatch_value(
+    return radix_sort_pairs_device_dispatch_value(
         WP_CURRENT_CONTEXT, reinterpret_cast<uint64_t*>(keys), reinterpret_cast<void*>(values), n, begin_bit, end_bit,
         value_size
     );
@@ -529,7 +474,7 @@ segmented_sort_temp_size(void* context, int n, int num_segments, int* segment_st
 // segment_start_indices and segment_end_indices are arrays of length num_segments, where segment_start_indices[i] is
 // the index of the first element in the i-th segment and segment_end_indices[i] is the index after the last element in
 // the i-th segment https://nvidia.github.io/cccl/unstable/cub/api/structcub_1_1DeviceSegmentedRadixSort.html
-void segmented_sort_pairs_device(
+bool segmented_sort_pairs_device(
     void* context,
     float* keys,
     int* values,
@@ -550,13 +495,11 @@ void segmented_sort_pairs_device(
         = segmented_sort_temp_size(WP_CURRENT_CONTEXT, n, num_segments, segment_start_indices, segment_end_indices);
 
     TempBuffer temp;
-    if (!acquire_temp_buffer(temp_size, temp)) {
-        wp::set_error_string("Warp sort error: Failed to acquire segmented sort buffer");
-        return;
-    }
+    if (!temp_size || !acquire_temp_buffer(temp_size, temp))
+        return false;
 
     // sort
-    check_cuda(
+    const bool success = check_cuda(
         cub::DeviceSegmentedRadixSort::SortPairs(
             temp.mem, temp.size, d_keys, d_values, n, num_segments, segment_offsets.first, segment_offsets.second, 0,
             32, stream
@@ -565,14 +508,13 @@ void segmented_sort_pairs_device(
 
     release_temp_buffer(temp);
 
-    if (d_keys.Current() != keys)
-        wp_memcpy_d2d(WP_CURRENT_CONTEXT, keys, d_keys.Current(), sizeof(float) * n);
-
-    if (d_values.Current() != values)
-        wp_memcpy_d2d(WP_CURRENT_CONTEXT, values, d_values.Current(), sizeof(int) * n);
+    return success
+        && (d_keys.Current() == keys || wp_memcpy_d2d(WP_CURRENT_CONTEXT, keys, d_keys.Current(), sizeof(float) * n))
+        && (d_values.Current() == values
+            || wp_memcpy_d2d(WP_CURRENT_CONTEXT, values, d_values.Current(), sizeof(int) * n));
 }
 
-void wp_segmented_sort_pairs_float_device(
+bool wp_segmented_sort_pairs_float_device(
     uint64_t keys,
     uint64_t values,
     int n,
@@ -584,7 +526,7 @@ void wp_segmented_sort_pairs_float_device(
     apic_capture_segmented_sort_device(
         keys, values, n, segment_start_indices, segment_end_indices, num_segments, APIC_TYPE_FLOAT32
     );
-    segmented_sort_pairs_device(
+    return segmented_sort_pairs_device(
         WP_CURRENT_CONTEXT, reinterpret_cast<float*>(keys), reinterpret_cast<int*>(values), n,
         reinterpret_cast<int*>(segment_start_indices), reinterpret_cast<int*>(segment_end_indices), num_segments
     );
@@ -593,7 +535,7 @@ void wp_segmented_sort_pairs_float_device(
 // segment_indices is an array of length num_segments + 1, where segment_indices[i] is the index of the first element in
 // the i-th segment The end of a segment is given by segment_indices[i+1]
 // https://nvidia.github.io/cccl/unstable/cub/api/structcub_1_1DeviceSegmentedSort.html#a-simple-example
-void segmented_sort_pairs_device(
+bool segmented_sort_pairs_device(
     void* context, int* keys, int* values, int n, int* segment_start_indices, int* segment_end_indices, int num_segments
 )
 {
@@ -608,13 +550,11 @@ void segmented_sort_pairs_device(
         = segmented_sort_temp_size(WP_CURRENT_CONTEXT, n, num_segments, segment_start_indices, segment_end_indices);
 
     TempBuffer temp;
-    if (!acquire_temp_buffer(temp_size, temp)) {
-        wp::set_error_string("Warp sort error: Failed to acquire segmented sort buffer");
-        return;
-    }
+    if (!temp_size || !acquire_temp_buffer(temp_size, temp))
+        return false;
 
     // sort
-    check_cuda(
+    const bool success = check_cuda(
         cub::DeviceSegmentedRadixSort::SortPairs(
             temp.mem, temp.size, d_keys, d_values, n, num_segments, segment_offsets.first, segment_offsets.second, 0,
             32, stream
@@ -623,14 +563,13 @@ void segmented_sort_pairs_device(
 
     release_temp_buffer(temp);
 
-    if (d_keys.Current() != keys)
-        wp_memcpy_d2d(WP_CURRENT_CONTEXT, keys, d_keys.Current(), sizeof(int) * n);
-
-    if (d_values.Current() != values)
-        wp_memcpy_d2d(WP_CURRENT_CONTEXT, values, d_values.Current(), sizeof(int) * n);
+    return success
+        && (d_keys.Current() == keys || wp_memcpy_d2d(WP_CURRENT_CONTEXT, keys, d_keys.Current(), sizeof(int) * n))
+        && (d_values.Current() == values
+            || wp_memcpy_d2d(WP_CURRENT_CONTEXT, values, d_values.Current(), sizeof(int) * n));
 }
 
-void wp_segmented_sort_pairs_int_device(
+bool wp_segmented_sort_pairs_int_device(
     uint64_t keys,
     uint64_t values,
     int n,
@@ -642,7 +581,7 @@ void wp_segmented_sort_pairs_int_device(
     apic_capture_segmented_sort_device(
         keys, values, n, segment_start_indices, segment_end_indices, num_segments, APIC_TYPE_INT32
     );
-    segmented_sort_pairs_device(
+    return segmented_sort_pairs_device(
         WP_CURRENT_CONTEXT, reinterpret_cast<int*>(keys), reinterpret_cast<int*>(values), n,
         reinterpret_cast<int*>(segment_start_indices), reinterpret_cast<int*>(segment_end_indices), num_segments
     );

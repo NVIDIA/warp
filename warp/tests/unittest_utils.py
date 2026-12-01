@@ -314,6 +314,68 @@ def get_selected_cuda_test_devices_with_mempool(mode: str | None = None):
     return [d for d in get_selected_cuda_test_devices(mode) if d.is_mempool_supported]
 
 
+def _require_limited_native_pool(test, device):
+    """Skip ``test`` unless ``device`` supports the bounded pools of :func:`_limited_native_pool`.
+
+    Call this before :func:`run_test_in_subprocess`, so that the skip is reported by the parent.
+    """
+    if not device.is_mempool_supported:
+        test.skipTest("CUDA memory pools are not supported")
+    if wp._src.context.runtime.driver_version < (13, 0):
+        test.skipTest("Limited-size CUDA memory pools require driver 13.0")
+
+
+@contextlib.contextmanager
+def _limited_native_pool(test, device, max_bytes):
+    """Replace the device's current CUDA memory pool with one limited to ``max_bytes`` bytes.
+
+    Stream-ordered allocations, by Warp's memory-pool allocator and by native scratch
+    allocations, then fail once the bounded pool is full. The original pool is restored
+    on exit.
+    """
+    _require_limited_native_pool(test, device)
+
+    class PoolProps(ctypes.Structure):
+        # CUmemPoolProps
+        _fields_ = (
+            ("alloc_type", ctypes.c_int),
+            ("handle_types", ctypes.c_int),
+            ("location_type", ctypes.c_int),
+            ("location_id", ctypes.c_int),
+            ("win32_security_attributes", ctypes.c_void_p),
+            ("max_size", ctypes.c_size_t),
+            ("usage", ctypes.c_ushort),
+            ("reserved", ctypes.c_ubyte * 54),
+        )
+
+    driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+    driver.cuDeviceGet.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    driver.cuDeviceGetMemPool.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    driver.cuDeviceSetMemPool.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    driver.cuMemPoolCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(PoolProps)]
+    driver.cuMemPoolDestroy.argtypes = [ctypes.c_void_p]
+    cu_device = ctypes.c_int()
+    original = ctypes.c_void_p()
+    pool = ctypes.c_void_p()
+    test.assertEqual(driver.cuDeviceGet(ctypes.byref(cu_device), device.ordinal), 0)
+    test.assertEqual(driver.cuDeviceGetMemPool(ctypes.byref(original), cu_device), 0)
+    # CU_MEM_ALLOCATION_TYPE_PINNED on CU_MEM_LOCATION_TYPE_DEVICE
+    props = PoolProps(alloc_type=1, location_type=1, location_id=cu_device.value, max_size=max_bytes)
+    test.assertEqual(driver.cuMemPoolCreate(ctypes.byref(pool), ctypes.byref(props)), 0)
+    try:
+        wp.synchronize_device(device)
+        test.assertEqual(driver.cuDeviceSetMemPool(cu_device, pool), 0)
+        try:
+            yield
+        finally:
+            try:
+                wp.synchronize_device(device)
+            finally:
+                test.assertEqual(driver.cuDeviceSetMemPool(cu_device, original), 0)
+    finally:
+        test.assertEqual(driver.cuMemPoolDestroy(pool), 0)
+
+
 class StreamCapture:
     def __init__(self, stream_name):
         self.stream_name = stream_name  # 'stdout' or 'stderr'

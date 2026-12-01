@@ -1028,7 +1028,7 @@ def _bsr_try_native_compress_inplace(src: BsrMatrix, prune_numerical_zeros: bool
     zero_value_mask = _zero_value_masks.get(src.scalar_type, 0) if prune_numerical_zeros else 0
     _bsr_track_native_compress(src, scalar_values, compact)
     with wp.ScopedDevice(src.device):
-        native_func(
+        succeeded = native_func(
             src.nrow,
             src.ncol,
             src.block_size,
@@ -1044,6 +1044,8 @@ def _bsr_try_native_compress_inplace(src: BsrMatrix, prune_numerical_zeros: bool
             ctypes.c_void_p(scalar_values.ptr),
             True,  # compress_values
         )
+        if src.device.is_cuda and not succeeded:
+            raise RuntimeError(f"BSR compression failed: {runtime.get_error_string()}")
 
     return None
 
@@ -1088,7 +1090,7 @@ def _bsr_try_native_compress_indices_inplace(
 
     _bsr_track_native_compress(src, values_to_prune, compact)
     with wp.ScopedDevice(src.device):
-        native_func(
+        succeeded = native_func(
             src.nrow,
             src.ncol,
             block_size,
@@ -1104,6 +1106,8 @@ def _bsr_try_native_compress_indices_inplace(
             _optional_ctypes_pointer(values_to_prune, ctype=ctypes.c_int32),
             False,  # compress_values
         )
+        if src.device.is_cuda and not succeeded:
+            raise RuntimeError(f"BSR index compression failed: {runtime.get_error_string()}")
 
     return None
 
@@ -1195,7 +1199,7 @@ def _bsr_set_from_triplets_native(
     scalar_size = type_size_in_bytes(dest.scalar_type) if values is not None else 0
 
     with wp.ScopedDevice(device):
-        native_func(
+        succeeded = native_func(
             dest.block_size,
             scalar_size,
             dest.nrow,
@@ -1213,6 +1217,8 @@ def _bsr_set_from_triplets_native(
             _optional_ctypes_pointer(dest_row_counts, ctype=ctypes.c_int32),
             ctypes.cast(dest_columns.ptr, ctypes.POINTER(ctypes.c_int32)),
         )
+        if device.is_cuda and not succeeded:
+            raise RuntimeError(f"BSR construction failed: {runtime.get_error_string()}")
 
 
 @wp.kernel(module="unique")
@@ -2999,7 +3005,7 @@ def bsr_set_transpose(
         with wp.ScopedDevice(dest.device):
             if restore_capacity is not None:
                 wp.copy(dest=dest.offsets, src=restore_capacity, count=dest.nrow + 1)
-            native_func(
+            succeeded = native_func(
                 src.nrow,
                 src.ncol,
                 nnz,
@@ -3012,6 +3018,8 @@ def bsr_set_transpose(
                 ctypes.cast(block_index_map.ptr, ctypes.POINTER(ctypes.c_int32)),
                 ctypes.cast(status.ptr, ctypes.POINTER(ctypes.c_int32)),
             )
+            if dest.device.is_cuda and not succeeded:
+                raise RuntimeError(f"BSR transpose failed: {runtime.get_error_string()}")
 
         wp.launch(
             _bsr_transpose_values,
@@ -3082,7 +3090,7 @@ def bsr_set_transpose(
                 _mark_apic_deferred_nnz_update(dest, apic_capture)
 
         with wp.ScopedDevice(dest.device):
-            native_func(
+            succeeded = native_func(
                 src.nrow,
                 src.ncol,
                 nnz,
@@ -3095,6 +3103,8 @@ def bsr_set_transpose(
                 ctypes.cast(block_index_map.ptr, ctypes.POINTER(ctypes.c_int32)),
                 None,  # status
             )
+            if dest.device.is_cuda and not succeeded:
+                raise RuntimeError(f"BSR transpose failed: {runtime.get_error_string()}")
 
             _bsr_set_compact_row_counts(dest)
 

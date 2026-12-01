@@ -591,8 +591,10 @@ CUDA_CALLABLE inline bvh_query_t bvh_query(uint64_t id, const vec3& lower, const
 
     query.bvh = bvh;
 
-    query.stack[0] = root == -1 ? *bvh.root : root;
-    query.count = 1;
+    if (bvh.num_items > 0) {
+        query.stack[0] = root == -1 ? *bvh.root : root;
+        query.count = 1;
+    }
     query.input_lower = lower;
     query.input_upper = upper;
 
@@ -792,7 +794,7 @@ void reorder_top_down_bvh(BVH& bvh_host);
 
 #if WP_ENABLE_CUDA
 
-void bvh_create_device(
+bool bvh_create_device(
     void* context,
     vec3* lowers,
     vec3* uppers,

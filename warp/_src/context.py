@@ -7385,6 +7385,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
+            self.core.wp_array_sum_double_device.restype = ctypes.c_bool
             self.core.wp_array_sum_float_device.argtypes = [
                 ctypes.c_uint64,
                 ctypes.c_uint64,
@@ -7392,6 +7393,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
+            self.core.wp_array_sum_float_device.restype = ctypes.c_bool
 
             self.core.wp_array_inner_double_host.argtypes = [
                 ctypes.c_uint64,
@@ -7420,6 +7422,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
+            self.core.wp_array_inner_double_device.restype = ctypes.c_bool
             self.core.wp_array_inner_float_device.argtypes = [
                 ctypes.c_uint64,
                 ctypes.c_uint64,
@@ -7429,6 +7432,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
+            self.core.wp_array_inner_float_device.restype = ctypes.c_bool
 
             self.core.wp_array_scan_int_host.argtypes = [
                 ctypes.c_uint64,
@@ -7556,7 +7560,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
-            self.core.wp_radix_sort_pairs_int_device.restype = None
+            self.core.wp_radix_sort_pairs_int_device.restype = ctypes.c_bool
 
             self.core.wp_radix_sort_pairs_uint_host.argtypes = [
                 ctypes.c_uint64,
@@ -7575,7 +7579,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
-            self.core.wp_radix_sort_pairs_uint_device.restype = None
+            self.core.wp_radix_sort_pairs_uint_device.restype = ctypes.c_bool
 
             self.core.wp_radix_sort_pairs_float_host.argtypes = [
                 ctypes.c_uint64,
@@ -7594,7 +7598,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
-            self.core.wp_radix_sort_pairs_float_device.restype = None
+            self.core.wp_radix_sort_pairs_float_device.restype = ctypes.c_bool
 
             self.core.wp_radix_sort_pairs_double_host.argtypes = [
                 ctypes.c_uint64,
@@ -7613,7 +7617,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
-            self.core.wp_radix_sort_pairs_double_device.restype = None
+            self.core.wp_radix_sort_pairs_double_device.restype = ctypes.c_bool
 
             self.core.wp_radix_sort_pairs_int64_host.argtypes = [
                 ctypes.c_uint64,
@@ -7632,7 +7636,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
-            self.core.wp_radix_sort_pairs_int64_device.restype = None
+            self.core.wp_radix_sort_pairs_int64_device.restype = ctypes.c_bool
 
             self.core.wp_radix_sort_pairs_uint64_host.argtypes = [
                 ctypes.c_uint64,
@@ -7651,7 +7655,7 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
-            self.core.wp_radix_sort_pairs_uint64_device.restype = None
+            self.core.wp_radix_sort_pairs_uint64_device.restype = ctypes.c_bool
 
             self.core.wp_segmented_sort_pairs_int_host.argtypes = [
                 ctypes.c_uint64,
@@ -7670,7 +7674,7 @@ class Runtime:
                 ctypes.c_uint64,
                 ctypes.c_int,
             ]
-            self.core.wp_segmented_sort_pairs_int_device.restype = None
+            self.core.wp_segmented_sort_pairs_int_device.restype = ctypes.c_bool
 
             self.core.wp_segmented_sort_pairs_float_host.argtypes = [
                 ctypes.c_uint64,
@@ -7689,7 +7693,7 @@ class Runtime:
                 ctypes.c_uint64,
                 ctypes.c_int,
             ]
-            self.core.wp_segmented_sort_pairs_float_device.restype = None
+            self.core.wp_segmented_sort_pairs_float_device.restype = ctypes.c_bool
 
             self.core.wp_runlength_encode_int_host.argtypes = [
                 ctypes.c_uint64,
@@ -7705,6 +7709,7 @@ class Runtime:
                 ctypes.c_uint64,
                 ctypes.c_int,
             ]
+            self.core.wp_runlength_encode_int_device.restype = ctypes.c_bool
 
             # Deterministic mode: sort scatter records and apply
             # component-wise segmented reduction for scalar/composite values.
@@ -8058,7 +8063,7 @@ class Runtime:
                 ctypes.c_char_p,
                 ctypes.c_void_p,
             ]
-            self.core.wp_volume_rebuild_from_tiles_device.restype = None
+            self.core.wp_volume_rebuild_from_tiles_device.restype = ctypes.c_bool
             self.core.wp_volume_index_rebuild_from_tiles_device.argtypes = [
                 ctypes.c_uint64,
                 ctypes.c_void_p,
@@ -8069,7 +8074,7 @@ class Runtime:
                 ctypes.c_bool,
                 ctypes.c_void_p,
             ]
-            self.core.wp_volume_index_rebuild_from_tiles_device.restype = None
+            self.core.wp_volume_index_rebuild_from_tiles_device.restype = ctypes.c_bool
             self.core.wp_volume_rebuild_from_active_voxels_device.argtypes = [
                 ctypes.c_uint64,
                 ctypes.c_void_p,
@@ -8080,7 +8085,7 @@ class Runtime:
                 ctypes.c_bool,
                 ctypes.c_void_p,
             ]
-            self.core.wp_volume_rebuild_from_active_voxels_device.restype = None
+            self.core.wp_volume_rebuild_from_active_voxels_device.restype = ctypes.c_bool
 
             self.core.wp_volume_get_buffer_info.argtypes = [
                 ctypes.c_uint64,
@@ -8235,6 +8240,7 @@ class Runtime:
             ]
 
             self.core.wp_bsr_matrix_from_triplets_host.argtypes = bsr_matrix_from_triplets_argtypes
+            self.core.wp_bsr_matrix_from_triplets_device.restype = ctypes.c_bool
             self.core.wp_bsr_matrix_from_triplets_device.argtypes = bsr_matrix_from_triplets_argtypes
 
             bsr_transpose_argtypes = [
@@ -8251,6 +8257,7 @@ class Runtime:
                 ctypes.POINTER(ctypes.c_int),  # status
             ]
             self.core.wp_bsr_transpose_host.argtypes = bsr_transpose_argtypes
+            self.core.wp_bsr_transpose_device.restype = ctypes.c_bool
             self.core.wp_bsr_transpose_device.argtypes = bsr_transpose_argtypes
 
             bsr_compress_inplace_argtypes = [
@@ -8270,6 +8277,7 @@ class Runtime:
                 ctypes.c_bool,  # compress_values
             ]
             self.core.wp_bsr_compress_inplace_host.argtypes = bsr_compress_inplace_argtypes
+            self.core.wp_bsr_compress_inplace_device.restype = ctypes.c_bool
             self.core.wp_bsr_compress_inplace_device.argtypes = bsr_compress_inplace_argtypes
 
             self.core.wp_is_cuda_enabled.argtypes = None
@@ -13846,6 +13854,7 @@ def capture_begin(
 
     # Attach APIC capture state if recording
     if apic_capture is not None:
+        apic_capture._cuda_capture_id = capture_id
         graph.apic = True
         graph.apic_state = apic_capture.apic_state
         graph._apic_capture = apic_capture
@@ -13904,6 +13913,8 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
         runtime._apic_graph = None
 
     if not result:
+        # Native failure cleanup already releases any unpublished capture graph.
+        graph.graph = None
         # A concrete error should've already been reported, so we don't need to go into details here
         raise RuntimeError(f"CUDA graph capture failed. {runtime.get_error_string()}")
 
@@ -14193,6 +14204,14 @@ def capture_if(
     support a :class:`Graph` from :func:`capture_load`. :func:`capture_save` rejects a CPU graph that records a
     :class:`Graph` branch.
 
+    With CUDA memory pools enabled, arrays created in a callback body receive persistent backing at capture
+    time. The backing is retained until both the array and its owning graph are released; it is reused on
+    every replay. Separately captured :class:`Graph` bodies must not contain memory allocation nodes.
+
+    CUDA conditional bodies cannot copy to or from pageable host memory. In particular, :meth:`warp.array.fill_`
+    values larger than 3968 bytes require unsupported staging and are rejected during conditional capture.
+    Such fills remain supported in a top-level capture.
+
     Args:
         condition: Warp array holding the condition value.
         on_true: A callback function or :class:`Graph` to execute if the condition is True.
@@ -14426,6 +14445,8 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
     :func:`capture_while`. CUDA captures with ``apic=True`` do not yet support a :class:`Graph` loop body, and
     CPU captures do not yet support a :class:`Graph` from :func:`capture_load`. :func:`capture_save` rejects a
     CPU graph that records a :class:`Graph` loop body.
+
+    CUDA callback-body allocations follow the persistent backing and lifetime rules of :func:`capture_if`.
 
     Args:
         condition: Warp array holding the condition value.
