@@ -374,6 +374,28 @@ def test_constraint_equality_sphere(test, device):
         test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-3)
 
 
+def test_constraint_tight_tolerance_keeps_multipliers(test, device):
+    """A tight tolerance converges without escalating the penalty, with exact multipliers.
+
+    The tolerance, 1e-5, is near float32's limit for |p|² - 1; the exact multipliers are
+    (|t| - 1) / 2. Regressions: multipliers updated with a penalty grown after the inner solve oscillate and grow,
+    driving the penalty to its cap; a step test on cost differences alone stalls the inner solves
+    once objective and constraint balance (the cost cannot resolve their progress).
+    """
+    rng = np.random.default_rng(14)
+    targets = rng.normal(size=(256, 3)) * 2.0
+    problem, s, _ = _point_problem(device, targets)
+    problem.add_constraint(on_unit_sphere, [(s, [0])], 1, jacobian=on_unit_sphere_jacobian)
+    solver = ls.ConstrainedSolver(constraint_tolerance=1e-5)
+    result = solver.solve(problem)
+    test.assertTrue((result.status.numpy() == 1).all())
+    test.assertLess(result.violation.numpy().max(), 1e-5)
+    test.assertLessEqual(problem._workspace.al.penalty.numpy().max(), 1e3)
+    multipliers = problem.constraints[0].multipliers.numpy()[:, 0, 0]
+    test.assertLess(np.abs(multipliers - (np.linalg.norm(targets, axis=1) - 1) / 2).max(), 1e-2)
+    test.assertLessEqual(result.outer_iterations.numpy().max(), 10)
+
+
 def test_constraint_inequality_half_space(test, device):
     """n·x <= b: targets beyond the plane project onto it; targets inside stay put."""
     rng = np.random.default_rng(9)
@@ -415,6 +437,145 @@ def test_constraint_on_a_lie_group_state(test, device):
     test.assertLess(np.abs(solved[:, :2, 3] - targets[:, :2, 3]).max(), 1e-3)
 
 
+# ---------------------------------------------------------------------------------------------
+# Box bounds, shared data, warm starts, graph capture
+# ---------------------------------------------------------------------------------------------
+
+
+@wp.func
+def sum_to_two(p: wp.vec2):
+    """Return the residual 10 (p0 + p1 - 2): the components should sum to 2."""
+    return vec1(10.0 * (p[0] + p[1] - 2.0))
+
+
+def test_box_bounds_clamp_priors(test, device):
+    """Priors pulling vector states out of their box stop at the bound.
+
+    Free components follow the prior (vec3 states with per-component bounds, scalar states with
+    per-state bounds) to float32 precision, though the clamped components keep most of the cost:
+    the step test sums the cost reduction item by item.
+    """
+    rng = np.random.default_rng(10)
+    E = 32
+    targets = rng.uniform(-2.0, 2.0, size=(E, 4, 3))
+    x = wp.zeros((E, 4), dtype=wp.vec3, device=device)
+    scalars = wp.zeros((E, 4), dtype=float, device=device)
+    lower, upper = np.array([-1.0, -0.5, -np.inf]), np.array([1.0, 0.5, 0.25])
+    scalar_upper = np.array([0.1, 0.2, 0.3, 0.4])
+    problem = ls.Problem(E)
+    s = problem.add_states(x, ls.Manifold.VECTOR, lower=lower, upper=upper)
+    v = problem.add_states(scalars, ls.Manifold.VECTOR, upper=scalar_upper)
+    problem.add_prior(s, wp.array(targets.astype(np.float32), dtype=wp.vec3, device=device))
+    problem.add_prior(v, wp.array(targets[:, :, 0].astype(np.float32), dtype=float, device=device))
+    ls.Solver(max_iterations=40).solve(problem)
+    solved = x.numpy()
+    test.assertTrue(np.all(solved >= lower.astype(np.float32)) and np.all(solved <= upper.astype(np.float32)))
+    test.assertLess(np.abs(solved - np.clip(targets, lower, upper)).max(), 1e-4)
+    test.assertLess(np.abs(scalars.numpy() - np.minimum(targets[:, :, 0], scalar_upper)).max(), 1e-4)
+
+
+def test_box_bounds_hold_a_coupled_component(test, device):
+    """A bound that holds one component moves the optimum of the other.
+
+    Minimizing 100 (p0 + p1 - 2)² + |p|² with p0 <= 0.2 gives p0 = 0.2, p1 = 180 / 101.
+    """
+    E = 8
+    p = wp.zeros((E, 1), dtype=wp.vec2, device=device)
+    problem = ls.Problem(E)
+    s = problem.add_states(p, ls.Manifold.VECTOR, upper=[0.2, np.inf])
+    problem.add_prior(s, wp.zeros((E, 1), dtype=wp.vec2, device=device))
+    problem.add_custom(sum_to_two, [(s, [0])], 1)
+    ls.Solver(max_iterations=50).solve(problem)
+    test.assertLess(np.abs(p.numpy()[:, 0] - [0.2, 180.0 / 101.0]).max(), 1e-4)
+    with test.assertRaises(ValueError):  # Lie groups take constraints, not box bounds
+        ls.Problem(1).add_states(wp.zeros((1, 1), dtype=wp.mat33, device=device), ls.Manifold.SO3, upper=1.0)
+    with test.assertRaises(ValueError):
+        ls.Problem(1).add_states(wp.zeros((1, 2), dtype=float, device=device), lower=1.0, upper=0.0)
+
+
+@wp.func
+def offset_from(p: wp.vec3, anchor: wp.vec3):
+    """Return p - anchor."""
+    return p - anchor
+
+
+@wp.func
+def offset_from_jacobian(p: wp.vec3, anchor: wp.vec3):
+    """Return d(p - anchor)/dp = I."""
+    return wp.identity(3, dtype=float)
+
+
+def test_shared_data(test, device):
+    """Per-factor data given once, (factors,), equals the same data repeated per environment."""
+    rng = np.random.default_rng(11)
+    E, F = 16, 5
+    anchors = rng.normal(size=(F, 3)).astype(np.float32)
+    results = []
+    for data in (
+        wp.array(anchors, dtype=wp.vec3, device=device),
+        wp.array(np.broadcast_to(anchors, (E, F, 3)).copy(), dtype=wp.vec3, device=device),
+    ):
+        x = wp.zeros((E, 1), dtype=wp.vec3, device=device)
+        problem = ls.Problem(E)
+        s = problem.add_states(x, ls.Manifold.VECTOR)
+        problem.add_custom(offset_from, [(s, np.zeros(F, dtype=int))], 3, data=data, jacobian=offset_from_jacobian)
+        ls.Solver(method="gauss_newton").solve(problem)  # linear, analytic Jacobian: one exact step
+        results.append(x.numpy()[:, 0])
+    test.assertLess(np.abs(results[0] - anchors.mean(axis=0)).max(), 1e-5)
+    test.assertLess(np.abs(results[0] - results[1]).max(), 1e-6)
+
+
+def test_constrained_warm_start(test, device):
+    """A warm-started solve from a solution keeps its multipliers and is feasible in one outer iteration.
+
+    A cold one restarts from zero multipliers and needs more. (The default tolerance: far tighter
+    ones reach float32's limit, where the penalty escalates and the multipliers become noise.)
+    """
+    rng = np.random.default_rng(12)
+    targets = rng.normal(size=(32, 3)) * 2.0
+    outer = {}
+    for warm in (True, False):
+        problem, s, _ = _point_problem(device, targets)
+        problem.add_constraint(on_unit_sphere, [(s, [0])], 1, jacobian=on_unit_sphere_jacobian)
+        solver = ls.ConstrainedSolver(warm_start=warm)
+        first = solver.solve(problem)
+        test.assertTrue((first.status.numpy() == 1).all())
+        test.assertTrue((first.iterations.numpy() >= first.outer_iterations.numpy()).all())
+        again = solver.solve(problem)
+        test.assertTrue((again.status.numpy() == 1).all())
+        outer[warm] = again.outer_iterations.numpy()
+    test.assertEqual(np.median(outer[True]), 1)
+    test.assertLess(outer[True].mean(), outer[False].mean())
+
+
+def test_graph_capture(test, device):
+    """After one solve, converging solves can be captured in a graph and replayed.
+
+    Their loops become conditional graph nodes: an unconstrained pose graph and a constrained
+    problem match direct solves.
+    """
+    if not wp.is_conditional_graph_supported():
+        test.skipTest("conditional graph nodes need CUDA 12.4+")
+    rng = np.random.default_rng(13)
+    targets = rng.normal(size=(32, 3)) * 2.0
+    cases = []
+    problem, x, _ = _chain_problem(ls.Manifold.SE3, 8, 6, rng, 0.3, device)
+    cases.append((problem, x, ls.Solver(max_iterations=30)))
+    problem, _, p = _point_problem(device, targets)
+    problem.add_constraint(on_unit_sphere, [(problem.state_batches[0], [0])], 1)
+    cases.append((problem, p, ls.ConstrainedSolver(constraint_tolerance=1e-5)))
+    for problem, states, solver in cases:
+        start = wp.clone(states)
+        solver.solve(problem)
+        direct = states.numpy()
+        wp.copy(states, start)
+        with wp.ScopedCapture(device) as capture:
+            solver.solve(problem)
+        wp.copy(states, start)
+        wp.capture_launch(capture.graph)
+        test.assertLess(np.abs(states.numpy() - direct).max(), 1e-5)
+
+
 devices = get_cuda_test_devices() if HAVE_CUNLSDX else []
 
 
@@ -432,8 +593,14 @@ for _name, _func in [
     ("test_custom_two_slots_of_two_kinds", test_custom_two_slots_of_two_kinds),
     ("test_custom_factor_with_huber", test_custom_factor_with_huber),
     ("test_constraint_equality_sphere", test_constraint_equality_sphere),
+    ("test_constraint_tight_tolerance_keeps_multipliers", test_constraint_tight_tolerance_keeps_multipliers),
     ("test_constraint_inequality_half_space", test_constraint_inequality_half_space),
     ("test_constraint_on_a_lie_group_state", test_constraint_on_a_lie_group_state),
+    ("test_box_bounds_clamp_priors", test_box_bounds_clamp_priors),
+    ("test_box_bounds_hold_a_coupled_component", test_box_bounds_hold_a_coupled_component),
+    ("test_shared_data", test_shared_data),
+    ("test_constrained_warm_start", test_constrained_warm_start),
+    ("test_graph_capture", test_graph_capture),
 ]:
     add_function_test(TestLeastSquares, _name, _func, devices=devices)
 

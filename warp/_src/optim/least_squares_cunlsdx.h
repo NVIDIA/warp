@@ -101,15 +101,22 @@ __device__ inline float damping_entry(float lambda, float diagonal, float min_di
     return cunlsdx::step::DampingEntry(lambda, diagonal, min_diagonal);
 }
 
-/** The LM (gauss_newton = 0) or GN decision on a step: quality, reject (0/1), convergence code. */
+/**
+ * The LM (gauss_newton = 0) or GN decision on a step: quality, reject (0/1), convergence code.
+ * actual_reduction is cost - new_cost summed item by item, gradient_squared and new_gradient_squared
+ * |g|² at x and at x ⊞ δ (see cunlsdx::step::ClassifyLmReduction).
+ */
 __device__ inline void classify_step(
     int gauss_newton,
     float cost,
+    float actual_reduction,
     float new_cost,
     float step_squared,
     float diag_weight,
     float matrix_weight,
     float lambda,
+    float gradient_squared,
+    float new_gradient_squared,
     float state_tolerance,
     float cost_tolerance,
     float relative_reduction_tolerance,
@@ -122,8 +129,13 @@ __device__ inline void classify_step(
     using namespace cunlsdx::step;
     const StepTolerances tol { state_tolerance, cost_tolerance, relative_reduction_tolerance, step_accept_threshold };
     const StepDecision d = gauss_newton
-        ? ClassifyGnStep(cost, new_cost, step_squared, tol)
-        : ClassifyLmStep(cost, new_cost, step_squared, diag_weight, matrix_weight, lambda, tol);
+        ? ClassifyGnReduction(
+              cost, actual_reduction, new_cost, step_squared, gradient_squared, new_gradient_squared, tol
+          )
+        : ClassifyLmReduction(
+              cost, actual_reduction, new_cost, step_squared, diag_weight, matrix_weight, lambda, gradient_squared,
+              new_gradient_squared, tol
+          );
     quality = d.quality;
     reject = d.reject ? 1 : 0;
     converged = d.converged;
