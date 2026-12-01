@@ -76,16 +76,21 @@ Follow Google-style docstrings. Give each new public API a short doctest example
 - In `builtins.py`, use `Args:` and `Returns:` (Google style), not `:param:` and `:returns:` (RST style)
 - Public docstrings state the contract: what callers pass, get, and must do, including dtype, gradient, and size limits. Leave implementation details and design rationale to `design/`.
 
+## Public API
+
+- Name a new public function or type so it autocompletes with its closest sibling: keep the sibling's prefix and append the qualifier, as in `intersect_tri_tri` and `intersect_tri_tri_self`, not `self_intersect_tri_tri`.
+- Name and document a public API by the capability it provides rather than the backend that provides it today, as in `use_graph`, not `use_cuda_graph`.
+- Prefer `Literal` strings for new mode and algorithm parameters, and `enum.IntEnum` for values passed to kernels or native code.
+- Use the `DeviceLike` type annotation (from `warp._src.context`) for `device` parameters. In modules where importing it at runtime would create a circular import, import it under `TYPE_CHECKING`.
+
 ## Codebase Internals
 
 - The native library (`build_lib.py`) statically embeds: NVRTC (CUDA runtime compiler, Linux/Windows only), LLVM/Clang (CPU kernel compiler), and libmathdx (cuBLASDx/cuFFTDx for tile operations, Linux/Windows only).
 - JIT compilation artifacts (`.cpp`/`.cu` from `codegen.py`, `.cubin`/`.ptx`/`.o`) live in a kernel cache directory (see `warp/_src/build.py:init_kernel_cache`).
 - Refer to `warp/examples/` for reference patterns for kernels, launches, and array usage.
 - Always import from `warp` in public-facing code, not `warp._src`. In internal code, import directly from `warp/_src/` modules. Public API is re-exported through `warp/__init__.py`.
-- Put new experimental modules under `warp/experimental/<area>.py` (imported as `warp.experimental.<area>`), not as top-level `warp/<name>_experimental.py` modules. Keep `warp/experimental/__init__.py` free of imports so one experimental module's optional dependencies do not affect `import warp` or the others.
 - `warp._src.utils` imports `warp._src.context` at module level—importing from `utils` in early-loaded modules (e.g., `texture.py`) causes circular imports. Use lazy imports (`from warp._src.utils import ... # noqa: PLC0415` inside functions) when needed.
-- Use the `DeviceLike` type annotation (from `warp._src.context`) for `device` parameters. In modules where importing it at runtime would create a circular import, import it under `TYPE_CHECKING`.
-- Prefer `Literal` strings for new mode and algorithm parameters, and `enum.IntEnum` for values passed to kernels or native code.
 - Native bindings use ctypes; function signatures are registered in `Runtime.__init__` in `warp/_src/context.py`.
 - When changing a builtin's derivative in `warp/native/`, update its overload in `warp/_src/jet.py` to match, and vice versa.
+- When changing a validation check, find every code path that performs the same check, such as a builtin and its type constructor, and route them through one implementation or update them together.
 - Avoid adding `__trap()` to native or generated CUDA code, and avoid tests or benchmarks that trigger one where possible. A trap leaves the CUDA context in a sticky error state, and even a trap in an isolated subprocess can break CUDA work in other processes on the same GPU.
