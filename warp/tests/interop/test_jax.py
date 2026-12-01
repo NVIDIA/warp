@@ -19,6 +19,7 @@ from unittest import mock
 import numpy as np
 
 import warp as wp
+from warp.tests.interop.jax_ffi_utils import cuda_stream_callback
 from warp.tests.unittest_utils import *
 
 # Prevent JAX from preallocating GPU memory before any module-level version checks import it.
@@ -1460,32 +1461,27 @@ def test_ffi_jax_callable_selective_staged_inputs(test, device):
             capture_count += 1
             double_func(a, b)
 
-        def _begin_ext(_inputs, _outputs, _attrs, ctx):
+        def _begin_ext(cuda_stream):
             nonlocal ext_stream
             if ext_active:
                 with wp.ScopedDevice(device):
-                    ext_stream = ctypes.c_void_p(ctx.stream)
+                    ext_stream = ctypes.c_void_p(cuda_stream)
                     # CU_STREAM_CAPTURE_MODE_RELAXED = 2 so cleanup can end an aborted capture from the test thread
                     test.assertEqual(cuda_driver.cuStreamBeginCapture_v2(ext_stream, 2), 0)
 
-        def _end_ext(_inputs, _outputs, _attrs, ctx):
+        def _end_ext(cuda_stream):
             if ext_active:
                 with wp.ScopedDevice(device):
-                    stream_ptr = ctypes.c_void_p(ctx.stream)
+                    stream_ptr = ctypes.c_void_p(cuda_stream)
                     test.assertEqual(cuda_driver.cuStreamEndCapture(stream_ptr, ctypes.byref(ext_graph)), 0)
                     test.assertEqual(
                         cuda_driver.cuGraphInstantiateWithFlags(ctypes.byref(ext_graph_exec), ext_graph, 0), 0
                     )
                     test.assertEqual(cuda_driver.cuGraphLaunch(ext_graph_exec, stream_ptr), 0)
 
-        begin_name = f"test_staged_ex_ext_begin_{device.ordinal}_{id(test)}"
-        end_name = f"test_staged_ex_ext_end_{device.ordinal}_{id(test)}"
-        register_ffi_callback(begin_name, _begin_ext, graph_compatible=False)
-        register_ffi_callback(end_name, _end_ext, graph_compatible=False)
-
         shape_spec = jax.ShapeDtypeStruct((8,), jnp.float32)
-        begin_call = jax.ffi.ffi_call(begin_name, shape_spec, input_output_aliases={0: 0}, has_side_effect=True)
-        end_call = jax.ffi.ffi_call(end_name, shape_spec, input_output_aliases={0: 0}, has_side_effect=True)
+        begin_call = cuda_stream_callback(_begin_ext, shape_spec)
+        end_call = cuda_stream_callback(_end_ext, shape_spec)
         ext_cb = wp.jax_callable(counted_double, graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX)
         run_ext = jax.jit(lambda x: end_call(ext_cb(begin_call(x))[0]))
 
