@@ -3456,10 +3456,12 @@ class ModuleHasher:
         if isinstance(value, int):
             # Preserve bool's distinct type and hash IntEnum and IntFlag as integers.
             value_type = builtins.bool if value_type is builtins.bool else int
-            storage = bytes(ctypes.c_int(value))
+            # Codegen emits 64-bit literals for ints outside the int32 range, so hash the exact value.
+            storage = str(int(value)).encode("utf-8")
         elif isinstance(value, float):
             value_type = float
-            storage = bytes(ctypes.c_float(value))
+            # Codegen emits Python floats as double-precision literals.
+            storage = bytes(ctypes.c_double(value))
         elif isinstance(value, warp._src.types.scalar_and_bool_types):
             if value_type not in warp._src.types.simple_type_codes:
                 # Closure scanning can see subclasses even in branches removed by wp.static().
@@ -3471,8 +3473,11 @@ class ModuleHasher:
             else:
                 storage = bytes(value._type_(value.value))
         elif hasattr(value, "_wp_scalar_type_"):
+            # The type code joins matrix dimensions (2x22 and 22x2 are both "m222"), so add the shape.
             # bfloat16 composite values do not export their storage as a buffer.
-            storage = ctypes.string_at(ctypes.addressof(value), ctypes.sizeof(value))
+            storage = str(value_type._shape_).encode("utf-8") + ctypes.string_at(
+                ctypes.addressof(value), ctypes.sizeof(value)
+            )
         elif warp._src.types.is_native_type(value_type):
             storage = bytes(value)
         else:
