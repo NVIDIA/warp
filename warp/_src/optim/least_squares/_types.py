@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""State manifolds (Manifold and the kinds behind it) and robust losses (RobustLoss)."""
+
+import enum
+from dataclasses import dataclass
+from typing import Any
+
+import warp as wp
+from warp._src.optim.least_squares._build import _builtin, _mat, _vec
+
+# ---------------------------------------------------------------------------------------------
+# Manifolds and losses
+# ---------------------------------------------------------------------------------------------
+
+
+class Manifold(enum.IntEnum):
+    """The kind of a state batch: its storage (``dtype``) and its tangent size."""
+
+    VECTOR = 0  #: float32 or a float32 vector type; tangent its length.
+    SO2 = 1  #: wp.mat22 rotation; tangent 1.
+    SO3 = 2  #: wp.mat33 rotation; tangent 3.
+    SE2 = 3  #: wp.mat33 [R t; 0 1]; tangent 3 ([v, theta]).
+    SE3 = 4  #: wp.mat44 [R t; 0 1]; tangent 6 ([phi, rho]).
+    SIM2 = 5  #: wp.mat33 [R t; 0 1/s]; tangent 4.
+    SIM3 = 6  #: wp.mat44 [R t; 0 1/s]; tangent 7.
+    SL4 = 7  #: wp.mat44 of determinant 1; tangent 15.
+
+
+@dataclass(frozen=True)
+class _Kind:
+    """A manifold with its dtype: tangent size and the cuNLSDx built-ins that act on it."""
+
+    manifold: Manifold
+    dtype: Any
+    tangent: int
+    prior_linearize: Any = None  # groups only
+    prior_residual: Any = None
+    between_linearize: Any = None
+    between_residual: Any = None
+    plus: Any = None
+
+    @property
+    def scalar(self) -> bool:
+        return self.dtype == wp.float32
+
+
+def _group_kind(manifold: Manifold, name: str, dtype: Any, tangent: int) -> _Kind:
+    M, V, low = dtype, _vec(tangent), name.lower()
+    return _Kind(
+        manifold,
+        dtype,
+        tangent,
+        _builtin(
+            f"{low}_prior_linearize",
+            {"x": M, "z": M, "r": wp.ref[V], "J": wp.ref[_mat(tangent, tangent)]},
+            native=f"{name}_prior_linearize",
+        ),
+        _builtin(f"{low}_prior_residual", {"x": M, "z": M}, V, native=f"{name}_prior_residual"),
+        _builtin(
+            f"{low}_between_linearize",
+            {"l": M, "rgt": M, "d": M, "r": wp.ref[V], "J": wp.ref[_mat(tangent, 2 * tangent)]},
+            native=f"{name}_between_linearize",
+        ),
+        _builtin(f"{low}_between_residual", {"l": M, "rgt": M, "d": M}, V, native=f"{name}_between_residual"),
+        _builtin(f"{low}_plus", {"x": M, "delta": V}, M, native=f"{name}_plus"),
+    )
+
+
+_GROUPS = {
+    Manifold.SO2: _group_kind(Manifold.SO2, "SO2", wp.mat22, 1),
+    Manifold.SO3: _group_kind(Manifold.SO3, "SO3", wp.mat33, 3),
+    Manifold.SE2: _group_kind(Manifold.SE2, "SE2", wp.mat33, 3),
+    Manifold.SIM2: _group_kind(Manifold.SIM2, "Sim2", wp.mat33, 4),
+    Manifold.SE3: _group_kind(Manifold.SE3, "SE3", wp.mat44, 6),
+    Manifold.SIM3: _group_kind(Manifold.SIM3, "Sim3", wp.mat44, 7),
+    Manifold.SL4: _group_kind(Manifold.SL4, "SL4", wp.mat44, 15),
+}
+
+
+def _kind(manifold: Manifold, dtype: Any) -> _Kind:
+    manifold = Manifold(manifold)
+    if manifold == Manifold.VECTOR:
+        if dtype == wp.float32:
+            return _Kind(manifold, dtype, 1)
+        if wp.types.type_is_vector(dtype) and dtype._wp_scalar_type_ == wp.float32:
+            return _Kind(manifold, dtype, dtype._length_)
+        raise TypeError(f"Problem.add_states: VECTOR states need float32 or a float32 vector dtype (got {dtype}).")
+    kind = _GROUPS[manifold]
+    if not wp.types.types_equal(dtype, kind.dtype):
+        raise TypeError(
+            f"Problem.add_states: {manifold.name} states are {wp.types.type_repr(kind.dtype)} (got "
+            f"{wp.types.type_repr(dtype)}). Fix: pass a {wp.types.type_repr(kind.dtype)} array."
+        )
+    return kind
+
+
+@dataclass(frozen=True)
+class RobustLoss:
+    """A robust loss rho(s) of the squared residual norm s (cuNLSDx ``loss``).
+
+    Args:
+        kind: ``"trivial"`` (rho = s), ``"huber"`` or ``"cauchy"``.
+        scale: The residual norm where the loss starts to bend.
+    """
+
+    kind: str = "trivial"
+    scale: float = 1.0
+
+    def code(self) -> tuple[int, float, float]:
+        k = self.scale
+        if self.kind == "trivial":
+            return 0, 0.0, 0.0
+        if self.kind == "huber":
+            return 1, k, 0.0
+        if self.kind == "cauchy":
+            return 2, k * k, 1.0 / (k * k)
+        raise ValueError(f"RobustLoss: unknown kind {self.kind!r}. Fix: use 'trivial', 'huber' or 'cauchy'.")

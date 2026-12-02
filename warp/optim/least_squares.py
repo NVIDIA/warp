@@ -4,9 +4,9 @@
 """Batched nonlinear least squares on manifolds (Levenberg-Marquardt, Gauss-Newton, augmented Lagrangian), built on cuNLSDx.
 
 Many problems of one shape, one per environment, are solved at once; each environment's normal
-equations are a small dense system solved with Warp's tile Cholesky. The per-item math comes from
-cuNLSDx, a header-only CUDA library: set ``CUNLSDX_INCLUDE_DIR`` or call
-:func:`set_cunlsdx_include_dir`.
+equations are a small dense system solved with Warp's tile Cholesky. The per-item math and the
+solver's decision rules come from cuNLSDx, a header-only CUDA library shipped with Warp. CUDA
+devices only.
 
 Usage:
     This module must be explicitly imported::
@@ -22,4 +22,3 @@ from warp._src.optim.least_squares import RobustLoss as RobustLoss
 from warp._src.optim.least_squares import Solver as Solver
 from warp._src.optim.least_squares import SolveResult as SolveResult
 from warp._src.optim.least_squares import StateBatch as StateBatch
-from warp._src.optim.least_squares import set_cunlsdx_include_dir as set_cunlsdx_include_dir

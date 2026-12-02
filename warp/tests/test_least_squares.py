@@ -1,13 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests of warp.optim.least_squares (batched LM / GN on manifolds, built on cuNLSDx).
+"""Tests of warp.optim.least_squares (batched LM / GN on manifolds, built on cuNLSDx)."""
 
-They need the cuNLSDx headers: set CUNLSDX_INCLUDE_DIR to the cunlsdx/include directory of a cuNLS
-checkout, otherwise they are skipped.
-"""
-
-import os
 import unittest
 
 import numpy as np
@@ -15,8 +10,6 @@ import numpy as np
 import warp as wp
 import warp.optim.least_squares as ls
 from warp.tests.unittest_utils import *
-
-HAVE_CUNLSDX = os.path.isfile(os.path.join(os.environ.get("CUNLSDX_INCLUDE_DIR", ""), "cunlsdx", "cunlsdx.cuh"))
 
 # ---------------------------------------------------------------------------------------------
 # Group elements in NumPy (float64), in cuNLSDx's storage
@@ -153,7 +146,8 @@ def test_se3_pose_graph(test, device):
             problem.add_between(x, wp.array(meas.astype(np.float32), dtype=wp.mat44, device=device), pairs)
             result = ls.Solver(method=method, max_iterations=30).solve(problem)
             test.assertLess(result.final_cost.numpy().max(), 1e-3)
-            test.assertTrue((result.reason.numpy() > 0).all())  # every environment converged
+            reason = result.reason.numpy()
+            test.assertTrue(((reason >= 2) & (reason <= 5)).all())  # every environment converged
             test.assertLess(np.abs(poses.numpy() - truth)[:, :, :3, 3].max(), 0.1)
 
 
@@ -576,7 +570,7 @@ def test_graph_capture(test, device):
         test.assertLess(np.abs(states.numpy() - direct).max(), 1e-5)
 
 
-devices = get_cuda_test_devices() if HAVE_CUNLSDX else []
+devices = get_cuda_test_devices()
 
 
 class TestLeastSquares(unittest.TestCase):
