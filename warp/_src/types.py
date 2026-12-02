@@ -3260,16 +3260,6 @@ def type_is_array(t: Any) -> builtins.bool:
     return t in array_types
 
 
-def type_is_tuple(t: Any) -> builtins.bool:
-    """Return ``True`` if the type is a Warp tuple type."""
-    return t is tuple_t
-
-
-def type_is_slice(t: Any) -> builtins.bool:
-    """Return ``True`` if the type is a Warp slice type."""
-    return t is slice_t
-
-
 def is_int(x: Any) -> builtins.bool:
     """Return ``True`` if the value is an integer type instance."""
     return type_is_int(type(x))

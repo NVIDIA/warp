@@ -674,44 +674,6 @@ class GraphvizTapeVisitor(TapeVisitor):
         self.graphviz_lines.append(f"{chart_indent}}};\n")
 
 
-class ArrayStatsVisitor(TapeVisitor):
-    ArrayState = namedtuple("ArrayState", ["mean", "std", "min", "max"])
-
-    def __init__(self):
-        self.array_names = {}
-        self.launch_data = {}
-        self.launches = []
-        self.array_value_stats = []
-        self.array_grad_stats = []
-
-    def emit_array_node(self, arr: wp.array, label: str, active_scope_stack: list[str], indent_level: int):
-        if arr.device.is_capturing:
-            raise RuntimeError("Cannot record arrays while graph capturing is active.")
-        self.array_names[arr.ptr] = label
-
-    def emit_kernel_launch_node(
-        self, kernel: wp.Kernel, kernel_launch_id: str, launch_data: dict, rendered: bool, indent_level: int
-    ):
-        self.launch_data[kernel_launch_id] = launch_data
-        self.launches.append(kernel_launch_id)
-        value_stats = {}
-        grad_stats = {}
-        for output in launch_data["outputs"]:
-            if isinstance(output, wp.array):
-                arr_np = output.numpy()
-                value_stats[output.ptr] = self.ArrayState(
-                    mean=arr_np.mean(), std=arr_np.std(), min=arr_np.min(), max=arr_np.max()
-                )
-        for input in launch_data["inputs"]:
-            if isinstance(input, wp.array) and input.requires_grad and input.grad is not None:
-                arr_np = input.grad.numpy()
-                grad_stats[input.ptr] = self.ArrayState(
-                    mean=arr_np.mean(), std=arr_np.std(), min=arr_np.min(), max=arr_np.max()
-                )
-        self.array_value_stats.append(value_stats)
-        self.array_grad_stats.insert(0, grad_stats)
-
-
 Launch = namedtuple(
     "Launch", ["id", "kernel", "dim", "max_blocks", "inputs", "outputs", "device", "block_dim", "metadata"]
 )

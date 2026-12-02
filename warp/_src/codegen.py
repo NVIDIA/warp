@@ -2571,13 +2571,6 @@ class Adjoint:
                     )
 
     # code generation methods
-    def format_template(adj, template, input_vars, output_var):
-        # output var is always the 0th index
-        args = [output_var, *input_vars]
-        s = template.format(*args)
-
-        return s
-
     # generates a list of formatted args
     def format_args(adj, prefix, args, *, call_mode="forward"):
         arg_strs = []

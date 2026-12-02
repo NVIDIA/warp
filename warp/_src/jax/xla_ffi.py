@@ -7,8 +7,6 @@ import threading
 
 import numpy as np
 
-import warp as wp
-
 _xla_data_type_to_constructor = None
 _XLA_DATA_TYPE_TO_CONSTRUCTOR_LOCK = threading.Lock()
 
@@ -614,22 +612,3 @@ def get_device_ordinal_from_callframe(call_frame):
     )
     api.contents.XLA_FFI_DeviceOrdinal_Get(get_device_args)
     return get_device_args.device_ordinal
-
-
-_dtype_from_ffi = {
-    XLA_FFI_DataType.S8: wp.int8,
-    XLA_FFI_DataType.S16: wp.int16,
-    XLA_FFI_DataType.S32: wp.int32,
-    XLA_FFI_DataType.S64: wp.int64,
-    XLA_FFI_DataType.U8: wp.uint8,
-    XLA_FFI_DataType.U16: wp.uint16,
-    XLA_FFI_DataType.U32: wp.uint32,
-    XLA_FFI_DataType.U64: wp.uint64,
-    XLA_FFI_DataType.F16: wp.float16,
-    XLA_FFI_DataType.F32: wp.float32,
-    XLA_FFI_DataType.F64: wp.float64,
-}
-
-
-def dtype_from_ffi(ffi_dtype):
-    return _dtype_from_ffi.get(ffi_dtype)

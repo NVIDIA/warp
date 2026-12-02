@@ -829,10 +829,6 @@ def _bsr_resize(
         )
 
 
-def _bsr_has_compact_row_counts(bsr: BsrMatrix) -> bool:
-    return bsr.row_counts is None
-
-
 def _bsr_ensure_independent_row_counts(bsr: BsrMatrix, preserve_row_counts: bool = True) -> None:
     old_row_counts = bsr.row_counts
     if old_row_counts is not None and old_row_counts.size >= bsr.nrow:

@@ -113,10 +113,6 @@ def _device_to_dlpack(wp_device: warp._src.context.Device) -> DLDevice:
     return dl_device
 
 
-def device_to_dlpack(wp_device) -> DLDevice:
-    return _device_to_dlpack(warp.get_device(wp_device))
-
-
 def dtype_to_dlpack(wp_dtype) -> DLDataType:
     if wp_dtype == warp.bool:
         return (DLDataTypeCode.kDLBool, 8, 1)
@@ -203,21 +199,6 @@ def device_from_dlpack(dl_device):
         return warp._src.context.runtime.cuda_devices[dl_device.device_id]
     else:
         raise RuntimeError(f"Unknown device type from DLPack: {dl_device.device_type.value}")
-
-
-def shape_to_dlpack(shape):
-    a = (ctypes.c_int64 * len(shape))(*shape)
-    return a
-
-
-def strides_to_dlpack(strides, dtype):
-    # convert from byte count to element count
-    ndim = len(strides)
-    a = (ctypes.c_int64 * ndim)()
-    dtype_size = warp._src.types.type_size_in_bytes(dtype)
-    for i in range(ndim):
-        a[i] = strides[i] // dtype_size
-    return a
 
 
 @warp_function

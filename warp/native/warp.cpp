@@ -139,8 +139,6 @@ int wp_init(const char* expected_version)
     return 0;
 }
 
-void wp_shutdown() { }
-
 const char* wp_version() { return WP_VERSION_STRING; }
 
 const char* wp_get_error_string() { return wp::get_error_string(); }

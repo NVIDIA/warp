@@ -6,7 +6,6 @@ from __future__ import annotations
 import contextlib
 import cProfile
 import ctypes
-import gc
 import hashlib
 import operator
 import os
@@ -1802,49 +1801,6 @@ class MeshAdjacency:
             edge = MeshEdge(i0, i1, o, -1, f, -1)
 
         self.edges[key] = edge
-
-
-def mem_report():  # pragma: no cover
-    def _mem_report(tensors, mem_type):
-        """Print the selected tensors of type
-        There are two major storage types in our major concern:
-            - GPU: tensors transferred to CUDA devices
-            - CPU: tensors remaining on the system memory (usually unimportant)
-        Args:
-            - tensors: the tensors of specified type
-            - mem_type: 'CPU' or 'GPU' in current implementation"""
-        total_numel = 0
-        total_mem = 0
-        visited_data = []
-        for tensor in tensors:
-            if tensor.is_sparse:
-                continue
-            # a data_ptr indicates a memory block allocated
-            data_ptr = tensor.storage().data_ptr()
-            if data_ptr in visited_data:
-                continue
-            visited_data.append(data_ptr)
-
-            numel = tensor.storage().size()
-            total_numel += numel
-            element_size = tensor.storage().element_size()
-            mem = numel * element_size / 1024 / 1024  # 32bit=4Byte, MByte
-            total_mem += mem
-        print(f"Type: {mem_type:<4} | Total Tensors: {total_numel:>8} | Used Memory: {total_mem:>8.2f} MB")
-
-    import torch  # noqa: PLC0415
-
-    gc.collect()
-
-    LEN = 65
-    objects = gc.get_objects()
-    # print('%s\t%s\t\t\t%s' %('Element type', 'Size', 'Used MEM(MBytes)') )
-    tensors = [obj for obj in objects if torch.is_tensor(obj)]
-    cuda_tensors = [t for t in tensors if t.is_cuda]
-    host_tensors = [t for t in tensors if not t.is_cuda]
-    _mem_report(cuda_tensors, "GPU")
-    _mem_report(host_tensors, "CPU")
-    print("=" * LEN)
 
 
 class ScopedDevice:

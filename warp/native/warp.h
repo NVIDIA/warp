@@ -41,7 +41,6 @@ struct timing_result_t;
 // this is the core runtime API exposed on the DLL level
 extern "C" {
 WP_API int wp_init(const char* expected_version);
-// WP_API void wp_shutdown();
 
 // get error message from C++
 WP_API const char* wp_get_error_string();
@@ -407,23 +406,6 @@ WP_API bool wp_texture_copy_device(
     unsigned src_pitch,
     unsigned src_height,
     void* stream
-);
-
-WP_API uint64_t wp_marching_cubes_create_device(void* context);
-WP_API void wp_marching_cubes_destroy_device(uint64_t id);
-WP_API int wp_marching_cubes_surface_device(
-    uint64_t id,
-    const float* field,
-    int nx,
-    int ny,
-    int nz,
-    float threshold,
-    wp::vec3* verts,
-    int* triangles,
-    int max_verts,
-    int max_tris,
-    int* out_num_verts,
-    int* out_num_tris
 );
 
 // generic copy supporting non-contiguous arrays

@@ -595,65 +595,6 @@ def copy_depth_frame_tiles(
     output_img[tile, y, x, 0] = -d
 
 
-@wp.kernel
-def copy_rgb_frame_tile(
-    input_img: wp.array(dtype=wp.uint8),
-    offset_x: int,
-    offset_y: int,
-    screen_width: int,
-    screen_height: int,
-    tile_height: int,
-    # outputs
-    output_img: wp.array(dtype=float, ndim=4),
-):
-    tile, x, y = wp.tid()
-    qx = x + offset_x
-    qy = y + offset_y
-    pixel = qy * screen_width + qx
-    # flip vertically (OpenGL coordinates start at bottom)
-    y = tile_height - y - 1
-    if qx >= screen_width or qy >= screen_height:
-        output_img[tile, y, x, 0] = 0.0
-        output_img[tile, y, x, 1] = 0.0
-        output_img[tile, y, x, 2] = 0.0
-        return  # prevent out-of-bounds access
-    pixel *= 3
-    r = float(input_img[pixel + 0])
-    g = float(input_img[pixel + 1])
-    b = float(input_img[pixel + 2])
-    output_img[tile, y, x, 0] = r / 255.0
-    output_img[tile, y, x, 1] = g / 255.0
-    output_img[tile, y, x, 2] = b / 255.0
-
-
-@wp.kernel
-def copy_rgb_frame_tile_uint8(
-    input_img: wp.array(dtype=wp.uint8),
-    offset_x: int,
-    offset_y: int,
-    screen_width: int,
-    screen_height: int,
-    tile_height: int,
-    # outputs
-    output_img: wp.array(dtype=wp.uint8, ndim=4),
-):
-    tile, x, y = wp.tid()
-    qx = x + offset_x
-    qy = y + offset_y
-    pixel = qy * screen_width + qx
-    # flip vertically (OpenGL coordinates start at bottom)
-    y = tile_height - y - 1
-    if qx >= screen_width or qy >= screen_height:
-        output_img[tile, y, x, 0] = wp.uint8(0)
-        output_img[tile, y, x, 1] = wp.uint8(0)
-        output_img[tile, y, x, 2] = wp.uint8(0)
-        return  # prevent out-of-bounds access
-    pixel *= 3
-    output_img[tile, y, x, 0] = input_img[pixel + 0]
-    output_img[tile, y, x, 1] = input_img[pixel + 1]
-    output_img[tile, y, x, 2] = input_img[pixel + 2]
-
-
 def check_gl_error():
     from pyglet import gl  # noqa: PLC0415
 

@@ -415,12 +415,6 @@ class FunctionMetadata:
     def is_empty(self):
         return self.key is None
 
-    def input_is_array(self, i: int):
-        return self.input_dtypes[i] is not None
-
-    def output_is_array(self, i: int):
-        return self.output_dtypes[i] is not None
-
     def update_from_kernel(self, kernel: wp.Kernel, inputs: Sequence):
         self.key = kernel.key
         self.input_labels = [arg.label for arg in kernel.adj.args[: len(inputs)]]

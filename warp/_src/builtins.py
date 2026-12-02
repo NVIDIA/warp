@@ -8636,12 +8636,6 @@ def tile_reduce_value_func(arg_types, arg_values):
     return tile(dtype=a.dtype, shape=(1,))
 
 
-def tile_reduce_dispatch_func(input_types: Mapping[str, type], return_type: Any, args: Mapping[str, Var]):
-    func_args = (args["op"], *args["args"])
-    template_args = ()
-    return (func_args, template_args)
-
-
 add_builtin(
     "tile_reduce",
     input_types={"op": Callable, "a": tile(dtype=Any, shape=tuple[int, ...])},
@@ -8856,12 +8850,6 @@ def tile_scan_inclusive_value_func(arg_types, arg_values):
     return tile(dtype=a.dtype, shape=a.shape)
 
 
-def tile_scan_inclusive_dispatch_func(input_types: Mapping[str, type], return_type: Any, args: Mapping[str, Var]):
-    func_args = (args["a"],)
-    template_args = ()
-    return (func_args, template_args)
-
-
 add_builtin(
     "tile_scan_inclusive",
     input_types={"a": tile(dtype=Scalar, shape=tuple[int, ...])},
@@ -8931,12 +8919,6 @@ def tile_scan_exclusive_value_func(arg_types, arg_values):
     return tile(dtype=a.dtype, shape=a.shape)
 
 
-def tile_scan_exclusive_dispatch_func(input_types: Mapping[str, type], return_type: Any, args: Mapping[str, Var]):
-    func_args = (args["a"],)
-    template_args = ()
-    return (func_args, template_args)
-
-
 add_builtin(
     "tile_scan_exclusive",
     input_types={"a": tile(dtype=Scalar, shape=tuple[int, ...])},
@@ -8988,12 +8970,6 @@ def tile_scan_max_inclusive_value_func(arg_types, arg_values):
         )
 
     return tile(dtype=a.dtype, shape=a.shape)
-
-
-def tile_scan_max_inclusive_dispatch_func(input_types: Mapping[str, type], return_type: Any, args: Mapping[str, Var]):
-    func_args = (args["a"],)
-    template_args = ()
-    return (func_args, template_args)
 
 
 add_builtin(
@@ -9048,12 +9024,6 @@ def tile_scan_min_inclusive_value_func(arg_types, arg_values):
         )
 
     return tile(dtype=a.dtype, shape=a.shape)
-
-
-def tile_scan_min_inclusive_dispatch_func(input_types: Mapping[str, type], return_type: Any, args: Mapping[str, Var]):
-    func_args = (args["a"],)
-    template_args = ()
-    return (func_args, template_args)
 
 
 add_builtin(
