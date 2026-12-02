@@ -344,6 +344,17 @@ regarding any retrieved materials, and assumes no liability for any losses, dama
 legal consequences from your use or inability to use this software or any retrieved materials. Use
 this software and the retrieved materials at your own risk.
 
+### Bundled CUDA Toolkit Components
+
+Pre-built Warp packages statically link the following NVIDIA CUDA Toolkit components into the library
+binaries: NVRTC, the CUDA runtime, nvPTXCompiler, and nvJitLink. Warp's repository and packages also
+include the libdevice bitcode library (`warp/native/libdevice/libdevice.10.bc`). These components are
+governed by the
+[NVIDIA Software License Agreement and CUDA Supplement](https://github.com/NVIDIA/warp/blob/main/licenses/cuda-LICENSE.txt).
+
+Licenses for other third-party code included in Warp are in the
+[licenses](https://github.com/NVIDIA/warp/tree/main/licenses) directory.
+
 ### Optional cuTile Dependencies
 
 The experimental cuTile interoperability module (`warp.experimental.cutile`) relies on optional
