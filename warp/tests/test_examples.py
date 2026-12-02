@@ -365,6 +365,12 @@ add_example_test(
     name="optim.example_quat_shape_align",
     devices=test_devices,
 )
+add_example_test(
+    TestOptimExamples,
+    name="optim.example_least_squares_fit",
+    devices=cuda_test_devices,
+    test_options={"num_channels": 512},
+)
 
 
 class TestTileExamples(unittest.TestCase):
