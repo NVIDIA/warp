@@ -1013,6 +1013,12 @@ def _valid_coord_rows(values, sentinel=-999):
     return values[np.any(values != sentinel, axis=1)]
 
 
+def _assert_no_active_tile_values(volume):
+    # TreeData follows the 672-byte GridData; its three active tile counts start at byte 44.
+    counts = np.frombuffer(volume.array().numpy(), dtype=np.uint32, count=3, offset=672 + 44)
+    np.testing.assert_array_equal(counts, [0, 0, 0])
+
+
 def test_volume_rebuild_tiles(test, device):
     """Verify that masked rebuilds of index and value tile volumes activate exactly the unmasked tiles.
 
@@ -1071,6 +1077,8 @@ def test_volume_rebuild_tiles(test, device):
     value_tiles = wp.full((4, 3), -999, dtype=wp.int32, device=device)
     value_volume.get_tiles(out=value_tiles)
     np.testing.assert_array_equal(_sort_rows(_valid_coord_rows(value_tiles.numpy())), expected_tiles)
+    _assert_no_active_tile_values(index_volume)
+    _assert_no_active_tile_values(value_volume)
 
 
 def test_volume_rebuild_voxels(test, device):
@@ -1109,6 +1117,7 @@ def test_volume_rebuild_voxels(test, device):
     voxels = wp.full((4, 3), -999, dtype=wp.int32, device=device)
     voxel_volume.get_voxels(out=voxels)
     np.testing.assert_array_equal(_sort_rows(_valid_coord_rows(voxels.numpy())), expected_voxels)
+    _assert_no_active_tile_values(voxel_volume)
 
     voxel_size = (0.25, 0.5, 1.0)
     translation = wp.vec3(-1.0, 2.0, -3.0)
