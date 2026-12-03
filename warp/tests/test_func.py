@@ -926,6 +926,48 @@ def f(x: float):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+@wp.func
+def double_return_named_arg(ret: float):
+    return 2.0 * ret
+
+
+@wp.func
+def split_return_named_arg(ret_0: float):
+    return ret_0, 3.0 * ret_0
+
+
+@wp.func_native("return 4.0f * ret;")
+def native_return_named_arg(ret: float) -> float: ...
+
+
+@wp.kernel(module="unique")
+def return_named_arg_kernel(x: wp.array[float], y: wp.array[float]):
+    first, second = split_return_named_arg(x[0])
+    y[0] = double_return_named_arg(first) + second
+
+
+@wp.kernel(module="unique")
+def native_return_named_arg_kernel(x: wp.array[float], y: wp.array[float]):
+    y[0] = native_return_named_arg(x[0])
+
+
+def test_return_named_arg(test, device):
+    x = wp.full(1, 2.0, dtype=float, device=device, requires_grad=True)
+    y = wp.empty_like(x)
+    with wp.Tape() as tape:
+        wp.launch(return_named_arg_kernel, dim=1, inputs=[x, y], device=device)
+    tape.backward(loss=y)
+    np.testing.assert_array_equal(y.numpy(), [10.0])
+    np.testing.assert_array_equal(x.grad.numpy(), [5.0])
+
+
+def test_native_return_named_arg(test, device):
+    x = wp.full(1, 2.0, dtype=float, device=device)
+    y = wp.empty_like(x)
+    wp.launch(native_return_named_arg_kernel, dim=1, inputs=[x, y], device=device)
+    np.testing.assert_array_equal(y.numpy(), [8.0])
+
+
 devices = get_test_devices()
 
 add_kernel_test(TestFunc, kernel=test_overload_func, name="test_overload_func", dim=1, devices=devices)
@@ -949,6 +991,8 @@ add_function_test(
 add_kernel_test(
     TestFunc, kernel=test_return_annotation_none, name="test_return_annotation_none", dim=1, devices=devices
 )
+add_function_test(TestFunc, func=test_return_named_arg, name="test_return_named_arg", devices=devices)
+add_function_test(TestFunc, func=test_native_return_named_arg, name="test_native_return_named_arg", devices=devices)
 add_function_test(TestFunc, func=test_grad, name="test_grad", devices=devices)
 add_function_test(TestFunc, func=test_grad_in_func_grad, name="test_grad_in_func_grad", devices=devices)
 
