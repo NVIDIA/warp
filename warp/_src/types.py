@@ -4307,7 +4307,8 @@ class array(Array[DType, NDim]):
             strides = tuple(strides)
             is_contiguous = strides == contiguous_strides
             if capacity is None:
-                capacity = shape[0] * strides[0]
+                # an empty view addresses no memory, whatever its strides
+                capacity = 0 if size == 0 else shape[0] * strides[0]
 
         self.dtype = dtype
         self.ndim = ndim
