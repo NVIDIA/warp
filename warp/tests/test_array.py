@@ -1074,6 +1074,29 @@ def test_fill_struct(test, device):
     assert_np_equal(a4.numpy(), np.zeros(a4.shape, dtype=nptype))
 
 
+def test_iterate_rows(test, device):
+    """Iterating over a multi-dimensional array yields views along the first dimension and stops after the last one."""
+
+    np_arr = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+    arr = wp.array(np_arr, dtype=float, device=device)
+
+    rows = list(arr)
+    test.assertEqual(len(rows), 2)
+    for row, np_row in zip(rows, np_arr, strict=True):
+        test.assertEqual(row.shape, (3, 4))
+        assert_np_equal(row.numpy(), np_row)
+
+    test.assertEqual(sum(1 for _ in arr[0]), 3)
+    test.assertEqual([r.shape for r in arr[:, 1:]], [(2, 4), (2, 4)])
+
+    with test.assertRaises(IndexError):
+        arr[2]
+    with test.assertRaises(IndexError):
+        arr[-3]
+    with test.assertRaises(IndexError):
+        arr[0, 3]
+
+
 def test_fill_slices(test, device):
     """Test filling and zeroing noncontiguous array slices.
 
@@ -4992,6 +5015,7 @@ add_function_test(TestArray, "test_fill_scalar", test_fill_scalar, devices=devic
 add_function_test(TestArray, "test_fill_vector", test_fill_vector, devices=devices)
 add_function_test(TestArray, "test_fill_matrix", test_fill_matrix, devices=devices)
 add_function_test(TestArray, "test_fill_struct", test_fill_struct, devices=devices)
+add_function_test(TestArray, "test_iterate_rows", test_iterate_rows, devices=devices)
 add_function_test(TestArray, "test_fill_slices", test_fill_slices, devices=devices)
 add_function_test(TestArray, "test_full_scalar", test_full_scalar, devices=devices)
 add_function_test(TestArray, "test_full_vector", test_full_vector, devices=devices)
