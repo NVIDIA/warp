@@ -4683,6 +4683,10 @@ class array(Array[DType, NDim]):
                 # cast stride to int to avoid Numpy int32 overflow when adding to large pointer addresses
                 ptr_offset += int(self.strides[idx]) * start
 
+        # An empty view (e.g. the end-of-dimension slice `arr[:, n:]`) addresses no memory, so it must not report a
+        # capacity that would reach past the parent's buffer from its advanced pointer.
+        empty_view_capacity = 0 if 0 in new_shape else None
+
         # handle grad
         if self.grad is not None:
             new_grad = array(
@@ -4690,6 +4694,7 @@ class array(Array[DType, NDim]):
                 dtype=self.grad.dtype,
                 shape=tuple(new_shape),
                 strides=tuple(new_strides),
+                capacity=empty_view_capacity,
                 device=self.grad.device,
                 pinned=self.grad.pinned,
             )
@@ -4703,6 +4708,7 @@ class array(Array[DType, NDim]):
             dtype=self.dtype,
             shape=tuple(new_shape),
             strides=tuple(new_strides),
+            capacity=empty_view_capacity,
             device=self.device,
             pinned=self.pinned,
             grad=new_grad,
