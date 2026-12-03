@@ -166,7 +166,7 @@ def test_huber_rejects_outliers(test, device):
         problem.add_prior(
             s,
             wp.array(meas.astype(np.float32), dtype=wp.vec3, device=device),
-            indices=np.zeros(K, dtype=int),
+            indices=0,  # every factor pulls state 0
             loss=ls.RobustLoss(kind, 0.1),
         )
         ls.Solver(max_iterations=50).solve(problem)
@@ -200,7 +200,6 @@ def test_argument_checks(test, device):
 # Custom factors (residuals written as Warp functions)
 # ---------------------------------------------------------------------------------------------
 
-mat23 = wp.types.matrix(shape=(2, 3), dtype=float)  # a correspondence: rows a (source), b (target)
 mat36 = wp.types.matrix(shape=(3, 6), dtype=float)
 
 
@@ -210,17 +209,14 @@ def _rotation(X: wp.mat44):
 
 
 @wp.func
-def point_to_point(X: wp.mat44, d: mat23):
+def point_to_point(X: wp.mat44, a: wp.vec3, b: wp.vec3) -> wp.vec3:
     """R = R a + t - b."""
-    a = wp.vec3(d[0, 0], d[0, 1], d[0, 2])
-    b = wp.vec3(d[1, 0], d[1, 1], d[1, 2])
     return _rotation(X) * a + wp.vec3(X[0, 3], X[1, 3], X[2, 3]) - b
 
 
 @wp.func
-def point_to_point_jacobian(X: wp.mat44, d: mat23):
+def point_to_point_jacobian(X: wp.mat44, a: wp.vec3, b: wp.vec3):
     """dr/d[phi, rho] under X Exp(delta): [-R [a]x | R]."""
-    a = wp.vec3(d[0, 0], d[0, 1], d[0, 2])
     R = _rotation(X)
     left = -R * wp.skew(a)
     J = mat36()
@@ -232,7 +228,7 @@ def point_to_point_jacobian(X: wp.mat44, d: mat23):
 
 
 @wp.func
-def body_frame_point(X: wp.mat44, p: wp.vec3, observed: wp.vec3):
+def body_frame_point(X: wp.mat44, p: wp.vec3, observed: wp.vec3) -> wp.vec3:
     """Return the residual of landmark p seen from pose X: Rᵀ (p - t) - observed."""
     return wp.transpose(_rotation(X)) * (p - wp.vec3(X[0, 3], X[1, 3], X[2, 3])) - observed
 
@@ -244,14 +240,14 @@ def test_custom_point_to_point(test, device):
     truth = np.array([_random_element(ls.Manifold.SE3, rng, 1.0) for _ in range(E)])
     a = rng.normal(size=(E, K, 3))
     b = np.einsum("eij,ekj->eki", truth[:, :3, :3], a) + truth[:, None, :3, 3]
-    pairs = wp.array(np.stack([a, b], axis=2).astype(np.float32), dtype=mat23, device=device)
+    a, b = (wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b))
     init = np.array([truth[e] @ _random_element(ls.Manifold.SE3, rng, 0.3) for e in range(E)])
     solutions = {}
     for name, jacobian in (("numeric", None), ("analytic", point_to_point_jacobian)):
         poses = wp.array(init[:, None].astype(np.float32), dtype=wp.mat44, device=device)
         problem = ls.Problem(E)
         x = problem.add_states(poses, ls.Manifold.SE3)
-        problem.add_custom(point_to_point, [(x, np.zeros(K, dtype=int))], 3, data=pairs, jacobian=jacobian)
+        problem.add_custom(point_to_point, (x, 0), data=(a, b), jacobian=jacobian)
         result = ls.Solver(max_iterations=30).solve(problem)
         test.assertLess(result.final_cost.numpy().max(), 1e-8, name)
         solutions[name] = poses.numpy()[:, 0]
@@ -288,7 +284,6 @@ def test_custom_two_slots_of_two_kinds(test, device):
     problem.add_custom(
         body_frame_point,
         [(x, pose_idx), (p, point_idx)],
-        3,
         data=wp.array(obs.astype(np.float32), dtype=wp.vec3, device=device),
     )
     result = ls.Solver(max_iterations=40).solve(problem)
@@ -304,11 +299,11 @@ def test_custom_factor_with_huber(test, device):
     a = rng.normal(size=(E, K, 3))
     b = np.einsum("eij,ekj->eki", truth[:, :3, :3], a) + truth[:, None, :3, 3]
     b[:, 0] += 20.0
-    pairs = wp.array(np.stack([a, b], axis=2).astype(np.float32), dtype=mat23, device=device)
+    a, b = (wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b))
     poses = wp.array(np.tile(np.eye(4), (E, 1, 1, 1)).astype(np.float32), dtype=wp.mat44, device=device)
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
-    problem.add_custom(point_to_point, [(x, np.zeros(K, dtype=int))], 3, data=pairs, loss=ls.RobustLoss("cauchy", 0.1))
+    problem.add_custom(point_to_point, (x, 0), data=(a, b), loss=ls.RobustLoss("cauchy", 0.1))
     ls.Solver(max_iterations=60).solve(problem)
     test.assertLess(np.abs(poses.numpy()[:, 0] - truth)[:, :3, 3].max(), 0.05)
 
@@ -322,9 +317,9 @@ mat13 = wp.types.matrix(shape=(1, 3), dtype=float)
 
 
 @wp.func
-def on_unit_sphere(p: wp.vec3):
+def on_unit_sphere(p: wp.vec3) -> float:
     """Return the constraint value |p|² - 1 (equality)."""
-    return vec1(wp.dot(p, p) - 1.0)
+    return wp.dot(p, p) - 1.0
 
 
 @wp.func
@@ -334,13 +329,13 @@ def on_unit_sphere_jacobian(p: wp.vec3):
 
 
 @wp.func
-def below_plane(p: wp.vec3, plane: wp.vec4):
+def below_plane(p: wp.vec3, plane: wp.vec4) -> vec1:
     """Return the constraint value n·p - b (inequality: n·p <= b)."""
     return vec1(plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] - plane[3])
 
 
 @wp.func
-def pose_on_ground(X: wp.mat44):
+def pose_on_ground(X: wp.mat44) -> vec1:
     """Return the constraint value t_z (equality: the pose's position on the plane z = 0)."""
     return vec1(X[2, 3])
 
@@ -361,7 +356,7 @@ def test_constraint_equality_sphere(test, device):
     expected = targets / np.linalg.norm(targets, axis=1, keepdims=True)
     for jacobian in (None, on_unit_sphere_jacobian):
         problem, s, x = _point_problem(device, targets)
-        problem.add_constraint(on_unit_sphere, [(s, [0])], 1, kind="equality", jacobian=jacobian)
+        problem.add_constraint(on_unit_sphere, (s, 0), kind="equality", jacobian=jacobian)
         result = ls.ConstrainedSolver(constraint_tolerance=1e-5).solve(problem)
         test.assertTrue((result.status.numpy() == 1).all())
         test.assertLess(result.violation.numpy().max(), 1e-5)
@@ -379,7 +374,7 @@ def test_constraint_tight_tolerance_keeps_multipliers(test, device):
     rng = np.random.default_rng(14)
     targets = rng.normal(size=(256, 3)) * 2.0
     problem, s, _ = _point_problem(device, targets)
-    problem.add_constraint(on_unit_sphere, [(s, [0])], 1, jacobian=on_unit_sphere_jacobian)
+    problem.add_constraint(on_unit_sphere, (s, 0), jacobian=on_unit_sphere_jacobian)
     solver = ls.ConstrainedSolver(constraint_tolerance=1e-5)
     result = solver.solve(problem)
     test.assertTrue((result.status.numpy() == 1).all())
@@ -399,9 +394,7 @@ def test_constraint_inequality_half_space(test, device):
     b = np.where(np.arange(E) % 2 == 0, targets[:, 2] - 0.5, targets[:, 2] + 0.5)  # even: active
     plane = np.concatenate([np.tile(normal, (E, 1)), b[:, None]], axis=1)[:, None].astype(np.float32)
     problem, s, x = _point_problem(device, targets)
-    problem.add_constraint(
-        below_plane, [(s, [0])], 1, kind="inequality", data=wp.array(plane, dtype=wp.vec4, device=device)
-    )
+    problem.add_constraint(below_plane, (s, 0), wp.array(plane, dtype=wp.vec4, device=device), kind="inequality")
     result = ls.ConstrainedSolver().solve(problem)
     expected = targets.copy()
     expected[::2, 2] = b[::2]  # projected onto the plane
@@ -419,7 +412,7 @@ def test_constraint_on_a_lie_group_state(test, device):
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
     problem.add_prior(x, wp.array(targets[:, None].astype(np.float32), dtype=wp.mat44, device=device))
-    problem.add_constraint(pose_on_ground, [(x, [0])], 1)
+    problem.add_constraint(pose_on_ground, (x, 0))
     with test.assertRaises(ValueError):  # constraints need the constrained solver
         ls.Solver().solve(problem)
     result = ls.ConstrainedSolver().solve(problem)
@@ -437,9 +430,9 @@ def test_constraint_on_a_lie_group_state(test, device):
 
 
 @wp.func
-def sum_to_two(p: wp.vec2):
+def sum_to_two(p: wp.vec2) -> float:
     """Return the residual 10 (p0 + p1 - 2): the components should sum to 2."""
-    return vec1(10.0 * (p[0] + p[1] - 2.0))
+    return 10.0 * (p[0] + p[1] - 2.0)
 
 
 def test_box_bounds_clamp_priors(test, device):
@@ -478,7 +471,7 @@ def test_box_bounds_hold_a_coupled_component(test, device):
     problem = ls.Problem(E)
     s = problem.add_states(p, ls.Manifold.VECTOR, upper=[0.2, np.inf])
     problem.add_prior(s, wp.zeros((E, 1), dtype=wp.vec2, device=device))
-    problem.add_custom(sum_to_two, [(s, [0])], 1)
+    problem.add_custom(sum_to_two, (s, 0))
     ls.Solver(max_iterations=50).solve(problem)
     test.assertLess(np.abs(p.numpy()[:, 0] - [0.2, 180.0 / 101.0]).max(), 1e-4)
     with test.assertRaises(ValueError):  # Lie groups take constraints, not box bounds
@@ -488,7 +481,7 @@ def test_box_bounds_hold_a_coupled_component(test, device):
 
 
 @wp.func
-def offset_from(p: wp.vec3, anchor: wp.vec3):
+def offset_from(p: wp.vec3, anchor: wp.vec3) -> wp.vec3:
     """Return p - anchor."""
     return p - anchor
 
@@ -512,11 +505,204 @@ def test_shared_data(test, device):
         x = wp.zeros((E, 1), dtype=wp.vec3, device=device)
         problem = ls.Problem(E)
         s = problem.add_states(x, ls.Manifold.VECTOR)
-        problem.add_custom(offset_from, [(s, np.zeros(F, dtype=int))], 3, data=data, jacobian=offset_from_jacobian)
+        problem.add_custom(offset_from, (s, 0), data, jacobian=offset_from_jacobian)
         ls.Solver(method="gauss_newton").solve(problem)  # linear, analytic Jacobian: one exact step
         results.append(x.numpy()[:, 0])
     test.assertLess(np.abs(results[0] - anchors.mean(axis=0)).max(), 1e-5)
     test.assertLess(np.abs(results[0] - results[1]).max(), 1e-6)
+
+
+@wp.struct
+class Anchor:
+    position: wp.vec3
+    weight: float
+
+
+@wp.func
+def weighted_offset(p: wp.vec3, anchor: Anchor, scale: float, shift: wp.vec3) -> wp.vec3:
+    """Return scale * weight * (p - position - shift): three data arrays of three dtypes."""
+    return scale * anchor.weight * (p - anchor.position - shift)
+
+
+def test_custom_data_arrays(test, device):
+    """Data arrays of any dtype (a struct, a float, a vector), shared or per environment, in order."""
+    rng = np.random.default_rng(12)
+    E, F = 8, 6
+    positions = rng.normal(size=(F, 3)).astype(np.float32)
+    weights = rng.uniform(0.5, 2.0, F).astype(np.float32)
+    scales = rng.uniform(0.5, 2.0, F).astype(np.float32)
+    shifts = rng.normal(size=(E, F, 3)).astype(np.float32)
+    host = []
+    for f in range(F):
+        a = Anchor()
+        a.position, a.weight = wp.vec3(*positions[f]), float(weights[f])
+        host.append(a)
+    anchors = wp.array(host, dtype=Anchor, device=device)
+    x = wp.zeros((E, 1), dtype=wp.vec3, device=device)
+    problem = ls.Problem(E)
+    s = problem.add_states(x, ls.Manifold.VECTOR)
+    problem.add_custom(
+        weighted_offset,
+        (s, 0),
+        data=(
+            anchors,  # (factors,): shared
+            wp.array(scales, dtype=float, device=device),  # (factors,): shared
+            wp.array(shifts, dtype=wp.vec3, device=device),  # (environments, factors)
+        ),
+    )
+    ls.Solver(method="gauss_newton").solve(problem)
+    w2 = (weights * scales) ** 2
+    expected = np.einsum("f,efi->ei", w2, positions[None] + shifts) / w2.sum()
+    test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-4)
+
+
+@wp.func
+def untyped_offset(p: wp.vec3, anchor: wp.vec3):
+    """Return p - anchor, without a return type."""
+    return p - anchor
+
+
+def test_custom_argument_checks(test, device):
+    """Clear errors for an untyped residual, mismatched data, non-arrays and slot shapes."""
+    E, F = 2, 3
+    problem = ls.Problem(E)
+    s = problem.add_states(wp.zeros((E, 1), dtype=wp.vec3, device=device), ls.Manifold.VECTOR)
+    x = problem.add_states(wp.zeros((E, 1), dtype=wp.mat44, device=device), ls.Manifold.SE3)
+    anchors = wp.zeros(F, dtype=wp.vec3, device=device)
+    with test.assertRaises(TypeError):  # no return type: the residual dimension is unknown
+        problem.add_custom(untyped_offset, (s, 0), data=anchors)
+    with test.assertRaises(ValueError):  # data arrays of different factor counts
+        problem.add_custom(point_to_point, (x, 0), data=(anchors, wp.zeros(F + 1, dtype=wp.vec3, device=device)))
+    with test.assertRaises(TypeError):  # a NumPy array, not a wp.array
+        problem.add_custom(offset_from, (s, 0), data=np.zeros((F, 3), dtype=np.float32))
+    with test.assertRaises(ValueError):  # more than four data arrays
+        problem.add_custom(offset_from, (s, 0), data=(anchors,) * 5)
+    with test.assertRaises(ValueError):  # an index array whose length is not the factor count
+        problem.add_custom(offset_from, (s, [0, 0]), data=anchors)
+    with test.assertRaises(TypeError):  # a bare batch, not a (batch, index) slot
+        problem.add_custom(offset_from, s, data=anchors)
+    with test.assertRaises(TypeError):  # a residual that is not a @wp.func
+        problem.add_custom(lambda p, a: p - a, (s, 0), data=anchors)
+
+
+# ---------------------------------------------------------------------------------------------
+# Custom manifolds
+# ---------------------------------------------------------------------------------------------
+
+
+@wp.func
+def sphere_plus(x: wp.vec3, delta: wp.vec2) -> wp.vec3:
+    """Move the unit vector x along the sphere: delta in a tangent basis at x, along a great circle."""
+    a = wp.vec3(1.0, 0.0, 0.0)
+    if wp.abs(x[0]) > 0.9:
+        a = wp.vec3(0.0, 1.0, 0.0)
+    b1 = wp.normalize(wp.cross(x, a))
+    b2 = wp.cross(x, b1)
+    v = delta[0] * b1 + delta[1] * b2
+    angle = wp.length(v)
+    if angle < 1.0e-8:
+        return wp.normalize(x + v)
+    return wp.normalize(wp.cos(angle) * x + (wp.sin(angle) / angle) * v)
+
+
+@wp.func
+def quat_plus(q: wp.quat, delta: wp.vec3) -> wp.quat:
+    """Rotate the unit quaternion q by Exp(delta) on the right."""
+    angle = wp.length(delta)
+    if angle < 1.0e-8:
+        return wp.normalize(q * wp.quat(0.5 * delta[0], 0.5 * delta[1], 0.5 * delta[2], 1.0))
+    return q * wp.quat_from_axis_angle(delta / angle, angle)
+
+
+@wp.func
+def rotated_point(q: wp.quat, a: wp.vec3, b: wp.vec3) -> wp.vec3:
+    """Return q a q* - b."""
+    return wp.quat_rotate(q, a) - b
+
+
+SPHERE = ls.CustomManifold(sphere_plus)
+QUATERNION = ls.CustomManifold(quat_plus)
+
+
+@wp.func
+def distance_to_plane(normal: wp.vec3, point: wp.vec3) -> float:
+    """Return n · p: the distance of p to the plane through the origin with unit normal n."""
+    return wp.dot(normal, point)
+
+
+def test_custom_manifold_sphere(test, device):
+    """Plane normals as unit vectors (vec3 storage, tangent 2), fitted to points on each plane."""
+    rng = np.random.default_rng(13)
+    E, K = 64, 10
+    normals = rng.normal(size=(E, 3))
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    basis = np.stack([np.linalg.svd(n[None])[2][1:] for n in normals])  # (E, 2, 3): spans each plane
+    points = np.einsum("ekj,ejd->ekd", rng.normal(size=(E, K, 2)), basis)
+    start = normals + rng.normal(size=(E, 3)) * 0.3
+    start /= np.linalg.norm(start, axis=1, keepdims=True)
+    x = wp.array(start[:, None].astype(np.float32), dtype=wp.vec3, device=device)
+    problem = ls.Problem(E)
+    s = problem.add_states(x, SPHERE)
+    test.assertEqual(s.tangent, 2)
+    problem.add_custom(distance_to_plane, (s, 0), wp.array(points.astype(np.float32), dtype=wp.vec3, device=device))
+    ls.Solver(max_iterations=30).solve(problem)
+    solved = x.numpy()[:, 0]
+    test.assertLess(np.abs(np.linalg.norm(solved, axis=1) - 1.0).max(), 1e-5)  # stays on the sphere
+    test.assertLess((1.0 - np.abs(np.sum(solved * normals, axis=1))).max(), 1e-6)  # n and -n: one plane
+
+
+def test_custom_manifold_quaternion(test, device):
+    """Unit quaternions (wp.quat, tangent 3) aligning point sets: recover each rotation."""
+    rng = np.random.default_rng(14)
+    E, K = 32, 8
+    truth = rng.normal(size=(E, 4))
+    truth /= np.linalg.norm(truth, axis=1, keepdims=True)  # (x, y, z, w)
+
+    def matrix(q):
+        x, y, z, w = q
+        return np.array(
+            [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+            ]
+        )
+
+    a = rng.normal(size=(E, K, 3))
+    b = np.stack([a[e] @ matrix(truth[e]).T for e in range(E)])
+    q = wp.array(np.tile([0.0, 0.0, 0.0, 1.0], (E, 1, 1)).astype(np.float32), dtype=wp.quat, device=device)
+    problem = ls.Problem(E)
+    s = problem.add_states(q, QUATERNION)
+    problem.add_custom(
+        rotated_point,
+        (s, 0),
+        data=tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b)),
+    )
+    ls.Solver(max_iterations=40).solve(problem)
+    solved = q.numpy()[:, 0]
+    test.assertLess(np.abs(np.linalg.norm(solved, axis=1) - 1.0).max(), 1e-5)
+    test.assertLess((1.0 - np.abs(np.sum(solved * truth, axis=1))).max(), 1e-6)  # q and -q: one rotation
+
+
+@wp.func
+def untyped_plus(x: wp.vec3, delta: wp.vec2):
+    return x
+
+
+def test_custom_manifold_checks(test, device):
+    """A custom manifold needs a typed plus, matching states, and custom factors."""
+    with test.assertRaises(TypeError):  # no return type
+        ls.CustomManifold(untyped_plus)
+    with test.assertRaises(TypeError):  # not a @wp.func
+        ls.CustomManifold(lambda x, d: x)
+    problem = ls.Problem(2)
+    with test.assertRaises(TypeError):  # states of another dtype
+        problem.add_states(wp.zeros((2, 1), dtype=wp.vec4, device=device), SPHERE)
+    with test.assertRaises(ValueError):  # box bounds are for VECTOR states
+        problem.add_states(wp.zeros((2, 1), dtype=wp.vec3, device=device), SPHERE, lower=-1.0)
+    s = problem.add_states(wp.zeros((2, 1), dtype=wp.vec3, device=device), SPHERE)
+    with test.assertRaises(TypeError):  # built-in factors need built-in manifolds
+        problem.add_prior(s, wp.zeros((2, 1), dtype=wp.vec3, device=device))
 
 
 def test_constrained_warm_start(test, device):
@@ -530,7 +716,7 @@ def test_constrained_warm_start(test, device):
     outer = {}
     for warm in (True, False):
         problem, s, _ = _point_problem(device, targets)
-        problem.add_constraint(on_unit_sphere, [(s, [0])], 1, jacobian=on_unit_sphere_jacobian)
+        problem.add_constraint(on_unit_sphere, (s, 0), jacobian=on_unit_sphere_jacobian)
         solver = ls.ConstrainedSolver(warm_start=warm)
         first = solver.solve(problem)
         test.assertTrue((first.status.numpy() == 1).all())
@@ -556,7 +742,7 @@ def test_graph_capture(test, device):
     problem, x, _ = _chain_problem(ls.Manifold.SE3, 8, 6, rng, 0.3, device)
     cases.append((problem, x, ls.Solver(max_iterations=30)))
     problem, _, p = _point_problem(device, targets)
-    problem.add_constraint(on_unit_sphere, [(problem.state_batches[0], [0])], 1)
+    problem.add_constraint(on_unit_sphere, (problem.state_batches[0], 0))
     cases.append((problem, p, ls.ConstrainedSolver(constraint_tolerance=1e-5)))
     for problem, states, solver in cases:
         start = wp.clone(states)
@@ -593,6 +779,11 @@ for _name, _func in [
     ("test_box_bounds_clamp_priors", test_box_bounds_clamp_priors),
     ("test_box_bounds_hold_a_coupled_component", test_box_bounds_hold_a_coupled_component),
     ("test_shared_data", test_shared_data),
+    ("test_custom_data_arrays", test_custom_data_arrays),
+    ("test_custom_argument_checks", test_custom_argument_checks),
+    ("test_custom_manifold_sphere", test_custom_manifold_sphere),
+    ("test_custom_manifold_quaternion", test_custom_manifold_quaternion),
+    ("test_custom_manifold_checks", test_custom_manifold_checks),
     ("test_constrained_warm_start", test_constrained_warm_start),
     ("test_graph_capture", test_graph_capture),
 ]:

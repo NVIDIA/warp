@@ -123,6 +123,19 @@ class _Workspace:
         return self.current.items
 
 
+def _max_dense_unknowns(device) -> int:
+    """Largest number of unknowns per environment the dense tile solve fits on ``device``.
+
+    The solve kernel holds three n x n float tiles (H + D, its Cholesky factor, workspace) and
+    three n-vectors in one block's shared memory: 12 n (n + 1) bytes, within the device's
+    per-block maximum (99 KB on most GPUs: n <= 91; 227 KB on H100: the cap of 128).
+    """
+    n = 1
+    while n < 128 and 12 * (n + 1) * (n + 2) <= device.max_shared_memory_per_block:
+        n += 1
+    return n
+
+
 class Solver:
     """Levenberg-Marquardt or Gauss-Newton over every environment of a :class:`Problem` at once.
 
@@ -217,10 +230,12 @@ class Solver:
         n = problem.num_unknowns
         if n == 0 or not problem.factor_batches:
             raise ValueError("Solver.solve: the problem has no free states or no factors.")
-        if n > 128:
+        limit = _max_dense_unknowns(problem.device)
+        if n > limit:
             raise ValueError(
-                f"Solver.solve: {n} unknowns per environment exceed the dense tile solve's limit of 128. "
-                "Fix: split the problem or use a sparse solver."
+                f"Solver.solve: {n} unknowns per environment exceed the dense tile solve's limit of {limit} on "
+                f"{problem.device.name} (got {n}, expected <= {limit}). Fix: make some states constant, split the "
+                "problem, or use a GPU with more shared memory per block."
             )
 
     @staticmethod

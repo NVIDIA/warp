@@ -4,6 +4,8 @@
 """The solvers' kernels: generated per factor and state kind (cached), and the fixed step-control
 and augmented-Lagrangian kernels."""
 
+import itertools
+import linecache
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +56,30 @@ def _plus_function(kind: _Kind):
     return wp.func(plus, module="unique")
 
 
+_MAX_DATA = 4  # per-factor data arrays a custom factor can take
+# (row, column) stride of each data array: (1, 1) per environment, (0, 1) shared, (0, 0) unused.
+_DataStrides = wp.types.matrix(shape=(_MAX_DATA, 2), dtype=wp.int32)
+
+
+_forward_ids = itertools.count()  # a distinct source file name per generated forwarder
+
+
+def _forward(fn, passed: list[str], types: dict) -> wp.Function:
+    """``call(x0, x1, d0, d1, d2, d3)``: calls ``fn`` with the ``passed`` arguments only.
+
+    The item kernel always has two state and four data arguments; a user function takes its
+    slot states and one argument per data array. Python cannot write that varying arity once,
+    so the forwarder's source is generated (as ``warp/_src/jet.py`` does) and registered with
+    :mod:`linecache`, where Warp's codegen reads it back.
+    """
+    filename = f"<warp-least-squares-call-{next(_forward_ids)}>"
+    source = f"def call(x0: D0, x1: D1, d0: Dd0, d1: Dd1, d2: Dd2, d3: Dd3):\n    return fn({', '.join(passed)})\n"
+    linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
+    namespace = {"__name__": __name__, "fn": fn, **types}
+    exec(compile(source, filename, "exec"), namespace)
+    return wp.func(namespace["call"], module="unique")
+
+
 @dataclass(frozen=True, eq=False)
 class _ItemSpec:
     """What one factor batch's item kernel computes (identity-hashed: one kernel per batch)."""
@@ -61,7 +87,7 @@ class _ItemSpec:
     source: str  # "prior", "between" or "custom"
     kinds: tuple  # the _Kind of each slot
     m: int  # residuals per item
-    data_dtype: Any = None  # custom: the dtype of the per-factor data, or None
+    data_dtypes: tuple = ()  # the dtype of each per-factor data array (built-ins: the measurements)
     residual: Any = None  # custom: the user's residual function
     jacobian: Any = None  # custom: the user's Jacobian function, or None (numeric)
     constraint: bool = False  # custom: a constraint, turned into AL residuals
@@ -96,45 +122,30 @@ def _item_kernel(spec: _ItemSpec) -> wp.Kernel:
     scalar0 = k0.scalar
     lin = k0.prior_linearize if source == "prior" else k0.between_linearize
     res_only = k0.prior_residual if source == "prior" else k0.between_residual
-    has_data = spec.data_dtype is not None
-    Dd = spec.data_dtype if has_data else (float if custom else D0)
+    num_data = len(spec.data_dtypes)
+    Dd0, Dd1, Dd2, Dd3 = (*spec.data_dtypes, *([float] * (_MAX_DATA - num_data)))
     user_residual, user_jacobian = spec.residual, spec.jacobian
     analytic = user_jacobian is not None
     plus0, plus1 = _plus_function(k0), _plus_function(k1)
     constraint = spec.constraint
 
-    def call(x0: D0, x1: D1, d: Dd):
-        if wp.static(two and has_data):
-            return user_residual(x0, x1, d)
-        elif wp.static(two):
-            return user_residual(x0, x1)
-        elif wp.static(has_data):
-            return user_residual(x0, d)
-        else:
-            return user_residual(x0)
-
-    def call_jacobian(x0: D0, x1: D1, d: Dd):
-        if wp.static(two and has_data):
-            return user_jacobian(x0, x1, d)
-        elif wp.static(two):
-            return user_jacobian(x0, x1)
-        elif wp.static(has_data):
-            return user_jacobian(x0, d)
-        else:
-            return user_jacobian(x0)
-
     if custom:
-        call = wp.func(call, module="unique")
+        types = {"D0": D0, "D1": D1, "Dd0": Dd0, "Dd1": Dd1, "Dd2": Dd2, "Dd3": Dd3}
+        passed = ["x0", "x1"][: len(kinds)] + [f"d{k}" for k in range(num_data)]
+        call = _forward(user_residual, passed, types)
         if analytic:
-            call_jacobian = wp.func(call_jacobian, module="unique")
+            call_jacobian = _forward(user_jacobian, passed, types)
 
     def evaluate(
         s0: wp.array2d(dtype=D0),
         i0: wp.array(dtype=wp.int32),
         s1: wp.array2d(dtype=D1),
         i1: wp.array(dtype=wp.int32),
-        data: wp.array2d(dtype=Dd),
-        data_env: int,
+        data0: wp.array2d(dtype=Dd0),
+        data1: wp.array2d(dtype=Dd1),
+        data2: wp.array2d(dtype=Dd2),
+        data3: wp.array2d(dtype=Dd3),
+        data_strides: _DataStrides,
         num_factors: int,
         with_jac: int,
         h: float,
@@ -162,27 +173,34 @@ def _item_kernel(spec: _ItemSpec) -> wp.Kernel:
         f = t % num_factors
         x0 = s0[env, i0[f]]
         x1 = s1[env, i1[f]]
-        d = data[env * data_env, f]  # data_env 0: one row shared by every environment
+        # Row stride 0: one row every environment shares; both 0: an unused (placeholder) array.
+        d0 = data0[env * data_strides[0, 0], f * data_strides[0, 1]]
+        d1 = data1[env * data_strides[1, 0], f * data_strides[1, 1]]
+        d2 = data2[env * data_strides[2, 0], f * data_strides[2, 1]]
+        d3 = data3[env * data_strides[3, 0], f * data_strides[3, 1]]
+        d = d0  # built-ins: the measurement
         r = V()
         J = Jt()
         if wp.static(custom):
-            r = V(call(x0, x1, d))
+            r = V(call(x0, x1, d0, d1, d2, d3))
             if with_jac != 0:
                 if wp.static(analytic):
-                    J = Jt(call_jacobian(x0, x1, d))
+                    J = Jt(call_jacobian(x0, x1, d0, d1, d2, d3))
                 else:
                     # Central differences on the manifold: x ⊞ (±h e_k) along each tangent axis.
                     for k in range(t0):
                         e0 = V0()
                         e0[k] = h
-                        dr = V(call(plus0(x0, e0), x1, d)) - V(call(plus0(x0, -e0), x1, d))
+                        dr = V(call(plus0(x0, e0), x1, d0, d1, d2, d3)) - V(call(plus0(x0, -e0), x1, d0, d1, d2, d3))
                         for i in range(m):
                             J[i, k] = dr[i] / (2.0 * h)
                     if wp.static(two):
                         for k in range(t1):
                             e1 = V1()
                             e1[k] = h
-                            dr = V(call(x0, plus1(x1, e1), d)) - V(call(x0, plus1(x1, -e1), d))
+                            dr = V(call(x0, plus1(x1, e1), d0, d1, d2, d3)) - V(
+                                call(x0, plus1(x1, -e1), d0, d1, d2, d3)
+                            )
                             for i in range(m):
                                 J[i, t0 + k] = dr[i] / (2.0 * h)
         elif wp.static(vector):

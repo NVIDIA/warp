@@ -35,7 +35,6 @@ import numpy as np
 import warp as wp
 import warp.optim.least_squares as ls
 
-vec1 = wp.types.vector(length=1, dtype=wp.float32)
 vec5 = wp.types.vector(length=5, dtype=wp.float32)
 
 # Bounds of (A, b, w, phi, c): non-negative amplitude and damping, the sensor's frequency band.
@@ -44,11 +43,10 @@ UPPER = [np.inf, np.inf, 12.0, np.inf, np.inf]
 
 
 @wp.func
-def ring_down(p: vec5, sample: wp.vec2):
-    """Residual of one sample (t, y): measured minus modeled."""
-    t = sample[0]
+def ring_down(p: vec5, t: float, y: float) -> float:
+    """Residual of one sample: the measured value y at time t minus the model."""
     model = p[0] * wp.exp(-p[1] * t) * wp.cos(p[2] * t + p[3]) + p[4]
-    return vec1(sample[1] - model)
+    return y - model
 
 
 def make_channels(num_channels, num_samples, outlier_fraction, rng):
@@ -68,31 +66,29 @@ def make_channels(num_channels, num_samples, outlier_fraction, rng):
     y = A * np.exp(-b * t) * np.cos(w * t + phi) + c + rng.normal(0.0, 0.02, (num_channels, num_samples))
     spikes = rng.random((num_channels, num_samples)) < outlier_fraction
     y[spikes] += rng.choice([-1.0, 1.0], spikes.sum()) * rng.uniform(0.5, 1.5, spikes.sum())
-    samples = np.stack([np.broadcast_to(t, y.shape), y], axis=-1)
     # A rough start, as a coarse spectrum peak and an envelope estimate would give.
     guess = truth * rng.uniform([0.8, 0.7, 0.97, 1.0, 1.0], [1.2, 1.3, 1.03, 1.0, 1.0], truth.shape)
     guess[:, 3] += rng.uniform(-0.3, 0.3, num_channels)
     guess[:, 4] += rng.uniform(-0.05, 0.05, num_channels)
-    return truth, samples, guess
+    return truth, t, y, guess
 
 
 class Example:
     def __init__(self, num_channels=4096, num_samples=64, outlier_fraction=0.05, seed=0):
         rng = np.random.default_rng(seed)
-        self.truth, samples, self.guess = make_channels(num_channels, num_samples, outlier_fraction, rng)
+        self.truth, t, y, self.guess = make_channels(num_channels, num_samples, outlier_fraction, rng)
         self.num_channels = num_channels
         self.num_samples = num_samples
-        self.samples = wp.array(samples.astype(np.float32), dtype=wp.vec2)  # (channels, samples)
+        self.times = wp.array(t.astype(np.float32), dtype=float)  # (samples,): every channel shares them
+        self.values = wp.array(y.astype(np.float32), dtype=float)  # (channels, samples)
 
     def fit(self, loss=None):
         """Fit every channel; returns the fitted parameters (channels, 5) and the solve result."""
         params = wp.array(self.guess.astype(np.float32)[:, None, :], dtype=vec5)  # one state per channel
         problem = ls.Problem(num_envs=self.num_channels)
         state = problem.add_states(params, ls.Manifold.VECTOR, lower=LOWER, upper=UPPER)
-        every_sample_reads_the_one_state = np.zeros(self.num_samples, dtype=np.int64)
-        problem.add_custom(
-            ring_down, [(state, every_sample_reads_the_one_state)], num_residuals=1, data=self.samples, loss=loss
-        )
+        # One factor per sample, every one reading the channel's single state (index 0).
+        problem.add_custom(ring_down, (state, 0), data=(self.times, self.values), loss=loss)
         result = ls.Solver(max_iterations=50).solve(problem)
         return params.numpy()[:, 0, :], result
 

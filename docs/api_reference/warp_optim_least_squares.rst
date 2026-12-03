@@ -15,6 +15,7 @@ API
 
    ConstrainedSolveResult
    ConstrainedSolver
+   CustomManifold
    Manifold
    Problem
    RobustLoss

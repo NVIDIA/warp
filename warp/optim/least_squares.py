@@ -16,6 +16,7 @@ Usage:
 
 from warp._src.optim.least_squares import ConstrainedSolver as ConstrainedSolver
 from warp._src.optim.least_squares import ConstrainedSolveResult as ConstrainedSolveResult
+from warp._src.optim.least_squares import CustomManifold as CustomManifold
 from warp._src.optim.least_squares import Manifold as Manifold
 from warp._src.optim.least_squares import Problem as Problem
 from warp._src.optim.least_squares import RobustLoss as RobustLoss

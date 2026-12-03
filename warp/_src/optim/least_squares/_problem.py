@@ -9,17 +9,20 @@ from typing import Any
 import numpy as np
 
 import warp as wp
+import warp._src.types
 from warp._src.optim.least_squares._build import _vec
 from warp._src.optim.least_squares._kernels import (
+    _MAX_DATA,
     _accept_kernel,
     _assemble_kernel,
     _cached,
+    _DataStrides,
     _hold_kernel,
     _item_kernel,
     _ItemSpec,
     _plus_kernel,
 )
-from warp._src.optim.least_squares._types import Manifold, RobustLoss, _Kind, _kind
+from warp._src.optim.least_squares._types import CustomManifold, Manifold, RobustLoss, _Kind, _kind
 
 # ---------------------------------------------------------------------------------------------
 # States, factors and the problem
@@ -67,7 +70,7 @@ class StateBatch:
 class _FactorBatch:
     """A batch of factors of one kind: built-in priors / betweens, custom residuals, constraints."""
 
-    def __init__(self, spec: _ItemSpec, slots, data, loss, step, device):
+    def __init__(self, spec: _ItemSpec, slots, data: list, loss, step, device):
         self.spec = spec
         self.slots = slots  # [(StateBatch, indices)]
         self.m = spec.m
@@ -75,9 +78,10 @@ class _FactorBatch:
         self.num_factors = len(slots[0][1])
         self.loss = loss or RobustLoss()
         self.step = step
-        # Per-factor data: (environments, factors), or one row (1, factors) every environment shares.
+        # Per-factor data arrays: (environments, factors), or one row (1, factors) every environment shares.
         self.data = data
-        self.data_env = 0 if data is not None and data.shape[0] == 1 else 1
+        strides = [(int(a.shape[0] != 1), 1) for a in data] + [(0, 0)] * (_MAX_DATA - len(data))
+        self.data_strides = _DataStrides(*[v for row in strides for v in row])
         self.indices = [wp.array(idx.astype(np.int32), dtype=wp.int32, device=device) for _, idx in slots]
         cols = np.stack([b.columns_host[i] for b, i in slots], axis=1).astype(np.int32)
         self.columns = wp.array(cols, dtype=wp.int32, device=device)
@@ -124,9 +128,8 @@ class _FactorBatch:
         if reference is None:
             reference = (self._placeholder("ref_residuals", (1,), _vec(self.m), device), item_rho)
             reduction = self._placeholder("reduction", (1,), float, device)
-        data = self.data
-        if data is None:
-            data = self._placeholder("data", (num_envs, self.num_factors), float, device)
+        unused = self._placeholder("data", (1, 1), float, device)
+        data = [*self.data, *([unused] * (_MAX_DATA - len(self.data)))]
         multipliers = self.multipliers
         if multipliers is None:
             multipliers = self._placeholder("multipliers", (1, 1), _vec(self.m), device)
@@ -140,8 +143,8 @@ class _FactorBatch:
                 self.indices[0],
                 b1.trial if use_trial else b1.states,
                 self.indices[-1],
-                data,
-                self.data_env,
+                *data,
+                self.data_strides,
                 self.num_factors,
                 int(with_jac),
                 self.step,
@@ -174,16 +177,31 @@ class Problem:
     state arrays in place; problems with constraints (:meth:`add_constraint`) are solved by
     :class:`ConstrainedSolver`.
 
-    Example:
+    Example: align 10,000 point sets, each to its own observations, in one solve. The residual
+    is a Warp function of the pose and of one entry of each data array.
 
     .. code-block:: python
 
         import warp.optim.least_squares as ls
 
-        problem = ls.Problem(num_envs=1024)
-        poses = problem.add_states(poses_array, ls.Manifold.SE3, constant=[0])  # (1024, 8) wp.mat44
-        problem.add_between(poses, odometry, pairs)  # odometry: (1024, 8) wp.mat44, pairs: (8, 2)
+
+        @wp.func
+        def point_alignment(pose: wp.mat44, model_point: wp.vec3, observed_point: wp.vec3) -> wp.vec3:
+            return wp.transform_point(pose, model_point) - observed_point
+
+
+        problem = ls.Problem(num_envs=10_000)
+        poses = problem.add_states(initial_poses, ls.Manifold.SE3)  # (10000, 1) wp.mat44
+        # One factor per point (model_points, observed_points: (10000, 32) wp.vec3), all reading pose 0.
+        problem.add_custom(point_alignment, (poses, 0), data=(model_points, observed_points))
         result = ls.Solver().solve(problem)
+
+    Built-in factors cover the common cases without a residual function, e.g. a pose graph:
+
+    .. code-block:: python
+
+        poses = problem.add_states(poses_array, ls.Manifold.SE3, constant=[0])  # (envs, 8) wp.mat44
+        problem.add_between(poses, odometry, pairs)  # odometry: (envs, 8) wp.mat44, pairs: (8, 2)
     """
 
     def __init__(self, num_envs: int):
@@ -216,7 +234,7 @@ class Problem:
     def add_states(
         self,
         states: wp.array,
-        manifold: Manifold = Manifold.VECTOR,
+        manifold: Manifold | CustomManifold = Manifold.VECTOR,
         constant: Sequence[int] | None = None,
         lower: Any = None,
         upper: Any = None,
@@ -225,7 +243,7 @@ class Problem:
 
         Args:
             states: 2D CUDA array of the initial states, in the dtype of ``manifold``.
-            manifold: The kind of the states.
+            manifold: The kind of the states: a built-in :class:`Manifold` or a :class:`CustomManifold`.
             constant: Indices of states that stay fixed in every environment (e.g. the first pose
                 of a pose graph, which fixes its gauge).
             lower, upper: Box bounds of a ``VECTOR`` batch (joint limits, say): ``lower <= x <=
@@ -246,7 +264,7 @@ class Problem:
         if lower is not None or upper is not None:
             if kind.manifold != Manifold.VECTOR:
                 raise ValueError(
-                    f"{owner}: box bounds apply to VECTOR states (got {kind.manifold.name}). "
+                    f"{owner}: box bounds apply to VECTOR states (got {kind.name}). "
                     "Fix: bound a Lie-group state with an inequality constraint (add_constraint)."
                 )
             shape = (states.shape[1], kind.tangent)
@@ -274,39 +292,75 @@ class Problem:
 
     @staticmethod
     def _slots(states, k: int | None, owner: str):
-        slots = []
-        for batch, given in states:
-            if given is None:
-                idx = np.arange(k if k is not None else batch.num_states)
-            else:
-                idx = np.asarray(given, dtype=np.int64)
-            if k is None:
+        """``[(batch, indices)]`` from the user's slots, each index array of length ``k`` (the factor count).
+
+        ``states`` is one slot or a list of them; a slot is a pair ``(batch, index)``: one index
+        every factor reads, or one index per factor (``None``, built-ins only: factor ``f`` reads
+        state ``f``).
+        """
+        if isinstance(states, tuple) and states and isinstance(states[0], StateBatch):
+            states = [states]
+        if isinstance(states, StateBatch) or any(isinstance(slot, StateBatch) for slot in states):
+            raise TypeError(
+                f"{owner}: a slot is a (batch, index) pair (got a bare state batch). "
+                "Fix: pass (batch, 0) for every factor to read state 0, or (batch, indices) for one state per factor."
+            )
+        parsed = []
+        for slot in states:
+            batch, given = slot
+            if not isinstance(batch, StateBatch):
+                raise TypeError(
+                    f"{owner}: a slot is a (batch, index) pair (got {type(batch).__name__} as its batch). "
+                    "Fix: pass the batch Problem.add_states returned."
+                )
+            idx = None if given is None else np.asarray(given, dtype=np.int64)
+            parsed.append((batch, idx))
+            if k is None and idx is not None and idx.ndim == 1:
                 k = idx.shape[0]
+        if k is None:  # no data and no index array: one factor (built-ins: one per state)
+            k = next((b.num_states for b, idx in parsed if idx is None), 1)
+        slots = []
+        for batch, given in parsed:
+            if given is None:
+                idx = np.arange(k)
+            elif given.ndim == 0:
+                idx = np.full(k, int(given))
+            else:
+                idx = given
             if idx.shape != (k,) or (k and (idx.min() < 0 or idx.max() >= batch.num_states)):
-                raise ValueError(f"{owner}: every slot needs {k} state indices in [0, {batch.num_states}).")
+                raise ValueError(
+                    f"{owner}: every slot needs one index or {k} indices (one per factor) in "
+                    f"[0, {batch.num_states}) (got shape {idx.shape})."
+                )
             slots.append((batch, idx))
         return slots
 
     def _add_builtin(self, source, slots, measurements, loss, owner) -> None:
         self._use(measurements, owner, "measurements")
         kind = slots[0][0].kind
+        if kind.manifold is None:
+            raise TypeError(
+                f"{owner}: built-in factors need a built-in manifold (got the custom manifold {kind.name}). "
+                "Fix: write the residual as a Warp function and add it with add_custom."
+            )
         if any(b.kind != kind for b, _ in slots):
             raise ValueError(f"{owner}: the states of one factor batch must be of one kind.")
         if not wp.types.types_equal(measurements.dtype, kind.dtype):
             raise TypeError(f"{owner}: measurements must have the states' dtype {wp.types.type_repr(kind.dtype)}.")
         slots = self._slots(slots, measurements.shape[1], owner)
-        spec = _ItemSpec(source, tuple(b.kind for b, _ in slots), kind.tangent)
-        self.factor_batches.append(_FactorBatch(spec, slots, measurements, loss, 0.0, self.device))
+        spec = _ItemSpec(source, tuple(b.kind for b, _ in slots), kind.tangent, (kind.dtype,))
+        self.factor_batches.append(_FactorBatch(spec, slots, [measurements], loss, 0.0, self.device))
 
     def add_prior(
         self,
         states: StateBatch,
         measurements: wp.array,
-        indices: Sequence[int] | None = None,
+        indices: Sequence[int] | int | None = None,
         loss: RobustLoss | None = None,
     ) -> None:
         """Adds priors ``r = Log(Z⁻¹ X)`` (``x - z`` for vectors): factor ``f`` of each environment pulls
-        state ``indices[f]`` toward ``measurements[env, f]`` (by default ``indices[f] = f``)."""
+        state ``indices[f]`` toward ``measurements[env, f]`` (by default ``indices[f] = f``; a single index:
+        every factor pulls that state)."""
         self._add_builtin("prior", [(states, indices)], measurements, loss, "Problem.add_prior")
 
     def add_between(
@@ -331,24 +385,72 @@ class Problem:
             "Problem.add_between",
         )
 
-    def _add_custom(self, owner, residual, states, num_residuals, data, jacobian, loss, step, constraint):
-        if not 1 <= len(states) <= 2:
-            raise ValueError(f"{owner}: factors read one or two states (got {len(states)} slots).")
-        if data is not None:
-            if data.ndim == 1:  # one entry per factor, shared by every environment
-                data = data.reshape((1, data.shape[0]))
-                self._use(data, owner, "data", rows=1)
+    def _data_arrays(self, data, owner: str) -> list[wp.array]:
+        """The per-factor data arrays as 2D ``(environments or 1, factors)`` arrays of one factor count."""
+        if data is None:
+            return []
+        arrays = list(data) if isinstance(data, (tuple, list)) else [data]
+        if len(arrays) > _MAX_DATA:
+            raise ValueError(
+                f"{owner}: at most {_MAX_DATA} data arrays (got {len(arrays)}). "
+                "Fix: group related fields into a @wp.struct array."
+            )
+        out = []
+        for k, given in enumerate(arrays):
+            name = "data" if len(arrays) == 1 else f"data[{k}]"
+            if not isinstance(given, wp.array):
+                raise TypeError(
+                    f"{owner}: {name} must be a wp.array (got {type(given).__name__}). "
+                    "Fix: wrap it with wp.array(..., dtype=..., device=...)."
+                )
+            array = given
+            if given.ndim == 1:  # one entry per factor, shared by every environment
+                array = given.reshape((1, given.shape[0]))
+                self._use(array, owner, name, rows=1)
             else:
-                self._use(data, owner, "data")
-        slots = self._slots(states, data.shape[1] if data is not None else None, owner)
+                self._use(array, owner, name)
+            if out and array.shape[1] != out[0].shape[1]:
+                raise ValueError(
+                    f"{owner}: every data array needs one entry per factor (got {out[0].shape[1]} and "
+                    f"{array.shape[1]} factors)."
+                )
+            out.append(array)
+        return out
+
+    @staticmethod
+    def _residual_dim(function, owner: str) -> int:
+        """The length of the vector ``function`` is annotated to return (1 for a ``float``)."""
+        returned = getattr(getattr(function, "func", None), "__annotations__", {}).get("return")
+        if returned in warp._src.types.scalar_types or returned is float:
+            return 1
+        if warp._src.types.type_is_vector(returned):
+            return returned._length_
+        raise TypeError(
+            f"{owner}: {function.key} needs a return type, which sets the residual dimension "
+            f"(got {'none' if returned is None else warp._src.types.type_repr(returned)}). "
+            "Fix: annotate it, e.g. def f(...) -> wp.vec3 (or -> float for one residual)."
+        )
+
+    def _add_custom(self, owner, residual, states, data, jacobian, loss, step, constraint):
+        for name, function in (("residual", residual), ("jacobian", jacobian)):
+            if function is not None and not isinstance(function, wp.Function):
+                raise TypeError(f"{owner}: {name} must be a @wp.func (got {type(function).__name__}).")
+        data = self._data_arrays(data, owner)
+        slots = self._slots(states, data[0].shape[1] if data else None, owner)
+        if not 1 <= len(slots) <= 2:
+            raise ValueError(f"{owner}: factors read one or two states (got {len(slots)} slots).")
+        m = self._residual_dim(residual, owner)
         cols = sum(b.tangent for b, _ in slots)
-        if num_residuals > 64 or cols > 64:
-            raise ValueError(f"{owner}: {num_residuals} residuals x {cols} columns is too large for one item.")
+        if m > 64 or cols > 64:
+            raise ValueError(
+                f"{owner}: a factor of residual dimension {m} on {cols} tangent columns exceeds the limit of 64 "
+                "for each. Fix: split the residual into several factors."
+            )
         spec = _ItemSpec(
             "custom",
             tuple(b.kind for b, _ in slots),
-            num_residuals,
-            data.dtype if data is not None else None,
+            m,
+            tuple(a.dtype for a in data),
             residual,
             jacobian,
             constraint,
@@ -360,46 +462,60 @@ class Problem:
     def add_custom(
         self,
         residual: wp.Function,
-        states: Sequence[tuple[StateBatch, Any]],
-        num_residuals: int,
-        data: wp.array | None = None,
-        jacobian: wp.Function | None = None,
+        states: Any,
+        data: wp.array | Sequence[wp.array] | None = None,
+        *,
         loss: RobustLoss | None = None,
+        jacobian: wp.Function | None = None,
         numeric_step: float = 1e-3,
     ) -> None:
-        """Adds factors whose residual is a Warp function.
+        """Adds a batch of factors whose residual is a Warp function.
 
-        Factor ``f`` of an environment reads one state per slot, ``states[b] = (batch, indices)``:
-        state ``indices[f]`` of ``batch``. ``residual`` takes those states (in their dtypes) and,
-        with ``data``, the factor's entry ``data[env, f]``, and returns a vector of
-        ``num_residuals`` floats: ``residual(x0[, x1][, d])``.
+        Each environment gets the same factors, ``f = 0 .. F-1``. Factor ``f`` reads one state per
+        slot and one entry of each data array, and ``residual`` maps them to the factor's residual
+        vector:
+
+        .. code-block:: python
+
+            @wp.func
+            def point_alignment(pose: wp.mat44, model_point: wp.vec3, observed_point: wp.vec3) -> wp.vec3:
+                return wp.transform_point(pose, model_point) - observed_point
+
+
+            problem.add_custom(point_alignment, (poses, 0), data=(model_points, observed_points))
+
+        The arguments are the slot states (in their dtypes), then ``data[0][env, f]``,
+        ``data[1][env, f]``, ...: ``residual(x0[, x1], d0, d1, ...)``. Its return type sets the
+        residual dimension: a vector (``-> wp.vec3``: 3) or ``-> float`` (1).
 
         The Jacobian, with respect to each state's tangent under right perturbation (``x ⊞ δ``), is
-        ``jacobian(...)`` if given (same arguments; returns a ``num_residuals x (sum of the slots'
-        tangent sizes)`` matrix), otherwise central differences with step ``numeric_step`` on the
+        ``jacobian(...)`` if given (same arguments; returns a ``(residual dimension) x (sum of the
+        slots' tangent sizes)`` matrix), otherwise central differences with step ``numeric_step`` on the
         manifold, in the same kernel.
 
         Args:
-            residual: A ``@wp.func``.
-            states: One or two ``(batch, indices)`` pairs, one index per factor in each.
-            num_residuals: Length of the vector ``residual`` returns.
-            data: Optional CUDA array of any dtype, passed per factor: ``(environments, factors)``, or
-                ``(factors,)`` shared by every environment (geometry, say).
-            jacobian: Optional ``@wp.func`` returning the analytic Jacobian.
+            residual: A ``@wp.func`` with a return type: a vector, or ``float``.
+            states: The states each factor reads: one slot or a list of two. A slot is ``(batch,
+                index)``, every factor reading state ``index`` of its environment, or ``(batch,
+                indices)``, factor ``f`` reading state ``indices[f]``.
+            data: Per-factor inputs (measurements, geometry, ...): one CUDA array or a tuple of up
+                to four, each passed to ``residual`` as its own argument. Each is ``(environments,
+                factors)``, or ``(factors,)`` shared by every environment; any dtype, including a
+                ``@wp.struct``. The number of factors is their second dimension (or, without data,
+                the length of an index array).
             loss: Optional robust loss.
+            jacobian: Optional ``@wp.func`` returning the analytic Jacobian.
             numeric_step: Step of the numeric Jacobian.
         """
-        self._add_custom(
-            "Problem.add_custom", residual, states, num_residuals, data, jacobian, loss, numeric_step, False
-        )
+        self._add_custom("Problem.add_custom", residual, states, data, jacobian, loss, numeric_step, False)
 
     def add_constraint(
         self,
         constraint: wp.Function,
-        states: Sequence[tuple[StateBatch, Any]],
-        num_residuals: int,
+        states: Any,
+        data: wp.array | Sequence[wp.array] | None = None,
+        *,
         kind: str = "equality",
-        data: wp.array | None = None,
         jacobian: wp.Function | None = None,
         numeric_step: float = 1e-3,
     ) -> None:
@@ -407,12 +523,12 @@ class Problem:
         row by row, solved by :class:`ConstrainedSolver` (augmented Lagrangian).
 
         ``constraint`` is a Warp function like a custom residual (:meth:`add_custom`): it takes the
-        slot states and the optional ``data[env, f]`` and returns a vector of ``num_residuals``
-        constraint values; ``jacobian`` is optional likewise (numeric otherwise).
+        slot states and one entry of each data array and returns the constraint values (its return
+        type, a vector or ``float``, sets their number); ``jacobian`` is optional likewise (numeric otherwise).
         """
         if kind not in ("equality", "inequality"):
             raise ValueError(f"Problem.add_constraint: kind must be 'equality' or 'inequality' (got {kind!r}).")
         factor = self._add_custom(
-            "Problem.add_constraint", constraint, states, num_residuals, data, jacobian, None, numeric_step, True
+            "Problem.add_constraint", constraint, states, data, jacobian, None, numeric_step, True
         )
         factor.inequality = int(kind == "inequality")

@@ -28,11 +28,77 @@ class Manifold(enum.IntEnum):
     SL4 = 7  #: wp.mat44 of determinant 1; tangent 15.
 
 
+class CustomManifold:
+    """A state manifold defined by the end user: its storage type, tangent size and update.
+
+    The update ``plus(x, delta)`` is the manifold's retraction ``x ⊞ δ``: it moves state ``x``
+    by the tangent vector ``delta`` and returns a state on the manifold. The solver applies it to
+    every step, and numeric Jacobians differentiate through it, so Jacobians of factors on these
+    states are taken with respect to ``delta`` at 0 (analytic ones must follow the same
+    convention). The storage type and the tangent size are read from ``plus``'s annotations:
+
+    .. code-block:: python
+
+        @wp.func
+        def sphere_plus(
+            x: wp.vec3, delta: wp.vec2
+        ) -> wp.vec3: ...  # move x along the sphere by delta (coordinates in a tangent basis at x)
+
+
+        SPHERE = ls.CustomManifold(sphere_plus)  # states: wp.vec3; tangent size 2
+        normals = problem.add_states(initial_normals, SPHERE)
+
+    Custom manifolds serve custom factors and constraints (:meth:`Problem.add_custom`,
+    :meth:`Problem.add_constraint`); built-in priors and betweens and box bounds need the
+    built-in manifolds.
+
+    Args:
+        plus: A ``@wp.func`` ``plus(x: T, delta: wp.types.vector(k, float)) -> T``.
+    """
+
+    def __init__(self, plus):
+        owner = "CustomManifold"
+        if not isinstance(plus, wp.Function):
+            raise TypeError(f"{owner}: plus must be a @wp.func (got {type(plus).__name__}).")
+        annotations = dict(getattr(plus.func, "__annotations__", {}))
+        returned = annotations.pop("return", None)
+        params = list(annotations.values())
+        if len(params) != 2 or returned is None:
+            raise TypeError(
+                f"{owner}: plus must be typed as plus(x: T, delta: wp.vecK) -> T (got {plus.key} with "
+                f"{len(params)} typed arguments{'' if returned is not None else ' and no return type'})."
+            )
+        dtype, delta = params
+        if not (wp.types.type_is_vector(delta) and delta._wp_scalar_type_ == wp.float32):
+            raise TypeError(
+                f"{owner}: the second argument of {plus.key} is the tangent step, a float32 vector "
+                f"(got {wp.types.type_repr(delta)}). Fix: annotate it as wp.types.vector(k, float)."
+            )
+        if not wp.types.types_equal(returned, dtype):
+            raise TypeError(
+                f"{owner}: {plus.key} must return the state type {wp.types.type_repr(dtype)} "
+                f"(got {wp.types.type_repr(returned)})."
+            )
+        if delta._length_ > 64:
+            raise ValueError(f"{owner}: tangent size {delta._length_} exceeds 64.")
+        self.plus = plus
+        self.dtype = dtype
+        self.tangent = delta._length_
+        self.name = plus.key
+        self._kind = _Kind(None, dtype, self.tangent, plus=plus, name=plus.key)
+
+    def __repr__(self) -> str:
+        return f"CustomManifold({self.name}: {wp.types.type_repr(self.dtype)}, tangent {self.tangent})"
+
+
 @dataclass(frozen=True)
 class _Kind:
-    """A manifold with its dtype: tangent size and the cuNLSDx built-ins that act on it."""
+    """A manifold with its dtype: tangent size and the cuNLSDx built-ins that act on it.
 
-    manifold: Manifold
+    ``manifold`` is None for a :class:`CustomManifold`, whose ``plus`` is the user's function.
+    """
+
+    manifold: Manifold | None
     dtype: Any
     tangent: int
     prior_linearize: Any = None  # groups only
@@ -40,6 +106,7 @@ class _Kind:
     between_linearize: Any = None
     between_residual: Any = None
     plus: Any = None
+    name: str = ""
 
     @property
     def scalar(self) -> bool:
@@ -52,19 +119,22 @@ def _group_kind(manifold: Manifold, name: str, dtype: Any, tangent: int) -> _Kin
         manifold,
         dtype,
         tangent,
-        _builtin(
+        name=name,
+        prior_linearize=_builtin(
             f"{low}_prior_linearize",
             {"x": M, "z": M, "r": wp.ref[V], "J": wp.ref[_mat(tangent, tangent)]},
             native=f"{name}_prior_linearize",
         ),
-        _builtin(f"{low}_prior_residual", {"x": M, "z": M}, V, native=f"{name}_prior_residual"),
-        _builtin(
+        prior_residual=_builtin(f"{low}_prior_residual", {"x": M, "z": M}, V, native=f"{name}_prior_residual"),
+        between_linearize=_builtin(
             f"{low}_between_linearize",
             {"l": M, "rgt": M, "d": M, "r": wp.ref[V], "J": wp.ref[_mat(tangent, 2 * tangent)]},
             native=f"{name}_between_linearize",
         ),
-        _builtin(f"{low}_between_residual", {"l": M, "rgt": M, "d": M}, V, native=f"{name}_between_residual"),
-        _builtin(f"{low}_plus", {"x": M, "delta": V}, M, native=f"{name}_plus"),
+        between_residual=_builtin(
+            f"{low}_between_residual", {"l": M, "rgt": M, "d": M}, V, native=f"{name}_between_residual"
+        ),
+        plus=_builtin(f"{low}_plus", {"x": M, "delta": V}, M, native=f"{name}_plus"),
     )
 
 
@@ -79,13 +149,20 @@ _GROUPS = {
 }
 
 
-def _kind(manifold: Manifold, dtype: Any) -> _Kind:
+def _kind(manifold: Manifold | CustomManifold, dtype: Any) -> _Kind:
+    if isinstance(manifold, CustomManifold):
+        if not wp.types.types_equal(dtype, manifold.dtype):
+            raise TypeError(
+                f"Problem.add_states: {manifold.name} states are {wp.types.type_repr(manifold.dtype)} (got "
+                f"{wp.types.type_repr(dtype)}). Fix: pass a {wp.types.type_repr(manifold.dtype)} array."
+            )
+        return manifold._kind
     manifold = Manifold(manifold)
     if manifold == Manifold.VECTOR:
         if dtype == wp.float32:
-            return _Kind(manifold, dtype, 1)
+            return _Kind(manifold, dtype, 1, name="VECTOR")
         if wp.types.type_is_vector(dtype) and dtype._wp_scalar_type_ == wp.float32:
-            return _Kind(manifold, dtype, dtype._length_)
+            return _Kind(manifold, dtype, dtype._length_, name="VECTOR")
         raise TypeError(f"Problem.add_states: VECTOR states need float32 or a float32 vector dtype (got {dtype}).")
     kind = _GROUPS[manifold]
     if not wp.types.types_equal(dtype, kind.dtype):
