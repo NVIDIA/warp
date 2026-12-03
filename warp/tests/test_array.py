@@ -1103,6 +1103,9 @@ def test_iterate_rows(test, device):
     # ... and an empty view addresses no memory, so it must not report a capacity past the parent's buffer
     test.assertEqual(arr[:, 3:].capacity, 0)
     test.assertEqual(empty[0].capacity, 0)
+    # views derived from an empty view keep zero capacity
+    test.assertEqual(arr[:, 3:].view(wp.int32).capacity, 0)
+    test.assertEqual(arr[:, 3:].transpose().capacity, 0)
 
 
 def test_fill_slices(test, device):
