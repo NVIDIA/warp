@@ -9,7 +9,7 @@ from warp._src.fem import cache
 from warp._src.fem.cache import cached_arg_value, cached_vec_type, dynamic_func
 from warp._src.fem.types import NULL_ELEMENT_INDEX, OUTSIDE, ElementIndex, Sample, make_coords, make_free_sample
 
-from .closest_point import project_on_box_at_origin, project_on_box_at_origin_2d
+from .closest_point import project_on_box_at_origin
 from .element import Element
 from .geometry import Geometry, _array_load
 
@@ -583,15 +583,14 @@ class Grid3D(Geometry):
 
     @wp.func
     def side_closest_point(args: Any, side_index: int, pos: Any):
-        coord = Grid3D.side_coordinates(args, side_index, pos)
+        coords = Grid3D.side_coordinates(args, side_index, pos)
+        z = pos.dtype(0.0)
+        o = pos.dtype(1.0)
+        proj_coords = make_coords(wp.clamp(coords[0], z, o), wp.clamp(coords[1], z, o))
 
-        cell_arg = args.cell_arg
-        side = Grid3D._get_side(args, side_index)
-
-        loc_cell_size = Grid3D._world_to_local(side.axis, cell_arg.cell_size)
-        long_lat_sizes = wp.vector(loc_cell_size[1], loc_cell_size[2], dtype=pos.dtype)
-        dist, proj_coord = project_on_box_at_origin_2d(wp.vector(coord[0], coord[1], dtype=pos.dtype), long_lat_sizes)
-        return proj_coord, dist
+        # Measure in world space so that the offset normal to the side is included
+        proj_pos = Grid3D.side_position(args, make_free_sample(side_index, proj_coords))
+        return proj_coords, wp.length_sq(pos - proj_pos)
 
     def make_filtered_cell_lookup(self, filter_func: wp.Function = None):
         """Create a filtered cell lookup function.

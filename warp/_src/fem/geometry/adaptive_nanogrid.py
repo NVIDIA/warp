@@ -69,6 +69,9 @@ class AdaptiveNanogrid(NanogridBase):
         "side_deformation_gradient": lambda obj: obj._make_side_deformation_gradient(),
         "side_normal": lambda obj: obj._make_side_normal(),
         **Geometry._dynamic_attribute_constructors,
+        # Depend on side_deformation_gradient and side_inverse_deformation_gradient above
+        "cell_closest_point": lambda obj: obj._make_grid_cell_closest_point(),
+        "side_closest_point": lambda obj: obj._make_grid_side_closest_point(),
     }
 
     @classmethod
@@ -538,15 +541,9 @@ class AdaptiveNanogrid(NanogridBase):
         o = pos.dtype(1.0)
         proj_coords = make_coords(wp.clamp(coords[0], z, o), wp.clamp(coords[1], z, o))
 
-        flags = args.face_flags[side_index]
-        axis = NanogridBase._get_face_axis(flags)
-        flip = NanogridBase._get_face_inner_offset(flags)
-        side_level = _get_face_level(flags)
-        cell_coord_offset = NanogridBase._side_to_cell_coords(axis, flip, z, coords - proj_coords) * coords.dtype(
-            1 << side_level
-        )
-
-        return proj_coords, wp.length_sq(wp.volume_index_to_world_dir(args.cell_arg.cell_grid, cell_coord_offset))
+        # Measure in world space so that the offset normal to the side is included
+        proj_pos = AdaptiveNanogrid.side_position(args, make_free_sample(side_index, proj_coords))
+        return proj_coords, wp.length_sq(pos - proj_pos)
 
     # -- Topology building --
 

@@ -141,6 +141,7 @@ def _test_geo_sides(
     s: fem.Sample,
     domain: fem.Domain,
     ref_measure: float,
+    cell_center: fem.Coords,
     side_measures: wp.array[float],
 ):
     side_index = s.element_index
@@ -165,6 +166,15 @@ def _test_geo_sides(
     wp.expect_near(coords, inner_side_s.element_coords, 0.0001)
     wp.expect_near(coords, outer_side_s.element_coords, 0.0001)
     wp.expect_near(coords, fem.element_coordinates(domain, side_index, pos_side), 0.001)
+
+    # The inner cell center lies off the side, so its closest point on the side is at a
+    # positive world-space distance, no farther than the current side point
+    center_pos = cells(fem.make_free_sample(inner_s.element_index, cell_center))
+    proj_coords, proj_dist_sq = fem.element_closest_point(domain, side_index, center_pos)
+    proj_pos = domain(fem.make_free_sample(side_index, proj_coords))
+    wp.expect_near(proj_dist_sq, wp.length_sq(center_pos - proj_pos), 0.0001)
+    wp.expect_eq(proj_dist_sq > 0.0, True)
+    wp.expect_eq(proj_dist_sq <= wp.length_sq(center_pos - pos_side) + 0.0001, True)
 
     area = fem.measure(domain, s)
     wp.atomic_add(side_measures, side_index, area * s.qp_weight)
@@ -207,7 +217,11 @@ def _launch_test_geometry_kernel(geo: fem.Geometry, device):
         fem.interpolate(
             _test_geo_sides,
             at=side_quadrature,
-            values={"side_measures": side_measures, "ref_measure": geo.reference_side().prototype.measure()},
+            values={
+                "side_measures": side_measures,
+                "ref_measure": geo.reference_side().prototype.measure(),
+                "cell_center": fem.Coords(*geo.reference_cell().prototype.center()),
+            },
         )
 
         if geo.side_normal is not None:
@@ -389,6 +403,15 @@ def test_grid_3d(test, device):
     assert_np_equal(side_measures.numpy(), np.full(side_measures.shape, 1.0 / (N**2)), tol=1.0e-4)
     assert_np_equal(cell_measures.numpy(), np.full(cell_measures.shape, 1.0 / (N**3)), tol=1.0e-4)
 
+    # Unequal, non-unit cell sizes, with query points beyond the side edges
+    geo = fem.Grid3D(res=wp.vec3i(2, 3, 4), bounds_hi=wp.vec3(0.5, 0.9, 1.6))
+    with wp.ScopedDevice(device):
+        fem.interpolate(
+            _test_side_closest_point_min,
+            at=fem.RegularQuadrature(fem.Sides(geo), order=0),
+            values={"offset": wp.vec3(0.3, -0.25, 0.45)},
+        )
+
 
 def test_tet_mesh(test, device):
     N = 3
@@ -481,6 +504,89 @@ def test_nanogrid(test, device):
 
     assert_np_equal(side_measures.numpy(), np.full(side_measures.shape, 1.0 / (N**2)), tol=1.0e-4)
     assert_np_equal(cell_measures.numpy(), np.full(cell_measures.shape, 1.0 / (N**3)), tol=1.0e-4)
+
+
+@fem.integrand
+def _expect_local_min(domain: fem.Domain, element_index: int, pos: wp.vec3, coords: fem.Coords, dist_sq: float):
+    # Nearby points of the element, including clamped ones on its boundary, are no closer
+    h = 0.05
+    tol = 1.0e-4 * dist_sq
+    for a in range(-1, 2):
+        for b in range(-1, 2):
+            for c in range(-1, 2):
+                delta = wp.vec3(float(a), float(b), float(c)) * h
+                if coords[2] == 0.0 and c == 0:
+                    delta[2] = 0.0
+                pert = wp.min(wp.max(coords + delta, wp.vec3(0.0)), wp.vec3(1.0))
+                pert_dist_sq = wp.length_sq(pos - domain(fem.make_free_sample(element_index, pert)))
+                wp.expect_eq(pert_dist_sq >= dist_sq - tol, True)
+
+
+@fem.integrand(kernel_options={"enable_backward": False, "max_unroll": 1})
+def _test_cell_closest_point_min(s: fem.Sample, domain: fem.Domain, cell_ids: wp.array[int], offset: wp.vec3):
+    pos = domain(s) + offset
+    coords, dist_sq = fem.element_closest_point(domain, s.element_index, pos)
+    wp.expect_near(dist_sq, wp.length_sq(pos - domain(fem.make_free_sample(s.element_index, coords))), 1.0e-6)
+    _expect_local_min(domain, s.element_index, pos, coords, dist_sq)
+
+    # Restricting the lookup to this cell exercises its closest-point search
+    s_lookup = fem.lookup(domain, pos, 10.0, cell_ids, s.element_index)
+    wp.expect_eq(s_lookup.element_index, s.element_index)
+    wp.expect_near(s_lookup.element_coords, coords, 1.0e-3)
+
+    # An unrestricted lookup finds the closest of all cells, even when that cell is barely within max_dist
+    min_dist_sq = dist_sq
+    for cell in range(cell_ids.shape[0]):
+        _, cell_dist_sq = fem.element_closest_point(domain, cell, pos)
+        min_dist_sq = wp.min(min_dist_sq, cell_dist_sq)
+    s_any = fem.lookup(domain, pos, 1.05 * wp.sqrt(min_dist_sq) + 1.0e-4)
+    wp.expect_neq(s_any.element_index, fem.NULL_ELEMENT_INDEX)
+    if s_any.element_index != fem.NULL_ELEMENT_INDEX:
+        _, any_dist_sq = fem.element_closest_point(domain, s_any.element_index, pos)
+        wp.expect_eq(any_dist_sq <= min_dist_sq * 1.0001 + 1.0e-8, True)
+
+
+@fem.integrand(kernel_options={"enable_backward": False, "max_unroll": 1})
+def _test_side_closest_point_min(s: fem.Sample, domain: fem.Domain, offset: wp.vec3):
+    pos = domain(s) + offset
+    coords, dist_sq = fem.element_closest_point(domain, s.element_index, pos)
+    wp.expect_near(dist_sq, wp.length_sq(pos - domain(fem.make_free_sample(s.element_index, coords))), 1.0e-6)
+    wp.expect_eq(coords[2], 0.0)
+    _expect_local_min(domain, s.element_index, pos, coords, dist_sq)
+
+
+def test_nanogrid_sheared_closest_point(test, device):
+    """Closest points on cells and sides of a sheared Nanogrid are true minimizers, including for lookups."""
+
+    def make_geo(transform):
+        tiles = wp.array([[0, 0, 0]], dtype=wp.vec3i, device=device)
+        volume = wp.Volume.allocate_by_tiles(tile_points=tiles, transform=transform, bg_value=None, device=device)
+        return fem.Nanogrid(volume)
+
+    c, s = np.cos(0.5), np.sin(0.5)
+    rotated = make_geo(np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) @ np.diag([0.1, 0.15, 0.125]))
+    test.assertNotIn("sheared", rotated.name)
+
+    # Shear between two short axes is detected next to a much longer one
+    stretched = make_geo(np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2000.0]]) * 0.01)
+    test.assertIn("sheared", stretched.name)
+
+    geo = make_geo(np.array([[1.0, 0.6, 0.0], [0.0, 1.0, 0.3], [0.0, 0.0, 1.0]]) * 0.125)
+    test.assertIn("sheared", geo.name)
+
+    offset = wp.vec3(0.25, -0.125, 0.1875)
+    cell_ids = wp.array(np.arange(geo.cell_count()), dtype=int, device=device)
+    with wp.ScopedDevice(device):
+        fem.interpolate(
+            _test_cell_closest_point_min,
+            at=fem.RegularQuadrature(fem.Cells(geo), order=0),
+            values={"cell_ids": cell_ids, "offset": offset},
+        )
+        fem.interpolate(
+            _test_side_closest_point_min,
+            at=fem.RegularQuadrature(fem.Sides(geo), order=0),
+            values={"offset": offset},
+        )
 
 
 @wp.kernel
@@ -1369,6 +1475,9 @@ add_function_test(
 )
 add_function_test(TestFemGeometry, "test_nanogrid", test_nanogrid, devices=devices)
 add_function_test(TestFemGeometry, "test_nanogrid_rebuild", test_nanogrid_rebuild, devices=devices)
+add_function_test(
+    TestFemGeometry, "test_nanogrid_sheared_closest_point", test_nanogrid_sheared_closest_point, devices=devices
+)
 add_function_test(
     TestFemGeometry,
     "test_nanogrid_rebuild_capture",

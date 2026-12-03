@@ -75,6 +75,22 @@ class NanogridBase(Geometry):
     def scalar_type(self):
         return self._scalar_type
 
+    @property
+    def name(self) -> str:
+        """Unique name including whether the grid transform is sheared."""
+        base = super().name
+        return f"{base}_sheared" if self._sheared else base
+
+    def _make_grid_cell_closest_point(self):
+        if self._sheared:
+            return self._make_cell_closest_point(assume_linear=True)
+        return type(self).cell_closest_point
+
+    def _make_grid_side_closest_point(self):
+        if self._sheared:
+            return self._make_side_closest_point(assume_linear=True)
+        return type(self).side_closest_point
+
     def reference_cell(self) -> Element:
         return Element.CUBE
 
@@ -87,6 +103,13 @@ class NanogridBase(Geometry):
         vec3_type = cached_vec_type(3, scalar)
 
         transform_np = np.array(self.transform, dtype=np.float64).reshape(3, 3)
+
+        # Index axes that are not orthogonal in world space make per-axis clamping in index
+        # space miss the closest point, so closest-point queries switch to projected gradient
+        # Compare the cosine between each pair of axes, so that a long axis cannot hide shear between shorter ones
+        axis_lengths = np.linalg.norm(transform_np, axis=0)
+        axis_cosines = (transform_np.T @ transform_np) / np.outer(axis_lengths, axis_lengths)
+        self._sheared = bool(np.max(np.abs(axis_cosines - np.eye(3))) > 1.0e-6)
 
         diag = np.diag(transform_np)
         if np.max(np.abs(transform_np - np.diag(diag))) < 1.0e-6 * np.max(diag):
@@ -162,6 +185,18 @@ class NanogridBase(Geometry):
         scalar = grid_geo._scalar_type
         vec3_type = cached_vec_type(3, scalar)
         CoordsType = grid_geo.coords_type
+        sheared = grid_geo._sheared
+
+        @cache.dynamic_func(suffix=(suffix, "window"))
+        def window_scales(args: grid_geo.CellArg, cell_size: vec3_type):
+            # Per-axis index-space half-extent of a world-space ball of radius min(cell_size)
+            min_cell_size = wp.min(cell_size)
+            if wp.static(sheared):
+                # The rows of the inverse transform bound the ball's extent along each index axis
+                inv = args.inverse_transform
+                return min_cell_size * vec3_type(wp.length(inv[0]), wp.length(inv[1]), wp.length(inv[2]))
+            else:
+                return wp.cw_div(vec3_type(min_cell_size), cell_size)
 
         if grid_geo.environment_count() <= 1:
 
@@ -192,7 +227,7 @@ class NanogridBase(Geometry):
                 offset = scalar(0.5)
                 min_cell_size = wp.min(cell_size)
                 max_offset = wp.ceil(max_dist / min_cell_size)
-                scales = wp.cw_div(vec3_type(min_cell_size), vec3_type(cell_size))
+                scales = window_scales(args, cell_size)
 
                 closest_cell = NULL_ELEMENT_INDEX
                 closest_coords = CoordsType()
@@ -215,7 +250,10 @@ class NanogridBase(Geometry):
                                 if wp.static(filter_func is not None):
                                     if filter_func(filter_data, cell_index) != filter_target:
                                         continue
-                                dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
+                                if wp.static(sheared):
+                                    coords, dist = grid_geo.cell_closest_point(args, cell_index, pos)
+                                else:
+                                    dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
 
                                 if dist <= closest_dist:
                                     closest_dist = dist
@@ -264,7 +302,7 @@ class NanogridBase(Geometry):
             offset = scalar(0.5)
             min_cell_size = wp.min(cell_size)
             max_offset = wp.ceil(max_dist / min_cell_size)
-            scales = wp.cw_div(vec3_type(min_cell_size), vec3_type(cell_size))
+            scales = window_scales(args, cell_size)
 
             closest_cell = NULL_ELEMENT_INDEX
             closest_coords = CoordsType()
@@ -294,7 +332,10 @@ class NanogridBase(Geometry):
                             if wp.static(filter_func is not None):
                                 if filter_func(filter_data, cell_index) != filter_target:
                                     continue
-                            dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
+                            if wp.static(sheared):
+                                coords, dist = grid_geo.cell_closest_point(args, cell_index, pos)
+                            else:
+                                dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
 
                             if dist <= closest_dist:
                                 closest_dist = dist
@@ -557,6 +598,9 @@ class Nanogrid(NanogridBase):
         "side_deformation_gradient": lambda obj: obj._make_side_deformation_gradient(),
         "side_normal": lambda obj: obj._make_side_normal(),
         **Geometry._dynamic_attribute_constructors,
+        # Depend on side_deformation_gradient and side_inverse_deformation_gradient above
+        "cell_closest_point": lambda obj: obj._make_grid_cell_closest_point(),
+        "side_closest_point": lambda obj: obj._make_grid_side_closest_point(),
     }
 
     @classmethod
@@ -1048,12 +1092,9 @@ class Nanogrid(NanogridBase):
         o = pos.dtype(1.0)
         proj_coords = make_coords(wp.clamp(coords[0], z, o), wp.clamp(coords[1], z, o))
 
-        flags = args.face_flags[side_index]
-        axis = NanogridBase._get_face_axis(flags)
-        flip = NanogridBase._get_face_inner_offset(flags)
-        cell_coord_offset = NanogridBase._side_to_cell_coords(axis, flip, z, coords - proj_coords)
-
-        return proj_coords, wp.length_sq(wp.volume_index_to_world_dir(args.cell_arg.cell_grid, cell_coord_offset))
+        # Measure in world space so that the offset normal to the side is included
+        proj_pos = Nanogrid.side_position(args, make_free_sample(side_index, proj_coords))
+        return proj_coords, wp.length_sq(pos - proj_pos)
 
     def _build_face_grid(self, temporary_store: cache.TemporaryStore | None = None):
         device = self._cell_grid.device
