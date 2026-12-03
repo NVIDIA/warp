@@ -1096,6 +1096,11 @@ def test_iterate_rows(test, device):
     with test.assertRaises(IndexError):
         arr[0, 3]
 
+    # A zero-sized trailing dimension still yields one (empty) row per index
+    empty = wp.zeros((2, 0), dtype=float, device=device)
+    test.assertEqual([r.shape for r in empty], [(0,), (0,)])
+    test.assertEqual(arr[:, 3:].shape, (2, 0, 4))
+
 
 def test_fill_slices(test, device):
     """Test filling and zeroing noncontiguous array slices.
