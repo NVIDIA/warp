@@ -303,10 +303,12 @@ def test_wide_constant_hashing(test, device):
 
         return k
 
-    # the type codes of the (2, 22) and (22, 2) matrices are both "m222f4", and their values share storage
+    # the type codes of the (2, 22) and (22, 2) matrices are both "m222f4", and their values share storage;
+    # Python ints share "i4" with wp.int32, and 1234's digits are the bytes of wp.int32(0x34333231)
     pairs = (
         (1 << 32, 1 << 33),
         (100_000_000.0, 100_000_001.0),
+        (1234, wp.int32(0x34333231)),
         (wp.types.matrix((2, 22), wp.float32)(*range(44)), wp.types.matrix((22, 2), wp.float32)(*range(44))),
     )
     for first, second in pairs:
@@ -317,7 +319,7 @@ def test_wide_constant_hashing(test, device):
             for kernel, constant in zip(kernels, (first, second), strict=True):
                 out = wp.zeros(1, dtype=wp.float64, device=device)
                 wp.launch(kernel, dim=1, outputs=[out], device=device)
-                expected = constant[1, 0] if factory is create_matrix_kernel else constant
+                expected = constant[1, 0] if factory is create_matrix_kernel else getattr(constant, "value", constant)
                 test.assertEqual(out.numpy()[0], expected)
 
             test.assertNotEqual(kernels[0].module.hash_module(), kernels[1].module.hash_module())

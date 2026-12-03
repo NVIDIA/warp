@@ -3483,7 +3483,11 @@ class ModuleHasher:
         else:
             raise TypeError(f"Invalid constant type: {value_type}")
 
-        return warp._src.types.get_type_code(value_type).encode("utf-8") + storage
+        type_code = warp._src.types.get_type_code(value_type)
+        if value_type in (int, float):
+            # Python int and float share "i4"/"f4" with wp.int32/wp.float32 but are stored differently above.
+            type_code = "py" + type_code
+        return type_code.encode("utf-8") + storage
 
     def get_hash(self) -> bytes:
         return self.hash
