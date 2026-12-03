@@ -516,7 +516,8 @@
 <dt class="sig sig-object py" id="warp.fem.element_closest_point">
 <span class="sig-prename descclassname"><span class="pre">warp.fem.</span></span><span class="sig-name descname"><span class="pre">element_closest_point</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">&lt;warp._src.fem.operator.Operator</span> <span class="pre">object&gt;</span></span><a class="headerlink" href="#warp.fem.element_closest_point" title="Link to this definition">#</a></dt>
 <dd><p>Compute the coordinates of the closest point to a world position within a given element.</p>
-<p>Returns a tuple (closest point coordinates; squared distance to the closest point)</p>
+<p>Returns a tuple (closest point coordinates; squared world-space distance to the closest point).
+For side domains, the distance includes the offset normal to the side.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
