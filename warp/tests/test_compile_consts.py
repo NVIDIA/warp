@@ -532,10 +532,13 @@ class TestConstants(unittest.TestCase):
 
     def test_uint32_large_literal_cpu_no_warnings(self):
         """Test that compiling a CPU kernel with uint32 literals >= 2**31 emits no compiler warnings."""
+        if not wp.is_cpu_available():
+            self.skipTest("Requires CPU support")
+
         kernel_src = (
-            "import tempfile\n"
+            "import sys\n"
             "import warp as wp\n"
-            "wp.config.kernel_cache_dir = tempfile.mkdtemp()\n"
+            "wp.config.kernel_cache_dir = sys.argv[1]\n"
             "@wp.kernel\n"
             "def literal_kernel(out: wp.array[wp.uint32]):\n"
             "    out[0] = wp.uint32(0x80000000)\n"
@@ -543,13 +546,17 @@ class TestConstants(unittest.TestCase):
             "out = wp.zeros(2, dtype=wp.uint32, device='cpu')\n"
             "wp.launch(literal_kernel, 1, [out], device='cpu')\n"
         )
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-            f.write(kernel_src)
-            script_path = f.name
-        try:
-            proc = subprocess.run([sys.executable, script_path], capture_output=True, text=True, check=False)
-        finally:
-            os.remove(script_path)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path = os.path.join(tmpdir, "check_uint32_warnings.py")
+            cache_dir = os.path.join(tmpdir, "cache")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(kernel_src)
+            proc = subprocess.run(
+                [sys.executable, script_path, cache_dir],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
 
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertNotIn("-Wconstant-conversion", proc.stderr)
