@@ -535,8 +535,10 @@ class TestConstants(unittest.TestCase):
         if not wp.is_cpu_available():
             self.skipTest("Requires CPU support")
 
+        source_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         kernel_src = (
             "import sys\n"
+            "sys.path.insert(0, sys.argv[2])\n"
             "import warp as wp\n"
             "wp.config.kernel_cache_dir = sys.argv[1]\n"
             "@wp.kernel\n"
@@ -552,7 +554,7 @@ class TestConstants(unittest.TestCase):
             with open(script_path, "w", encoding="utf-8") as f:
                 f.write(kernel_src)
             proc = subprocess.run(
-                [sys.executable, script_path, cache_dir],
+                [sys.executable, script_path, cache_dir, source_root],
                 capture_output=True,
                 text=True,
                 check=False,
