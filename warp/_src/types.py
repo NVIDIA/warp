@@ -4647,7 +4647,9 @@ class array(Array[DType, NDim]):
                 if stop < 0:
                     stop = self.shape[idx] + stop
 
-                if start < 0 or start >= self.shape[idx]:
+                # start == shape is allowed for an empty slice (stop == start is enforced below), e.g. the
+                # implicit full slice over a zero-sized dimension when iterating rows of a (2, 0) array
+                if start < 0 or start > self.shape[idx]:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
                 if stop < 0 or stop > self.shape[idx]:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
