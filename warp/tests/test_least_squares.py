@@ -151,6 +151,104 @@ def test_se3_pose_graph(test, device):
             test.assertLess(np.abs(poses.numpy() - truth)[:, :, :3, 3].max(), 0.1)
 
 
+def _quat_from_matrix(R):
+    """Return the unit quaternion (x, y, z, w) of a rotation matrix, pivoting on its largest diagonal term."""
+    t = np.trace(R)
+    if t > 0:
+        s = 2.0 * np.sqrt(1.0 + t)
+        q = [(R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s, 0.25 * s]
+    else:
+        i = int(np.argmax(np.diag(R)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s = 2.0 * np.sqrt(1.0 + R[i, i] - R[j, j] - R[k, k])
+        q = [0.0, 0.0, 0.0, (R[k, j] - R[j, k]) / s]
+        q[i], q[j], q[k] = 0.25 * s, (R[j, i] + R[i, j]) / s, (R[k, i] + R[i, k]) / s
+    return np.array(q)
+
+
+def _to_transforms(M):
+    """(..., 4, 4) rigid matrices -> (..., 7) wp.transform values (p, q)."""
+    flat = M.reshape(-1, 4, 4)
+    out = np.array([np.concatenate([m[:3, 3], _quat_from_matrix(m[:3, :3])]) for m in flat])
+    return out.reshape(*M.shape[:-2], 7)
+
+
+def _to_matrices(T):
+    """(..., 7) wp.transform values -> (..., 4, 4) rigid matrices."""
+    flat = T.reshape(-1, 7)
+    out = np.tile(np.eye(4), (flat.shape[0], 1, 1))
+    for n, (px, py, pz, x, y, z, w) in enumerate(flat):
+        out[n, :3, :3] = [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+        out[n, :3, 3] = [px, py, pz]
+    return out.reshape(*T.shape[:-1], 4, 4)
+
+
+def test_se3_transform_storage(test, device):
+    """SE(3) states as wp.transform reach the poses of mat44 states.
+
+    The pose graph is the same in both storages; the quaternions keep their sign (no flips between steps).
+    """
+    rng = np.random.default_rng(15)
+    E, P = 32, 6
+    truth = np.array([[_random_element(ls.Manifold.SE3, rng, 1.0) for _ in range(P)] for _ in range(E)])
+    pairs = np.array([[p, (p + 1) % P] for p in range(P)])
+    meas = np.array(
+        [
+            [_random_element(ls.Manifold.SE3, rng, 0.01) @ np.linalg.inv(truth[e, j]) @ truth[e, i] for i, j in pairs]
+            for e in range(E)
+        ]
+    )
+    init = truth @ np.array([[_random_element(ls.Manifold.SE3, rng, 0.2) for _ in range(P)] for _ in range(E)])
+    solved = {}
+    for dtype, values, measured, anchor in (
+        (wp.mat44, init, meas, truth[:, :1]),
+        (wp.transform, _to_transforms(init), _to_transforms(meas), _to_transforms(truth[:, :1])),
+    ):
+        poses = wp.array(values.astype(np.float32), dtype=dtype, device=device)
+        problem = ls.Problem(E)
+        x = problem.add_states(poses, ls.Manifold.SE3)
+        problem.add_prior(x, wp.array(anchor.astype(np.float32), dtype=dtype, device=device), indices=[0])
+        problem.add_between(x, wp.array(measured.astype(np.float32), dtype=dtype, device=device), pairs)
+        result = ls.Solver(max_iterations=40).solve(problem)
+        reason = result.reason.numpy()
+        test.assertTrue(((reason >= 2) & (reason <= 5)).all(), dtype)
+        solved[dtype] = poses.numpy()
+    transforms = solved[wp.transform]
+    test.assertLess(np.abs(_to_matrices(transforms) - solved[wp.mat44]).max(), 1e-4)
+    test.assertLess(np.abs(np.linalg.norm(transforms[..., 3:], axis=-1) - 1.0).max(), 1e-5)
+    start = _to_transforms(init)[..., 3:]
+    test.assertTrue((np.sum(transforms[..., 3:] * start, axis=-1) > 0.0).all())  # no sign flips
+
+
+@wp.func
+def transformed_point(pose: wp.transform, a: wp.vec3, b: wp.vec3) -> wp.vec3:
+    """Return T a - b for a pose stored as wp.transform."""
+    return wp.transform_point(pose, a) - b
+
+
+def test_se3_transform_custom_factor(test, device):
+    """A custom factor on wp.transform states (numeric Jacobians through the SE(3) update)."""
+    rng = np.random.default_rng(16)
+    E, K = 32, 8
+    truth = np.array([_random_element(ls.Manifold.SE3, rng, 1.0) for _ in range(E)])
+    a = rng.normal(size=(E, K, 3))
+    b = np.einsum("eij,ekj->eki", truth[:, :3, :3], a) + truth[:, None, :3, 3]
+    poses = wp.array(np.tile([0, 0, 0, 0, 0, 0, 1.0], (E, 1, 1)).astype(np.float32), dtype=wp.transform, device=device)
+    problem = ls.Problem(E)
+    x = problem.add_states(poses, ls.Manifold.SE3)
+    problem.add_custom(
+        transformed_point,
+        (x, 0),
+        data=tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b)),
+    )
+    ls.Solver(max_iterations=40).solve(problem)
+    test.assertLess(np.abs(_to_matrices(poses.numpy()[:, 0]) - truth).max(), 1e-4)
+
+
 def test_huber_rejects_outliers(test, device):
     """Vector priors with one gross outlier per environment: Huber stays near the inliers."""
     rng = np.random.default_rng(3)
@@ -766,6 +864,8 @@ class TestLeastSquares(unittest.TestCase):
 for _name, _func in [
     ("test_groups_recover_the_truth", test_groups_recover_the_truth),
     ("test_se3_pose_graph", test_se3_pose_graph),
+    ("test_se3_transform_storage", test_se3_transform_storage),
+    ("test_se3_transform_custom_factor", test_se3_transform_custom_factor),
     ("test_huber_rejects_outliers", test_huber_rejects_outliers),
     ("test_real_time_runs_a_fixed_count", test_real_time_runs_a_fixed_count),
     ("test_argument_checks", test_argument_checks),

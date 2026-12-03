@@ -56,6 +56,15 @@ def _plus_function(kind: _Kind):
     return wp.func(plus, module="unique")
 
 
+def _identity(dtype):
+    """``x -> x`` for one dtype, as a Warp function."""
+
+    def identity(x: dtype):
+        return x
+
+    return wp.func(identity, module="unique")
+
+
 _MAX_DATA = 4  # per-factor data arrays a custom factor can take
 # (row, column) stride of each data array: (1, 1) per environment, (0, 1) shared, (0, 0) unused.
 _DataStrides = wp.types.matrix(shape=(_MAX_DATA, 2), dtype=wp.int32)
@@ -122,6 +131,10 @@ def _item_kernel(spec: _ItemSpec) -> wp.Kernel:
     scalar0 = k0.scalar
     lin = k0.prior_linearize if source == "prior" else k0.between_linearize
     res_only = k0.prior_residual if source == "prior" else k0.between_residual
+    # Built-ins take the matrix storage; SE(3) as wp.transform converts first.
+    as_matrix = k0.to_matrix
+    if as_matrix is None and not custom and not vector:
+        as_matrix = _identity(D0)
     num_data = len(spec.data_dtypes)
     Dd0, Dd1, Dd2, Dd3 = (*spec.data_dtypes, *([float] * (_MAX_DATA - num_data)))
     user_residual, user_jacobian = spec.residual, spec.jacobian
@@ -221,14 +234,14 @@ def _item_kernel(spec: _ItemSpec) -> wp.Kernel:
                     J[i, m + i] = -1.0
         elif wp.static(source == "prior"):
             if with_jac != 0:
-                lin(x0, d, r, J)
+                lin(as_matrix(x0), as_matrix(d), r, J)
             else:
-                r = res_only(x0, d)
+                r = res_only(as_matrix(x0), as_matrix(d))
         else:
             if with_jac != 0:
-                lin(x0, x1, d, r, J)
+                lin(as_matrix(x0), as_matrix(x1), as_matrix(d), r, J)
             else:
-                r = res_only(x0, x1, d)
+                r = res_only(as_matrix(x0), as_matrix(x1), as_matrix(d))
         rho = float(0.0)
         if wp.static(constraint):
             if mode == 1:  # raw constraint values

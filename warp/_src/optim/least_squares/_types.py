@@ -3,6 +3,7 @@
 
 """State manifolds (Manifold and the kinds behind it) and robust losses (RobustLoss)."""
 
+import dataclasses
 import enum
 from dataclasses import dataclass
 from typing import Any
@@ -22,7 +23,7 @@ class Manifold(enum.IntEnum):
     SO2 = 1  #: wp.mat22 rotation; tangent 1.
     SO3 = 2  #: wp.mat33 rotation; tangent 3.
     SE2 = 3  #: wp.mat33 [R t; 0 1]; tangent 3 ([v, theta]).
-    SE3 = 4  #: wp.mat44 [R t; 0 1]; tangent 6 ([phi, rho]).
+    SE3 = 4  #: wp.mat44 [R t; 0 1] or wp.transform (p, q); tangent 6 ([phi, rho]).
     SIM2 = 5  #: wp.mat33 [R t; 0 1/s]; tangent 4.
     SIM3 = 6  #: wp.mat44 [R t; 0 1/s]; tangent 7.
     SL4 = 7  #: wp.mat44 of determinant 1; tangent 15.
@@ -107,6 +108,7 @@ class _Kind:
     between_residual: Any = None
     plus: Any = None
     name: str = ""
+    to_matrix: Any = None  # storage -> the matrix the built-ins take (SE(3) as wp.transform); None: the same
 
     @property
     def scalar(self) -> bool:
@@ -149,6 +151,34 @@ _GROUPS = {
 }
 
 
+def _se3_transform_kind() -> _Kind:
+    """SE(3) stored as ``wp.transform`` (translation, unit quaternion): the cuNLSDx built-ins act on
+    its 4x4 matrix, and ``plus`` maps the matrix update back. The tangent ([phi, rho] under
+    X Exp(delta)) and so every Jacobian are those of the matrix storage."""
+    se3 = _GROUPS[Manifold.SE3]
+    se3_plus = se3.plus
+    V6 = _vec(6)
+
+    def to_matrix(x: wp.transform):
+        return wp.transform_compose(wp.transform_get_translation(x), wp.transform_get_rotation(x), wp.vec3(1.0))
+
+    to_matrix = wp.func(to_matrix, module="unique")
+
+    def plus(x: wp.transform, delta: V6):
+        X = se3_plus(to_matrix(x), delta)
+        R = wp.mat33(X[0, 0], X[0, 1], X[0, 2], X[1, 0], X[1, 1], X[1, 2], X[2, 0], X[2, 1], X[2, 2])
+        q = wp.normalize(wp.quat_from_matrix(R))
+        if wp.dot(q, wp.transform_get_rotation(x)) < 0.0:  # q and -q: keep the sign, no jumps between steps
+            q = -q
+        return wp.transform(wp.vec3(X[0, 3], X[1, 3], X[2, 3]), q)
+
+    plus = wp.func(plus, module="unique")
+    return dataclasses.replace(se3, dtype=wp.transform, plus=plus, to_matrix=to_matrix)
+
+
+_SE3_TRANSFORM = _se3_transform_kind()
+
+
 def _kind(manifold: Manifold | CustomManifold, dtype: Any) -> _Kind:
     if isinstance(manifold, CustomManifold):
         if not wp.types.types_equal(dtype, manifold.dtype):
@@ -164,11 +194,14 @@ def _kind(manifold: Manifold | CustomManifold, dtype: Any) -> _Kind:
         if wp.types.type_is_vector(dtype) and dtype._wp_scalar_type_ == wp.float32:
             return _Kind(manifold, dtype, dtype._length_, name="VECTOR")
         raise TypeError(f"Problem.add_states: VECTOR states need float32 or a float32 vector dtype (got {dtype}).")
+    if manifold == Manifold.SE3 and wp.types.types_equal(dtype, wp.transform):
+        return _SE3_TRANSFORM
     kind = _GROUPS[manifold]
     if not wp.types.types_equal(dtype, kind.dtype):
+        expected = wp.types.type_repr(kind.dtype) + (" or wp.transform" if manifold == Manifold.SE3 else "")
         raise TypeError(
-            f"Problem.add_states: {manifold.name} states are {wp.types.type_repr(kind.dtype)} (got "
-            f"{wp.types.type_repr(dtype)}). Fix: pass a {wp.types.type_repr(kind.dtype)} array."
+            f"Problem.add_states: {manifold.name} states are {expected} (got {wp.types.type_repr(dtype)}). "
+            f"Fix: pass a {expected} array."
         )
     return kind
 
