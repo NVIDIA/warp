@@ -767,6 +767,77 @@ template <typename T> CUDA_CALLABLE inline T& index(const indexedarray_t<T>& iar
 }
 
 
+template <typename T> CUDA_CALLABLE inline array_t<T> view(array_t<T>& src, int i, int j)
+{
+    assert(src.ndim > 2);
+    assert(i >= -src.shape[0] && i < src.shape[0]);
+    assert(j >= -src.shape[1] && j < src.shape[1]);
+
+    if (i < 0) {
+        i += src.shape[0];
+    }
+    if (j < 0) {
+        j += src.shape[1];
+    }
+
+    array_t<T> a(src);
+    a.flags = 0;
+    size_t offset = byte_offset(src, i, j);
+    a.data = data_at_byte_offset(src, offset);
+    if (src.grad) {
+        a.grad = grad_at_byte_offset(src, offset);
+    }
+    a.shape[0] = src.shape[2];
+    a.shape[1] = src.shape[3];
+    a.shape[2] = 0;
+    a.shape[3] = 0;
+    a.strides[0] = src.strides[2];
+    a.strides[1] = src.strides[3];
+    a.strides[2] = 0;
+    a.strides[3] = 0;
+    a.ndim = src.ndim - 2;
+
+    return a;
+}
+
+template <typename T> CUDA_CALLABLE inline array_t<T> view(array_t<T>& src, int i, int j, int k)
+{
+    assert(src.ndim > 3);
+    assert(i >= -src.shape[0] && i < src.shape[0]);
+    assert(j >= -src.shape[1] && j < src.shape[1]);
+    assert(k >= -src.shape[2] && k < src.shape[2]);
+
+    if (i < 0) {
+        i += src.shape[0];
+    }
+    if (j < 0) {
+        j += src.shape[1];
+    }
+    if (k < 0) {
+        k += src.shape[2];
+    }
+
+    array_t<T> a(src);
+    a.flags = 0;
+    size_t offset = byte_offset(src, i, j, k);
+    a.data = data_at_byte_offset(src, offset);
+    if (src.grad) {
+        a.grad = grad_at_byte_offset(src, offset);
+    }
+    a.shape[0] = src.shape[3];
+    a.shape[1] = 0;
+    a.shape[2] = 0;
+    a.shape[3] = 0;
+    a.strides[0] = src.strides[3];
+    a.strides[1] = 0;
+    a.strides[2] = 0;
+    a.strides[3] = 0;
+    a.ndim = src.ndim - 3;
+
+    return a;
+}
+
+
 CUDA_CALLABLE inline slice_t view_arg_as_slice(int index) { return { index, index, 1 }; }
 
 CUDA_CALLABLE inline slice_t view_arg_as_slice(const slice_t& slice) { return slice; }
