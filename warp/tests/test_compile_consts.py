@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -360,6 +364,35 @@ def test_hash_shadowed_var(test, device):
     test.assertEqual(module_hash_0, module_hash_1, "Module hashes should be the same since all constants are shadowed.")
 
 
+def test_uint32_large_constant(test, device):
+    """Test that uint32 literals in [2**31, 2**32) emit unsigned constants without int32 narrowing."""
+
+    @wp.kernel
+    def uint32_large_const_kernel(data: wp.array[wp.uint32]):
+        i = wp.tid()
+        if i == 0:
+            data[0] = wp.uint32(0x80000000)
+            data[1] = wp.uint32(0x9E3779B1)
+            data[2] = wp.uint32(0xFFFFFFFF)
+            data[3] = wp.uint32(-1)
+
+    arr = wp.zeros(4, dtype=wp.uint32, device=device)
+    wp.launch(uint32_large_const_kernel, dim=1, inputs=[arr], device=device)
+    np.testing.assert_array_equal(
+        arr.numpy(),
+        np.array([0x80000000, 0x9E3779B1, 0xFFFFFFFF, 0xFFFFFFFF], dtype=np.uint32),
+    )
+
+    uint32_large_const_kernel.adj.build(builder=None)
+    source = codegen_func_forward(uint32_large_const_kernel.adj, func_type="kernel", device="cpu")
+    test.assertIn("2147483648u", source)
+    test.assertIn("2654435761u", source)
+    test.assertIn("4294967295u", source)
+    test.assertNotIn("= 2147483648;", source)
+    test.assertNotIn("= 2654435761;", source)
+    test.assertNotIn("= 4294967295;", source)
+
+
 def test_uint64_large_constant(test, device):
     """Test that uint64 literals larger than uint32 max are not truncated."""
 
@@ -497,6 +530,40 @@ class TestConstants(unittest.TestCase):
         twopi = wp.pi * 2.0
         self.assertEqual(twopi, math.pi * 2.0)
 
+    def test_uint32_large_literal_cpu_no_warnings(self):
+        """Test that compiling a CPU kernel with uint32 literals >= 2**31 emits no compiler warnings."""
+        if not wp.is_cpu_available():
+            self.skipTest("Requires CPU support")
+
+        source_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        kernel_src = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "import warp as wp\n"
+            "wp.config.kernel_cache_dir = sys.argv[1]\n"
+            "@wp.kernel\n"
+            "def literal_kernel(out: wp.array[wp.uint32]):\n"
+            "    out[0] = wp.uint32(0x80000000)\n"
+            "    out[1] = wp.uint32(0x9E3779B1)\n"
+            "out = wp.zeros(2, dtype=wp.uint32, device='cpu')\n"
+            "wp.launch(literal_kernel, 1, [out], device='cpu')\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path = os.path.join(tmpdir, "check_uint32_warnings.py")
+            cache_dir = os.path.join(tmpdir, "cache")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(kernel_src)
+            proc = subprocess.run(
+                [sys.executable, script_path, cache_dir, source_root],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertNotIn("-Wconstant-conversion", proc.stderr)
+        self.assertNotIn("warning:", proc.stderr)
+
 
 a = 0
 x = 0.0
@@ -532,6 +599,7 @@ add_function_test(TestConstants, "test_hash_global_capture", test_hash_global_ca
 add_function_test(TestConstants, "test_hash_redefine_kernel", test_hash_redefine_kernel, devices=devices)
 add_function_test(TestConstants, "test_hash_redefine_constant_only", test_hash_redefine_constant_only, devices=devices)
 add_function_test(TestConstants, "test_hash_shadowed_var", test_hash_shadowed_var, devices=devices)
+add_function_test(TestConstants, "test_uint32_large_constant", test_uint32_large_constant, devices=devices)
 add_function_test(TestConstants, "test_uint64_large_constant", test_uint64_large_constant, devices=devices)
 add_function_test(TestConstants, "test_float64_precision", test_float64_precision, devices=devices)
 add_function_test(TestConstants, "test_float64_wp_pi", test_float64_wp_pi, devices=devices)
