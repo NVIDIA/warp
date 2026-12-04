@@ -109,8 +109,15 @@ def norm_pseudo_huber(v: Any, delta: Any = 1.0) -> float:
     Returns:
         float: The Huber norm of the vector.
     """
-    delta_t = type(v[0])(delta)
+    # Use the primal value's type so forward-mode jets can pass a plain threshold.
+    primal = wp.value(v[0])
+    delta_t = type(primal)(delta)
+    one = type(primal)(1.0)
     a = wp.dot(v, v)
+    if wp.abs(delta_t) >= one:
+        # Overflowing delta * delta gives inf, so a / inf = 0 and the result is |delta|.
+        return delta_t * wp.sqrt(one + a / (delta_t * delta_t))
+    # a / delta * delta would overflow for tiny thresholds, so keep the sum under the root.
     return (delta_t / wp.abs(delta_t)) * wp.sqrt(a + delta_t * delta_t)
 
 

@@ -532,6 +532,7 @@ def test_vec_norm_dtypes(test, device):
     vectors = [
         (-2.0, -1.0, -3.0),
         (2.0, 1.0, 3.0),
+        (0.1, 0.2, 0.2),
         (0.0, 0.0, 0.0),
     ]
     for scalar_dtype, np_dtype, tol in (
@@ -575,6 +576,18 @@ def test_vec_norm_dtypes(test, device):
     )
     normalized = out.numpy()[0, 4:].view(np.float16)
     np.testing.assert_allclose(float(np.linalg.norm(normalized)), 1.0, rtol=2e-3, atol=2e-3)
+
+    # Large thresholds must not overflow float16 when adding delta squared to the squared norm.
+    for vector, delta_value in (((200.0, 0.0, 0.0), 200.0), ((1.0, 0.0, 0.0), 256.0)):
+        xs = wp.array(np.asarray([vector], dtype=np.float16), dtype=wp.vec3h, device=device)
+        delta = wp.array([delta_value], dtype=wp.float16, device=device)
+        out = wp.empty((1, 7), dtype=wp.float16, device=device)
+        wp.launch(test_vec_norm_dtype_kernel, dim=1, inputs=[xs, delta], outputs=[out], device=device)
+        actual = out.numpy()[0].view(np.float16).astype(np.float64)
+        length = np.linalg.norm(vector)
+        pseudo_huber = np.sqrt(delta_value**2 + length**2)
+        np.testing.assert_allclose(actual[3], pseudo_huber, rtol=2e-3)
+        np.testing.assert_allclose(actual[4:], np.asarray(vector) / pseudo_huber, rtol=2e-3, atol=2e-3)
 
 
 @wp.kernel

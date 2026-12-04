@@ -1858,6 +1858,44 @@ def test_norm_huber(test, device):
     np.testing.assert_allclose(grad.numpy(), expected, rtol=1.0e-5, atol=1.0e-6)
 
 
+@wp.kernel(enable_backward=False)
+def jet_norm_pseudo_huber_kernel(
+    x: wp.array[wp.vec3],
+    value: wp.array[float],
+    grad: wp.array[J1F.grad_type_scalar],
+    normalized: wp.array[wp.vec3],
+):
+    i = wp.tid()
+    s, v = J1F.seed(1.0, x[i])
+    h = wp.norm_pseudo_huber(s * v, 1.0)
+    value[i] = h.value
+    grad[i] = h.grad
+    n = wp.smooth_normalize(v, 1.0)
+    normalized[i] = wp.vec3(wp.value(n[0]), wp.value(n[1]), wp.value(n[2]))
+
+
+def test_norm_pseudo_huber_jets(test, device):
+    """Check that wp.norm_pseudo_huber and wp.smooth_normalize accept jet vectors and differentiate."""
+    x_np = np.array([[0.3, 0.4, 0.0], [3.0, 4.0, 0.0]], dtype=np.float32)
+    value = wp.zeros(2, dtype=float, device=device)
+    grad = wp.zeros(2, dtype=J1F.grad_type_scalar, device=device)
+    normalized = wp.zeros(2, dtype=wp.vec3, device=device)
+    wp.launch(
+        jet_norm_pseudo_huber_kernel,
+        dim=2,
+        inputs=[wp.array(x_np, dtype=wp.vec3, device=device)],
+        outputs=[value, grad, normalized],
+        device=device,
+    )
+    # With delta = 1, the value is sqrt(1 + |x|^2) and the scale s derivative is |x|^2 / root.
+    norms_sq = np.sum(x_np**2, axis=1)
+    root = np.sqrt(1.0 + norms_sq)
+    np.testing.assert_allclose(value.numpy(), root, rtol=1.0e-6)
+    expected_grad = np.concatenate([(norms_sq / root)[:, None], x_np / root[:, None]], axis=1)
+    np.testing.assert_allclose(grad.numpy(), expected_grad, rtol=1.0e-5, atol=1.0e-6)
+    np.testing.assert_allclose(normalized.numpy(), x_np / root[:, None], rtol=1.0e-6)
+
+
 def _check_decomposition(jet_kernel, plain_kernel, mat, vec, A_np, dA_np, seed, device):
     rng = np.random.default_rng(seed)
     n = A_np.shape[0]
@@ -2360,6 +2398,7 @@ add_function_test(
     devices=devices,
 )
 add_function_test(TestJetOps, "test_nan_length_stays_nan", test_nan_length_stays_nan, devices=devices)
+add_function_test(TestJetOps, "test_norm_pseudo_huber_jets", test_norm_pseudo_huber_jets, devices=devices)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
