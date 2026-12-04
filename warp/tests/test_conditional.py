@@ -738,6 +738,52 @@ def test_branch_local_merge_runtime(test: unittest.TestCase, device):
     np.testing.assert_array_equal(out.numpy(), [100.0, 1.0, -1.0, -100.0])
 
 
+BRANCH_CONSTANT_VEC = wp.constant(wp.vec3i(7, 8, 9))
+
+
+@wp.kernel
+def branch_constant_merge_kernel(flags: wp.array[int], out: wp.array2d[int]):
+    # The captured constant is first read inside both arms of the inner if/else, so each
+    # arm resolves it separately. Later reads must see the constant even when the outer
+    # branch or the loop body does not run.
+    i = wp.tid()
+    flag = flags[i]
+    x = int(0)
+    if flag == 1:
+        if i % 2 == 0:
+            x = BRANCH_CONSTANT_VEC[0]
+        else:
+            x = BRANCH_CONSTANT_VEC[1]
+    out[i, 0] = BRANCH_CONSTANT_VEC[2]
+    out[i, 1] = x
+
+
+@wp.kernel
+def branch_constant_loop_kernel(counts: wp.array[int], out: wp.array2d[int]):
+    i = wp.tid()
+    x = int(0)
+    for _ in range(counts[i]):
+        if i % 2 == 0:
+            x = BRANCH_CONSTANT_VEC[0]
+        else:
+            x = BRANCH_CONSTANT_VEC[1]
+    out[i, 0] = BRANCH_CONSTANT_VEC[2]
+    out[i, 1] = x
+
+
+def test_branch_constant_merge(test: unittest.TestCase, device):
+    flags = wp.array([0, 0, 1, 1], dtype=int, device=device)
+    expected = [[9, 0], [9, 0], [9, 7], [9, 8]]
+
+    out = wp.zeros((4, 2), dtype=int, device=device)
+    wp.launch(branch_constant_merge_kernel, dim=4, inputs=[flags], outputs=[out], device=device)
+    np.testing.assert_array_equal(out.numpy(), expected)
+
+    out = wp.zeros((4, 2), dtype=int, device=device)
+    wp.launch(branch_constant_loop_kernel, dim=4, inputs=[flags], outputs=[out], device=device)
+    np.testing.assert_array_equal(out.numpy(), expected)
+
+
 devices = get_test_devices()
 
 
@@ -778,6 +824,7 @@ add_function_test(
 )
 add_function_test(TestConditional, "test_branch_local_merge_codegen", test_branch_local_merge_codegen, devices=devices)
 add_function_test(TestConditional, "test_branch_local_merge_runtime", test_branch_local_merge_runtime, devices=devices)
+add_function_test(TestConditional, "test_branch_constant_merge", test_branch_constant_merge, devices=devices)
 add_function_test(
     TestConditional, "test_scalar_condition_mutated_in_loop", test_scalar_condition_mutated_in_loop, devices=devices
 )
