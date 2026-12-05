@@ -4,6 +4,7 @@
 import math
 import platform
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -140,6 +141,7 @@ def _test_geo_sides(
     s: fem.Sample,
     domain: fem.Domain,
     ref_measure: float,
+    cell_center: fem.Coords,
     side_measures: wp.array[float],
 ):
     side_index = s.element_index
@@ -164,6 +166,15 @@ def _test_geo_sides(
     wp.expect_near(coords, inner_side_s.element_coords, 0.0001)
     wp.expect_near(coords, outer_side_s.element_coords, 0.0001)
     wp.expect_near(coords, fem.element_coordinates(domain, side_index, pos_side), 0.001)
+
+    # The inner cell center lies off the side, so its closest point on the side is at a
+    # positive world-space distance, no farther than the current side point
+    center_pos = cells(fem.make_free_sample(inner_s.element_index, cell_center))
+    proj_coords, proj_dist_sq = fem.element_closest_point(domain, side_index, center_pos)
+    proj_pos = domain(fem.make_free_sample(side_index, proj_coords))
+    wp.expect_near(proj_dist_sq, wp.length_sq(center_pos - proj_pos), 0.0001)
+    wp.expect_eq(proj_dist_sq > 0.0, True)
+    wp.expect_eq(proj_dist_sq <= wp.length_sq(center_pos - pos_side) + 0.0001, True)
 
     area = fem.measure(domain, s)
     wp.atomic_add(side_measures, side_index, area * s.qp_weight)
@@ -206,7 +217,11 @@ def _launch_test_geometry_kernel(geo: fem.Geometry, device):
         fem.interpolate(
             _test_geo_sides,
             at=side_quadrature,
-            values={"side_measures": side_measures, "ref_measure": geo.reference_side().prototype.measure()},
+            values={
+                "side_measures": side_measures,
+                "ref_measure": geo.reference_side().prototype.measure(),
+                "cell_center": fem.Coords(*geo.reference_cell().prototype.center()),
+            },
         )
 
         if geo.side_normal is not None:
@@ -388,6 +403,15 @@ def test_grid_3d(test, device):
     assert_np_equal(side_measures.numpy(), np.full(side_measures.shape, 1.0 / (N**2)), tol=1.0e-4)
     assert_np_equal(cell_measures.numpy(), np.full(cell_measures.shape, 1.0 / (N**3)), tol=1.0e-4)
 
+    # Unequal, non-unit cell sizes, with query points beyond the side edges
+    geo = fem.Grid3D(res=wp.vec3i(2, 3, 4), bounds_hi=wp.vec3(0.5, 0.9, 1.6))
+    with wp.ScopedDevice(device):
+        fem.interpolate(
+            _test_side_closest_point_min,
+            at=fem.RegularQuadrature(fem.Sides(geo), order=0),
+            values={"offset": wp.vec3(0.3, -0.25, 0.45)},
+        )
+
 
 def test_tet_mesh(test, device):
     N = 3
@@ -480,6 +504,89 @@ def test_nanogrid(test, device):
 
     assert_np_equal(side_measures.numpy(), np.full(side_measures.shape, 1.0 / (N**2)), tol=1.0e-4)
     assert_np_equal(cell_measures.numpy(), np.full(cell_measures.shape, 1.0 / (N**3)), tol=1.0e-4)
+
+
+@fem.integrand
+def _expect_local_min(domain: fem.Domain, element_index: int, pos: wp.vec3, coords: fem.Coords, dist_sq: float):
+    # Nearby points of the element, including clamped ones on its boundary, are no closer
+    h = 0.05
+    tol = 1.0e-4 * dist_sq
+    for a in range(-1, 2):
+        for b in range(-1, 2):
+            for c in range(-1, 2):
+                delta = wp.vec3(float(a), float(b), float(c)) * h
+                if coords[2] == 0.0 and c == 0:
+                    delta[2] = 0.0
+                pert = wp.min(wp.max(coords + delta, wp.vec3(0.0)), wp.vec3(1.0))
+                pert_dist_sq = wp.length_sq(pos - domain(fem.make_free_sample(element_index, pert)))
+                wp.expect_eq(pert_dist_sq >= dist_sq - tol, True)
+
+
+@fem.integrand(kernel_options={"enable_backward": False, "max_unroll": 1})
+def _test_cell_closest_point_min(s: fem.Sample, domain: fem.Domain, cell_ids: wp.array[int], offset: wp.vec3):
+    pos = domain(s) + offset
+    coords, dist_sq = fem.element_closest_point(domain, s.element_index, pos)
+    wp.expect_near(dist_sq, wp.length_sq(pos - domain(fem.make_free_sample(s.element_index, coords))), 1.0e-6)
+    _expect_local_min(domain, s.element_index, pos, coords, dist_sq)
+
+    # Restricting the lookup to this cell exercises its closest-point search
+    s_lookup = fem.lookup(domain, pos, 10.0, cell_ids, s.element_index)
+    wp.expect_eq(s_lookup.element_index, s.element_index)
+    wp.expect_near(s_lookup.element_coords, coords, 1.0e-3)
+
+    # An unrestricted lookup finds the closest of all cells, even when that cell is barely within max_dist
+    min_dist_sq = dist_sq
+    for cell in range(cell_ids.shape[0]):
+        _, cell_dist_sq = fem.element_closest_point(domain, cell, pos)
+        min_dist_sq = wp.min(min_dist_sq, cell_dist_sq)
+    s_any = fem.lookup(domain, pos, 1.05 * wp.sqrt(min_dist_sq) + 1.0e-4)
+    wp.expect_neq(s_any.element_index, fem.NULL_ELEMENT_INDEX)
+    if s_any.element_index != fem.NULL_ELEMENT_INDEX:
+        _, any_dist_sq = fem.element_closest_point(domain, s_any.element_index, pos)
+        wp.expect_eq(any_dist_sq <= min_dist_sq * 1.0001 + 1.0e-8, True)
+
+
+@fem.integrand(kernel_options={"enable_backward": False, "max_unroll": 1})
+def _test_side_closest_point_min(s: fem.Sample, domain: fem.Domain, offset: wp.vec3):
+    pos = domain(s) + offset
+    coords, dist_sq = fem.element_closest_point(domain, s.element_index, pos)
+    wp.expect_near(dist_sq, wp.length_sq(pos - domain(fem.make_free_sample(s.element_index, coords))), 1.0e-6)
+    wp.expect_eq(coords[2], 0.0)
+    _expect_local_min(domain, s.element_index, pos, coords, dist_sq)
+
+
+def test_nanogrid_sheared_closest_point(test, device):
+    """Closest points on cells and sides of a sheared Nanogrid are true minimizers, including for lookups."""
+
+    def make_geo(transform):
+        tiles = wp.array([[0, 0, 0]], dtype=wp.vec3i, device=device)
+        volume = wp.Volume.allocate_by_tiles(tile_points=tiles, transform=transform, bg_value=None, device=device)
+        return fem.Nanogrid(volume)
+
+    c, s = np.cos(0.5), np.sin(0.5)
+    rotated = make_geo(np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) @ np.diag([0.1, 0.15, 0.125]))
+    test.assertNotIn("sheared", rotated.name)
+
+    # Shear between two short axes is detected next to a much longer one
+    stretched = make_geo(np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2000.0]]) * 0.01)
+    test.assertIn("sheared", stretched.name)
+
+    geo = make_geo(np.array([[1.0, 0.6, 0.0], [0.0, 1.0, 0.3], [0.0, 0.0, 1.0]]) * 0.125)
+    test.assertIn("sheared", geo.name)
+
+    offset = wp.vec3(0.25, -0.125, 0.1875)
+    cell_ids = wp.array(np.arange(geo.cell_count()), dtype=int, device=device)
+    with wp.ScopedDevice(device):
+        fem.interpolate(
+            _test_cell_closest_point_min,
+            at=fem.RegularQuadrature(fem.Cells(geo), order=0),
+            values={"cell_ids": cell_ids, "offset": offset},
+        )
+        fem.interpolate(
+            _test_side_closest_point_min,
+            at=fem.RegularQuadrature(fem.Sides(geo), order=0),
+            values={"offset": offset},
+        )
 
 
 @wp.kernel
@@ -811,6 +918,31 @@ def test_adaptive_nanogrid(test, device):
     test.assertEqual(geo.stacked_face_count(), geo.side_count() + 2)
     test.assertEqual(geo.stacked_edge_count(), 6 * 4 + 9 + (3 * 2 * (2 + 1) ** 2 - 12) + 7)
 
+    incidence = geo.side_facet_incidence()
+    test.assertIs(incidence, geo.side_facet_incidence())
+    test.assertEqual(incidence.facets_per_cell, 6)
+    offsets = incidence.facet_side_offsets.numpy()
+    facet_sides = incidence.facet_side_indices.numpy()
+    inner_cells = incidence.inner_cell.numpy()
+    outer_cells = incidence.outer_cell.numpy()
+    inner_facets = incidence.inner_facet.numpy()
+    outer_facets = incidence.outer_facet.numpy()
+    test.assertEqual(len(offsets), 6 * geo.cell_count() + 1)
+    test.assertTrue(np.any(np.diff(offsets) > 1))  # A coarse facet has several sides.
+    test.assertEqual(np.count_nonzero(outer_cells < 0), geo.boundary_side_count())
+    for cell_facet in range(6 * geo.cell_count()):
+        test.assertGreater(offsets[cell_facet + 1], offsets[cell_facet])
+        cell, local_facet = divmod(cell_facet, 6)
+        for side in facet_sides[offsets[cell_facet] : offsets[cell_facet + 1]]:
+            test.assertTrue(
+                (inner_cells[side] == cell and inner_facets[side] == local_facet)
+                or (outer_cells[side] == cell and outer_facets[side] == local_facet)
+            )
+    np.testing.assert_array_equal(
+        np.bincount(facet_sides, minlength=geo.side_count()),
+        np.where(outer_cells < 0, 1, 2),
+    )
+
     side_measures, cell_measures = _launch_test_geometry_kernel(geo, device)
 
     test.assertAlmostEqual(np.sum(cell_measures.numpy()), 4.0, places=4)
@@ -820,10 +952,142 @@ def test_adaptive_nanogrid(test, device):
     ref_field = fem.ImplicitField(fem.Cells(geo), func=_refinement_field)
     non_graded_geo = fem.adaptive_nanogrid_from_field(grid1, level_count=3, refinement_field=ref_field)
     _launch_test_geometry_kernel(non_graded_geo, device)
+    _assert_adaptive_side_facet_coverage(test, non_graded_geo, non_graded_geo.side_facet_incidence())
 
     # Test automatic grading
     graded_geo = fem.adaptive_nanogrid_from_field(grid1, level_count=3, refinement_field=ref_field, grading="face")
     test.assertEqual(non_graded_geo.cell_count() + 7, graded_geo.cell_count())
+    _assert_adaptive_side_facet_coverage(test, graded_geo, graded_geo.side_facet_incidence())
+
+
+def _assert_adaptive_side_facet_coverage(test, geometry, incidence):
+    side_origins = geometry._face_ijk.numpy()
+    side_flags = geometry._face_flags.numpy()
+    cell_origins = geometry._cell_ijk.numpy()
+    cell_levels = geometry._cell_level.numpy()
+    offsets = incidence.facet_side_offsets.numpy()
+    facet_sides = incidence.facet_side_indices.numpy()
+
+    for cell in range(geometry.cell_count()):
+        cell_size = 1 << int(cell_levels[cell])
+        for facet in range(6):
+            axis = facet // 2
+            covered = np.zeros((cell_size, cell_size), dtype=int)
+            tangents = [a for a in range(3) if a != axis]
+            for side in facet_sides[offsets[6 * cell + facet] : offsets[6 * cell + facet + 1]]:
+                side_origin = side_origins[side]
+                side_size = 1 << (int(side_flags[side]) >> 4)
+                test.assertEqual(side_origin[axis], cell_origins[cell, axis] + (facet % 2) * cell_size)
+                start = [int(side_origin[a] - cell_origins[cell, a]) for a in tangents]
+                test.assertTrue(all(0 <= s and s + side_size <= cell_size for s in start))
+                covered[start[0] : start[0] + side_size, start[1] : start[1] + side_size] += 1
+            np.testing.assert_array_equal(covered, np.ones_like(covered))
+
+
+def test_adaptive_nanogrid_sparse_side_facets(test, device):
+    geometry = fem.AdaptiveNanogrid.from_environment_voxels(
+        points=wp.array([[0, 0, 0], [2, 0, 0]], dtype=wp.vec3i, device=device),
+        cell_levels=wp.array([1, 0], dtype=wp.uint8, device=device),
+        point_envs=wp.zeros(2, dtype=wp.int32, device=device),
+        env_count=1,
+        level_count=2,
+        device=device,
+    )
+    geometry.side_count()
+    with patch.object(wp.array, "numpy", side_effect=AssertionError("side-facet construction read back an array")):
+        incidence = geometry.side_facet_incidence()
+    _assert_adaptive_side_facet_coverage(test, geometry, incidence)
+
+
+def test_adaptive_nanogrid_three_level_side_facets(test, device):
+    base = [(4 * i, 4 * j, 4 * k) for i, j, k in np.ndindex(2, 2, 2) if (i, j, k) != (1, 0, 0)]
+    middle = [(4 + 2 * i, 2 * j, 2 * k) for i, j, k in np.ndindex(2, 2, 2) if (i, j, k) != (0, 1, 0)]
+    fine = [(4 + i, 2 + j, k) for i, j, k in np.ndindex(2, 2, 2)]
+    points = wp.array(base + middle + fine, dtype=wp.vec3i, device=device)
+    levels = wp.array([2] * len(base) + [1] * len(middle) + [0] * len(fine), dtype=wp.uint8, device=device)
+    geometry = fem.AdaptiveNanogrid.from_environment_voxels(
+        points=points,
+        cell_levels=levels,
+        point_envs=wp.zeros(len(base) + len(middle) + len(fine), dtype=wp.int32, device=device),
+        env_count=1,
+        level_count=3,
+        device=device,
+    )
+    _assert_adaptive_side_facet_coverage(test, geometry, geometry.side_facet_incidence())
+
+
+@integrand
+def _unit_integrand(s: Sample):
+    return 1.0
+
+
+@integrand
+def _cell_volume_form(s: Sample, v: fem.Field):
+    return v(s)
+
+
+@integrand
+def _outward_normal_component(s: Sample, domain: Domain, axis: int):
+    return fem.normal(domain, s)[axis]
+
+
+@wp.func
+def _shell_refinement(x: wp.vec3):
+    return wp.abs(wp.length(x - wp.vec3(4.0)) - 2.5) / 4.0
+
+
+def _assert_adaptive_side_areas(test, geometry):
+    """Sides tile every cell facet exactly once and the boundary is closed."""
+    side_area = float(fem.integrate(_unit_integrand, domain=fem.Sides(geometry), output_dtype=float))
+    boundary = fem.BoundarySides(geometry)
+    boundary_area = float(fem.integrate(_unit_integrand, domain=boundary, output_dtype=float))
+    normal_sum = [
+        float(fem.integrate(_outward_normal_component, domain=boundary, values={"axis": axis}, output_dtype=float))
+        for axis in range(3)
+    ]
+    np.testing.assert_allclose(normal_sum, 0.0, atol=1.0e-4 * boundary_area)
+
+    # Interior sides are covered by a facet of each of their two cells, boundary sides by one
+    cells = fem.Cells(geometry)
+    volumes = fem.integrate(
+        _cell_volume_form, fields={"v": fem.make_test(fem.make_polynomial_space(geometry, degree=0), domain=cells)}
+    ).numpy()
+    facet_area = 6.0 * float(np.sum(volumes ** (2.0 / 3.0)))
+    np.testing.assert_allclose(side_area, 0.5 * (facet_area + boundary_area), rtol=1.0e-5)
+    return side_area, boundary_area
+
+
+def test_adaptive_nanogrid_side_areas(test, device):
+    with wp.ScopedDevice(device):
+        # A coarse cell next to a single fine cell: the shared side is the fine facet
+        geometry = fem.AdaptiveNanogrid.from_environment_voxels(
+            points=wp.array([[0, 0, 0], [2, 0, 0]], dtype=wp.vec3i),
+            cell_levels=wp.array([1, 0], dtype=wp.uint8),
+            point_envs=wp.zeros(2, dtype=wp.int32),
+            env_count=1,
+            level_count=2,
+        )
+        side_area, boundary_area = _assert_adaptive_side_areas(test, geometry)
+        test.assertAlmostEqual(boundary_area, 24.0 - 1.0 + 6.0 - 1.0, places=4)
+        test.assertAlmostEqual(side_area, boundary_area + 1.0, places=4)
+
+        # Three levels with missing cells, and a grid refined without grading
+        base = [(4 * i, 4 * j, 4 * k) for i, j, k in np.ndindex(2, 2, 2) if (i, j, k) != (1, 0, 0)]
+        middle = [(4 + 2 * i, 2 * j, 2 * k) for i, j, k in np.ndindex(2, 2, 2) if (i, j, k) != (0, 1, 0)]
+        fine = [(4 + i, 2 + j, k) for i, j, k in np.ndindex(2, 2, 2)]
+        geometry = fem.AdaptiveNanogrid.from_environment_voxels(
+            points=wp.array(base + middle + fine, dtype=wp.vec3i),
+            cell_levels=wp.array([2] * len(base) + [1] * len(middle) + [0] * len(fine), dtype=wp.uint8),
+            point_envs=wp.zeros(len(base) + len(middle) + len(fine), dtype=wp.int32),
+            env_count=1,
+            level_count=3,
+        )
+        _assert_adaptive_side_areas(test, geometry)
+
+        volume = wp.Volume.allocate(min=[0, 0, 0], max=[7, 7, 7], voxel_size=1.0, bg_value=None)
+        refinement = fem.ImplicitField(fem.Cells(fem.Nanogrid(volume)), func=_shell_refinement)
+        geometry = fem.adaptive_nanogrid_from_field(volume, level_count=3, refinement_field=refinement)
+        _assert_adaptive_side_areas(test, geometry)
 
 
 @integrand
@@ -964,6 +1228,70 @@ def test_deformed_geometry_2d(test, device):
         test.assertTrue(deformed_geo_auto.supports_cell_lookup(device))
 
 
+def _simplex_lattice(n, dim):
+    if dim == 2:
+        # Barycentric coordinates
+        return [(1.0 - (i + j) / n, i / n, j / n) for i in range(n + 1) for j in range(n + 1 - i)]
+    return [(i / n, j / n, k / n) for i in range(n + 1) for j in range(n + 1 - i) for k in range(n + 1 - i - j)]
+
+
+def test_deformed_geometry_curved_cell_bounds(test, device):
+    rng = np.random.default_rng(123)
+
+    with wp.ScopedDevice(device):
+        for dim in (2, 3):
+            if dim == 2:
+                positions, vidx = _gen_trimesh(3, 3)
+                geo = fem.Trimesh2D(tri_vertex_indices=vidx, positions=positions)
+                h = 1.0 / 3.0
+                dense_res = 20
+            else:
+                positions, vidx = _gen_tetmesh(2, 2, 2)
+                geo = fem.Tetmesh(tet_vertex_indices=vidx, positions=positions)
+                h = 0.5
+                dense_res = 12
+
+            vec_type = wp.types.vector(length=dim, dtype=float)
+            dense_coords = np.array(_simplex_lattice(dense_res, dim), dtype=np.float32)
+            cell_count = geo.cell_count()
+            sample_count = len(dense_coords)
+
+            # Curve cubic cells by moving the edge and face nodes; the vertices stay in place
+            space = fem.make_polynomial_space(geo, degree=3, dtype=vec_type)
+            displacement = rng.uniform(-h, h, size=(space.node_count(), dim))
+            displacement[: geo.vertex_count()] = 0.0
+
+            field = space.make_field()
+            field.dof_values = wp.array(displacement, dtype=vec_type)
+            deformed_geo = field.make_deformed_geometry(relative=True)
+
+            lower = wp.empty(cell_count, dtype=wp.vec3)
+            upper = wp.empty(cell_count, dtype=wp.vec3)
+            wp.launch(
+                deformed_geo.compute_cell_bounds,
+                dim=cell_count,
+                inputs=[deformed_geo.cell_arg_value(device)],
+                outputs=[lower, upper],
+            )
+
+            # Positions on a dense lattice of each deformed cell
+            points = wp.array(np.tile(dense_coords, (cell_count, 1, 1)), dtype=Coords)
+            weights = wp.ones((cell_count, sample_count), dtype=float)
+            dense_quadrature = fem.ExplicitQuadrature(fem.Cells(deformed_geo), points, weights)
+            dense_pos = wp.empty(cell_count * sample_count, dtype=vec_type)
+            fem.interpolate(_identity_position, dest=dense_pos, at=dense_quadrature)
+            dense_pos = dense_pos.numpy().reshape(cell_count, sample_count, dim)
+
+            tol = 1.0e-5
+            np.testing.assert_array_less(lower.numpy()[:, :dim] - tol, dense_pos.min(axis=1))
+            np.testing.assert_array_less(dense_pos.max(axis=1), upper.numpy()[:, :dim] + tol)
+
+
+@integrand
+def _identity_position(s: Sample, domain: Domain):
+    return domain(s)
+
+
 def test_deformed_geometry_codimensional(test, device):
     N = 3
 
@@ -1012,8 +1340,6 @@ def test_deformed_geometry_codimensional(test, device):
                 rotation,
             ],
         )
-
-    wp.synchronize()
 
 
 @wp.kernel
@@ -1147,8 +1473,11 @@ add_function_test(TestFemGeometry, "test_hex_mesh", test_hex_mesh, devices=devic
 add_function_test(
     TestFemGeometry, "test_hex_mesh_evaluation_mode_identity", test_hex_mesh_evaluation_mode_identity, devices=devices
 )
-add_function_test(TestFemGeometry, "test_nanogrid", test_nanogrid, devices=cuda_devices)
+add_function_test(TestFemGeometry, "test_nanogrid", test_nanogrid, devices=devices)
 add_function_test(TestFemGeometry, "test_nanogrid_rebuild", test_nanogrid_rebuild, devices=devices)
+add_function_test(
+    TestFemGeometry, "test_nanogrid_sheared_closest_point", test_nanogrid_sheared_closest_point, devices=devices
+)
 add_function_test(
     TestFemGeometry,
     "test_nanogrid_rebuild_capture",
@@ -1156,7 +1485,7 @@ add_function_test(
     devices=capture_allocation_devices,
 )
 add_function_test(
-    TestFemGeometry, "test_nanogrid_guess_lookup_radius", test_nanogrid_guess_lookup_radius, devices=cuda_devices
+    TestFemGeometry, "test_nanogrid_guess_lookup_radius", test_nanogrid_guess_lookup_radius, devices=devices
 )
 add_function_test(
     TestFemGeometry,
@@ -1164,9 +1493,30 @@ add_function_test(
     test_nanogrid_single_env_nearby_lookup,
     devices=cuda_devices,
 )
-add_function_test(TestFemGeometry, "test_adaptive_nanogrid", test_adaptive_nanogrid, devices=cuda_devices)
+add_function_test(TestFemGeometry, "test_adaptive_nanogrid", test_adaptive_nanogrid, devices=devices)
+add_function_test(
+    TestFemGeometry,
+    "test_adaptive_nanogrid_sparse_side_facets",
+    test_adaptive_nanogrid_sparse_side_facets,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestFemGeometry,
+    "test_adaptive_nanogrid_three_level_side_facets",
+    test_adaptive_nanogrid_three_level_side_facets,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestFemGeometry, "test_adaptive_nanogrid_side_areas", test_adaptive_nanogrid_side_areas, devices=cuda_devices
+)
 add_function_test(TestFemGeometry, "test_deformed_geometry", test_deformed_geometry, devices=devices)
 add_function_test(TestFemGeometry, "test_deformed_geometry_2d", test_deformed_geometry_2d, devices=devices)
+add_function_test(
+    TestFemGeometry,
+    "test_deformed_geometry_curved_cell_bounds",
+    test_deformed_geometry_curved_cell_bounds,
+    devices=devices,
+)
 add_function_test(
     TestFemGeometry, "test_deformed_geometry_codimensional", test_deformed_geometry_codimensional, devices=devices
 )

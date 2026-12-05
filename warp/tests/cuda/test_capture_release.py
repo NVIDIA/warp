@@ -109,6 +109,9 @@ def test_loaded_graph_del_during_capture(test, device):
 
 def test_invalid_free_during_capture_reports_error(test, device):
     """A deferred stream-ordered free of an invalid pointer must report an error when the capture ends."""
+    if sys.platform == "win32":
+        test.skipTest("Skipping test on Windows due to unreliable stderr capture")
+
     core = wp._src.context.runtime.core
     # with unified addressing, a host address is never a device allocation
     host_buffer = ctypes.create_string_buffer(1024)
@@ -129,6 +132,81 @@ def test_invalid_free_during_capture_reports_error(test, device):
     if "invalid argument" not in free_invalid(during_capture=False):
         test.skipTest("The driver does not report invalid stream-ordered frees")
     test.assertIn("invalid argument", free_invalid(during_capture=True))
+
+    # Warp must leave queued frees alone until an external owner ends a failed capture.
+    driver = _load_cuda_driver()
+    if driver is None:
+        test.skipTest("CUDA driver library not found")
+    driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    with wp.ScopedDevice(device):
+        stream = wp.get_stream(device)
+        test.assertEqual(driver.cuStreamBeginCapture_v2(stream.cuda_stream, int(wp.CaptureMode.THREAD_LOCAL)), 0)
+        stderr = StdErrCapture()
+        stderr.begin()
+        try:
+            wp.capture_begin(stream=stream, external=True, force_module_load=False)
+            core.wp_free_device_async(device.context, ctypes.addressof(host_buffer), None)
+            test.assertFalse(core.wp_cuda_context_synchronize(device.context))
+            with test.assertRaisesRegex(RuntimeError, "CUDA graph capture failed"):
+                wp.capture_end(stream=stream)
+            test.assertTrue(stream.is_capturing)
+        finally:
+            graph = ctypes.c_void_p()
+            ended = driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(graph))
+            core.wp_cuda_context_check(device.context)
+            stderr.end()
+        test.assertNotEqual(ended, 0)
+        test.assertFalse(graph.value)
+
+        stderr.begin()
+        try:
+            wp.synchronize_device(device)
+            core.wp_cuda_context_check(device.context)
+        finally:
+            output = stderr.end()
+        test.assertIn("invalid argument", output)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_external_failed_capture_reclaims_callback_backing(test, device):
+    """Release callback backing after Warp detaches from a failed external capture."""
+    driver = _load_cuda_driver()
+    if driver is None:
+        test.skipTest("CUDA driver library not found")
+    driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    core = wp._src.context.runtime.core
+
+    with wp.ScopedDevice(device), wp.ScopedStream(wp.Stream(device), sync_enter=False):
+        stream = wp.get_stream(device)
+        condition = wp.ones(1, dtype=wp.int32, device=device)
+        wp.synchronize_device(device)
+        baseline = wp.get_mempool_used_mem_current(device)
+        resources = []
+
+        def allocate():
+            resources.append(wp.zeros(65536, dtype=wp.float32, device=device))
+
+        test.assertEqual(driver.cuStreamBeginCapture_v2(stream.cuda_stream, int(wp.CaptureMode.THREAD_LOCAL)), 0)
+        try:
+            wp.capture_begin(stream=stream, external=True, force_module_load=False)
+            wp.capture_if(condition, on_true=allocate)
+            with suppress_native_error_output():
+                test.assertFalse(core.wp_cuda_context_synchronize(device.context))
+                with test.assertRaisesRegex(RuntimeError, "CUDA graph capture failed"):
+                    wp.capture_end(stream=stream)
+            test.assertTrue(stream.is_capturing)
+            resources.clear()
+        finally:
+            graph = ctypes.c_void_p()
+            ended = driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(graph))
+            with suppress_native_error_output():
+                core.wp_cuda_context_check(device.context)
+        test.assertNotEqual(ended, 0)
+        test.assertFalse(graph.value)
+        wp.synchronize_device(device)
+        test.assertLessEqual(wp.get_mempool_used_mem_current(device), baseline)
 
 
 def test_release_other_device_during_capture_keeps_current_device(test, device):
@@ -276,6 +354,12 @@ add_function_test(
     TestCaptureRelease,
     "test_invalid_free_during_capture_reports_error",
     test_invalid_free_during_capture_reports_error,
+    devices=mempool_devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_external_failed_capture_reclaims_callback_backing",
+    test_external_failed_capture_reclaims_callback_backing,
     devices=mempool_devices,
 )
 add_function_test(

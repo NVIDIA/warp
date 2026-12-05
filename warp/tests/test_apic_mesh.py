@@ -664,7 +664,7 @@ def test_apic_mesh_overlapping_handle_views(test, device):
 
 
 def test_apic_mesh_fill_handles(test, device):
-    """Mesh IDs written by fill_() during capture must be remapped on load (GH-2115)."""
+    """Mesh IDs written by fill_() during capture must be remapped on load."""
     mesh = create_unit_cube_mesh(device)
     value = MeshHandleOutput()
     value.nested.mesh_id = mesh.id
@@ -693,7 +693,7 @@ def test_apic_mesh_fill_handles(test, device):
 
 
 def test_apic_mesh_fill_handles_preloaded(test, device):
-    """Handle fills must not load kernels mid-capture, which CUDA drivers < 12.3 reject (GH-2115)."""
+    """Handle fills must not load kernels mid-capture, which CUDA drivers < 12.3 reject."""
     mesh = create_unit_cube_mesh(device)
     utils_module = wp.get_module("warp._src.utils")
     wp.load_module(utils_module, device=device)

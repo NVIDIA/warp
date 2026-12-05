@@ -179,6 +179,8 @@ APICGraph::~APICGraph()
     release_or_defer(ReleaseKind::Graph, cuda_context, (uint64_t)cuda_graph);
     for (auto& pair : regions)
         release_or_defer(ReleaseKind::DeviceFree, cuda_context, (uint64_t)pair.second.ptr);
+    if (scan_temp_storage)
+        release_or_defer(ReleaseKind::DeviceFree, cuda_context, (uint64_t)scan_temp_storage);
     for (auto& pair : modules)
         release_or_defer(ReleaseKind::Module, cuda_context, (uint64_t)pair.second.cuda_module);
 }
@@ -541,6 +543,36 @@ static bool apic_replay_ops_into_cuda_capture(
             break;
         }
 
+        case APIC_OP_ARRAY_FILL: {
+            const APICArrayFillRecord* rec = reinterpret_cast<const APICArrayFillRecord*>(ptr);
+            // Larger values need capturable_tmp_alloc staging, which a rebuild cannot
+            // reproduce; capture never records them.
+            if (rec->value_size > WP_FILL_VALUE_INLINE_BYTES_2) {
+                wp::set_error_string(
+                    "Warp APIC error: array fill value of %u bytes exceeds the CUDA inline limit (op %u)",
+                    rec->value_size, i
+                );
+                success = false;
+                break;
+            }
+            auto resolve = [graph](int32_t region_id, uint64_t offset, uint64_t access_bytes) {
+                return apic_resolve_region_ptr(graph, region_id, offset, access_bytes);
+            };
+            wp::indexedarray_t<void> ia;
+            if (!apic_array_fill_descriptor(*rec, resolve, &ia)) {
+                wp::set_error_string("Warp APIC error: array fill failed to resolve region (op %u)", i);
+                success = false;
+                break;
+            }
+            // g_apic_state is null during rebuild, so this executes (not record)
+            // on the capture stream set as current above.
+            wp_array_fill_device(
+                graph->cuda_context, &ia, wp::ARRAY_TYPE_INDEXED, ptr + sizeof(APICArrayFillRecord),
+                static_cast<int>(rec->value_size)
+            );
+            break;
+        }
+
         case APIC_OP_SCAN: {
             const APICScanRecord* rec = reinterpret_cast<const APICScanRecord*>(ptr);
             size_t scalar_size = apic_type_size(rec->dtype);
@@ -555,27 +587,30 @@ static bool apic_replay_ops_into_cuda_capture(
             }
             // g_apic_state is null during rebuild, so these execute (not record)
             // on the capture stream set as current above. Same entry points
-            // wp.utils.array_scan() dispatches to.
+            // wp.utils.array_scan() dispatches to. The graph's preallocated scan
+            // scratch keeps them from allocating, which conditional bodies reject.
+            uint64_t temp = reinterpret_cast<uint64_t>(graph->scan_temp_storage);
+            size_t temp_bytes = graph->scan_temp_storage_bytes;
             bool scan_ok;
             if (rec->dtype == APIC_TYPE_INT32)
                 scan_ok = wp_array_scan_int_device(
                     reinterpret_cast<uint64_t>(src), reinterpret_cast<uint64_t>(dst), static_cast<int>(rec->length),
-                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0
+                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0, temp, temp_bytes
                 );
             else if (rec->dtype == APIC_TYPE_INT64)
                 scan_ok = wp_array_scan_int64_device(
                     reinterpret_cast<uint64_t>(src), reinterpret_cast<uint64_t>(dst), static_cast<int>(rec->length),
-                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0
+                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0, temp, temp_bytes
                 );
             else if (rec->dtype == APIC_TYPE_FLOAT32)
                 scan_ok = wp_array_scan_float_device(
                     reinterpret_cast<uint64_t>(src), reinterpret_cast<uint64_t>(dst), static_cast<int>(rec->length),
-                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0
+                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0, temp, temp_bytes
                 );
             else
                 scan_ok = wp_array_scan_double_device(
                     reinterpret_cast<uint64_t>(src), reinterpret_cast<uint64_t>(dst), static_cast<int>(rec->length),
-                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0
+                    rec->in_stride, rec->out_stride, rec->type_len, rec->inclusive != 0, temp, temp_bytes
                 );
             if (!scan_ok) {
                 // The scan has already recorded the CUDA reason; do not overwrite it.
@@ -610,24 +645,24 @@ static bool apic_replay_ops_into_cuda_capture(
             // record native graph nodes. GPU work runs only at graph launch.
             if (rec->kind == APIC_REDUCTION_SUM) {
                 if (rec->dtype == APIC_TYPE_FLOAT32)
-                    wp_array_sum_float_device(
+                    success = wp_array_sum_float_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(output),
                         static_cast<int>(rec->count), rec->input_a_stride, rec->type_len
                     );
                 else
-                    wp_array_sum_double_device(
+                    success = wp_array_sum_double_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(output),
                         static_cast<int>(rec->count), rec->input_a_stride, rec->type_len
                     );
             } else {
                 if (rec->dtype == APIC_TYPE_FLOAT32)
-                    wp_array_inner_float_device(
+                    success = wp_array_inner_float_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(input_b),
                         reinterpret_cast<uint64_t>(output), static_cast<int>(rec->count), rec->input_a_stride,
                         rec->input_b_stride, rec->type_len
                     );
                 else
-                    wp_array_inner_double_device(
+                    success = wp_array_inner_double_device(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(input_b),
                         reinterpret_cast<uint64_t>(output), static_cast<int>(rec->count), rec->input_a_stride,
                         rec->input_b_stride, rec->type_len
@@ -664,13 +699,13 @@ static bool apic_replay_ops_into_cuda_capture(
             // g_apic_state is null during rebuild, so these execute (not record)
             // on the capture stream set as current above.
             if (rec->dtype == APIC_TYPE_INT32)
-                wp_segmented_sort_pairs_int_device(
+                success = wp_segmented_sort_pairs_int_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     reinterpret_cast<uint64_t>(segstart), reinterpret_cast<uint64_t>(segend),
                     static_cast<int>(rec->num_segments)
                 );
             else
-                wp_segmented_sort_pairs_float_device(
+                success = wp_segmented_sort_pairs_float_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     reinterpret_cast<uint64_t>(segstart), reinterpret_cast<uint64_t>(segend),
                     static_cast<int>(rec->num_segments)
@@ -693,32 +728,32 @@ static bool apic_replay_ops_into_cuda_capture(
             // g_apic_state is null during rebuild, so these execute (not record)
             // on the capture stream set as current above.
             if (rec->dtype == APIC_TYPE_INT32)
-                wp_radix_sort_pairs_int_device(
+                success = wp_radix_sort_pairs_int_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_UINT32)
-                wp_radix_sort_pairs_uint_device(
+                success = wp_radix_sort_pairs_uint_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_INT64)
-                wp_radix_sort_pairs_int64_device(
+                success = wp_radix_sort_pairs_int64_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_UINT64)
-                wp_radix_sort_pairs_uint64_device(
+                success = wp_radix_sort_pairs_uint64_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else if (rec->dtype == APIC_TYPE_FLOAT32)
-                wp_radix_sort_pairs_float_device(
+                success = wp_radix_sort_pairs_float_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
             else
-                wp_radix_sort_pairs_double_device(
+                success = wp_radix_sort_pairs_double_device(
                     reinterpret_cast<uint64_t>(keys), reinterpret_cast<uint64_t>(values), static_cast<int>(rec->count),
                     rec->begin_bit, rec->end_bit, rec->value_size
                 );
@@ -744,7 +779,7 @@ static bool apic_replay_ops_into_cuda_capture(
             }
             // g_apic_state is null during rebuild, so this executes (not record)
             // on the capture stream set as current above.
-            wp_runlength_encode_int_device(
+            success = wp_runlength_encode_int_device(
                 reinterpret_cast<uint64_t>(values), reinterpret_cast<uint64_t>(run_values),
                 reinterpret_cast<uint64_t>(run_lengths), reinterpret_cast<uint64_t>(run_count),
                 static_cast<int>(rec->value_count)
@@ -795,7 +830,7 @@ static bool apic_replay_ops_into_cuda_capture(
             }
             // Reissue the native topology builder while reconstruction capture
             // is active. Its CUB scratch allocations become graph-memory nodes.
-            wp_bsr_matrix_from_triplets_device(
+            success = wp_bsr_matrix_from_triplets_device(
                 rec->block_size, rec->scalar_size_in_bytes, rec->row_count, rec->col_count, rec->nnz_upper_bound,
                 reinterpret_cast<const int*>(tpl_nnz), reinterpret_cast<const int*>(tpl_rows),
                 reinterpret_cast<const int*>(tpl_columns), tpl_values, rec->scalar_zero_mask, rec->masked_topology != 0,
@@ -833,7 +868,7 @@ static bool apic_replay_ops_into_cuda_capture(
                 : nullptr;
             // The transposed-columns span is the destination's capacity
             // (t_offsets[col_count]), which is device memory that must NOT be
-            // dereferenced here during the active rebuild capture (GH-1431), and
+            // dereferenced here during the active rebuild capture, and
             // which may be smaller than the source's nnz upper bound. Resolve it
             // with a minimal span; the device transpose bounds its own accesses
             // by the capacity offsets. The block-index buffer doubles as CUB
@@ -858,11 +893,49 @@ static bool apic_replay_ops_into_cuda_capture(
             }
             // g_apic_state is null during rebuild, so this executes (not record)
             // on the capture stream set as current above.
-            wp_bsr_transpose_device(
+            success = wp_bsr_transpose_device(
                 rec->row_count, rec->col_count, rec->nnz_upper_bound, reinterpret_cast<const int*>(bsr_offsets),
                 reinterpret_cast<const int*>(bsr_row_counts), reinterpret_cast<const int*>(bsr_columns),
                 reinterpret_cast<int*>(t_offsets), reinterpret_cast<int*>(t_row_counts),
                 reinterpret_cast<int*>(t_columns), reinterpret_cast<int*>(block_indices), reinterpret_cast<int*>(status)
+            );
+            break;
+        }
+
+        case APIC_OP_BSR_COMPRESS: {
+            const APICBsrCompressRecord* rec = reinterpret_cast<const APICBsrCompressRecord*>(ptr);
+            const size_t nnz = static_cast<size_t>(rec->nnz_upper_bound);
+            const size_t rowp1_bytes = (static_cast<size_t>(rec->row_count) + 1) * sizeof(int32_t);
+            const size_t values_bytes
+                = nnz * static_cast<size_t>(rec->block_size) * static_cast<size_t>(rec->scalar_size_in_bytes);
+            void* offsets = apic_resolve_region_ptr(graph, rec->offsets_region_id, rec->offsets_offset, rowp1_bytes);
+            void* row_counts = rec->row_counts_region_id >= 0
+                ? apic_resolve_region_ptr(
+                      graph, rec->row_counts_region_id, rec->row_counts_offset,
+                      static_cast<size_t>(rec->row_count) * sizeof(int32_t)
+                  )
+                : nullptr;
+            void* columns = rec->columns_region_id >= 0
+                ? apic_resolve_region_ptr(graph, rec->columns_region_id, rec->columns_offset, nnz * sizeof(int32_t))
+                : nullptr;
+            void* values = rec->values_region_id >= 0
+                ? apic_resolve_region_ptr(graph, rec->values_region_id, rec->values_offset, values_bytes)
+                : nullptr;
+            if (!offsets || (nnz > 0 && !columns) || (rec->row_counts_region_id >= 0 && !row_counts)
+                || (rec->values_region_id >= 0 && !values)) {
+                wp::set_error_string("Warp APIC error: bsr-compress failed to resolve region (op %u)", i);
+                success = false;
+                break;
+            }
+            // g_apic_state is null during rebuild, so this executes (not record)
+            // on the capture stream set as current above. Unlike the CPU replay,
+            // the row ranges are device memory that cannot be checked against
+            // the recorded storage here.
+            success = wp_bsr_compress_inplace_device(
+                rec->row_count, rec->col_count, rec->block_size, rec->scalar_size_in_bytes, rec->scalar_type,
+                rec->nnz_upper_bound, rec->prune_numerical_zeros != 0, rec->scalar_zero_mask, rec->make_compact != 0,
+                reinterpret_cast<int*>(offsets), reinterpret_cast<int*>(row_counts), reinterpret_cast<int*>(columns),
+                values, rec->compress_values != 0
             );
             break;
         }
@@ -1011,6 +1084,77 @@ static bool apic_cuda_graph_requires_helper_target(const APICGraph* graph)
     return false;
 }
 
+// Finds the largest temporary storage any scan op needs, including scans nested
+// in IF/WHILE bodies. The operation stream has already been validated.
+static bool apic_max_scan_temp_storage_size(
+    APICGraph* graph, const uint8_t* op_data, size_t op_size, uint32_t op_count, size_t& max_bytes
+)
+{
+    const uint8_t* ptr = op_data;
+    const uint8_t* end = ptr + op_size;
+
+    for (uint32_t i = 0; i < op_count && ptr < end; ++i) {
+        const APICOpHeader* header = reinterpret_cast<const APICOpHeader*>(ptr);
+
+        if (header->op_type == APIC_OP_SCAN) {
+            const APICScanRecord* rec = reinterpret_cast<const APICScanRecord*>(ptr);
+            int len = static_cast<int>(rec->length);
+            size_t bytes = 0;
+            bool ok;
+            if (rec->dtype == APIC_TYPE_INT32)
+                ok = wp_array_scan_int_device_temp_storage_size(graph->cuda_context, len, &bytes);
+            else if (rec->dtype == APIC_TYPE_INT64)
+                ok = wp_array_scan_int64_device_temp_storage_size(graph->cuda_context, len, &bytes);
+            else if (rec->dtype == APIC_TYPE_FLOAT32)
+                ok = wp_array_scan_float_device_temp_storage_size(graph->cuda_context, len, &bytes);
+            else
+                ok = wp_array_scan_double_device_temp_storage_size(graph->cuda_context, len, &bytes);
+            if (!ok)
+                return false;
+            max_bytes = std::max(max_bytes, bytes);
+        } else if (header->op_type == APIC_OP_IF || header->op_type == APIC_OP_WHILE) {
+            const APICCondRecord* rec = reinterpret_cast<const APICCondRecord*>(ptr);
+            const uint8_t* branch_a = ptr + sizeof(APICCondRecord);
+            const uint8_t* branch_b = branch_a + rec->branch_a_size;
+            if (!apic_max_scan_temp_storage_size(graph, branch_a, rec->branch_a_size, rec->branch_a_op_count, max_bytes)
+                || !apic_max_scan_temp_storage_size(
+                    graph, branch_b, rec->branch_b_size, rec->branch_b_op_count, max_bytes
+                ))
+                return false;
+        }
+
+        ptr += header->total_size;
+    }
+    return true;
+}
+
+// Allocates the scratch shared by the graph's scan ops. Must run outside capture.
+static bool apic_prepare_scan_temp_storage(APICGraph* graph)
+{
+    size_t required = 0;
+    if (!apic_max_scan_temp_storage_size(
+            graph, graph->operation_stream.data(), graph->operation_stream.size(), graph->operation_count, required
+        ))
+        return false;
+
+    if (required <= graph->scan_temp_storage_bytes)
+        return true;
+
+    void* ptr = nullptr;
+    cudaError_t err = cudaMalloc(&ptr, required);
+    if (err != cudaSuccess) {
+        wp::set_error_string(
+            "Warp APIC error: Failed to allocate %llu bytes of scan scratch: %d", (unsigned long long)required, err
+        );
+        return false;
+    }
+    if (graph->scan_temp_storage)
+        release_or_defer(ReleaseKind::DeviceFree, graph->cuda_context, (uint64_t)graph->scan_temp_storage);
+    graph->scan_temp_storage = ptr;
+    graph->scan_temp_storage_bytes = required;
+    return true;
+}
+
 static bool apic_rebuild_cuda_graph(APICGraph* graph, CUstream stream)
 {
     // The shared graph loader guarantees graph->operations_validated is true.
@@ -1024,6 +1168,9 @@ static bool apic_rebuild_cuda_graph(APICGraph* graph, CUstream stream)
     }
 
     if (!apic_configure_kernel_cluster_attrs(graph))
+        return false;
+
+    if (!apic_prepare_scan_temp_storage(graph))
         return false;
 
     int helper_target_arch = 0;
@@ -1051,7 +1198,7 @@ static bool apic_rebuild_cuda_graph(APICGraph* graph, CUstream stream)
     }
 
     // Use Warp's capture management (not a raw cudaStreamBeginCapture) so the
-    // allocator knows a capture is active. Extended ops (reduction/scan/sort/bsr) allocate
+    // allocator knows a capture is active. Extended ops (reduction/sort/bsr) allocate
     // CUB scratch during capture; the allocator only routes those allocs/frees
     // to graph memory nodes when it sees an active Warp capture, otherwise it
     // would cudaFreeAsync on the null stream and invalidate the capture.
@@ -1586,4 +1733,54 @@ bool wp_apic_launch(APICGraph* graph, void* stream)
         return false;
     }
     return true;
+}
+
+// ============================================================================
+// Stream check for the CUDA recording hooks
+// ============================================================================
+
+// ID of the capture that ``stream`` actively takes part in, or 0 when it isn't
+// capturing. get_capture_id() doesn't check the status, so it can return the ID
+// of an invalidated capture.
+static uint64_t apic_active_capture_id(CUstream stream)
+{
+    CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+    uint64_t id = 0;
+    if (!check_cu(cuStreamGetCaptureInfo_f(stream, &status, &id, NULL, NULL, NULL)))
+        return 0;
+    return status == CU_STREAM_CAPTURE_STATUS_ACTIVE ? id : 0;
+}
+
+bool wp_apic_is_recording_stream(APICState* state, void* stream)
+{
+    if (!state || state->is_cpu || !state->capture_stream)
+        return false;
+    CUstream op_stream = stream == WP_CURRENT_STREAM ? get_current_stream() : static_cast<CUstream>(stream);
+    // The capture stream is in the capture while Warp records it, which skips
+    // the driver queries in the common case.
+    if (op_stream == static_cast<CUstream>(state->capture_stream))
+        return true;
+    CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+    uint64_t id = 0;
+    const CUresult result = cuStreamGetCaptureInfo_f(op_stream, &status, &id, NULL, NULL, NULL);
+    // The query fails for the legacy stream while a blocking stream captures,
+    // without invalidating the capture. Work on the legacy stream would depend
+    // on the capturing stream, so it can't run outside the capture: count it
+    // in, so unsupported operations are rejected as on the capture stream
+    // instead of failing in the driver.
+    if (result == CUDA_ERROR_STREAM_CAPTURE_IMPLICIT)
+        return true;
+    if (!check_cu(result) || status != CU_STREAM_CAPTURE_STATUS_ACTIVE)
+        return false;
+    // Compare with the capture stream's current ID, not one saved when the
+    // capture began: capture_if() and capture_while() capture their bodies on
+    // the capture stream under new IDs. Streams forked from the capture report
+    // the ID of the capture they joined.
+    return id == apic_active_capture_id(static_cast<CUstream>(state->capture_stream));
+}
+
+APICState* wp_apic_get_cuda_recording_state(void* stream)
+{
+    APICState* state = apic_get_cuda_recording_state_any_stream();
+    return (state && wp_apic_is_recording_stream(state, stream)) ? state : nullptr;
 }

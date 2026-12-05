@@ -717,7 +717,6 @@ def test_mesh_query_ray_edge(test, device):
         counts = wp.zeros(1, dtype=int, device=device)
 
         wp.launch(kernel=raycast_kernel, dim=n, inputs=[mesh.id, ray_starts, ray_dirs, counts], device=device)
-        wp.synchronize()
 
         test.assertEqual(counts.numpy()[0], n)
 

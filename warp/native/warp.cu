@@ -165,6 +165,7 @@ struct ContextInfo {
 
     // the current stream, managed from Python (see wp_cuda_context_set_stream() and wp_cuda_context_get_stream())
     CUstream stream = NULL;
+    CUstream allocation_stream = NULL;  // backing storage for conditional body allocations
 
     // conditional graph node support, loaded on demand if the driver supports it (CUDA 12.4+)
     CUmodule conditional_module = NULL;
@@ -189,6 +190,7 @@ struct GraphAllocInfo {
     cudaGraphNode_t node = NULL;  // corresponding mem alloc node in the graph
     bool ref_exists = false;  // whether user reference still exists
     bool graph_destroyed = false;  // whether graph instance was destroyed
+    bool side_allocation = false;  // backing storage allocated outside the graph
 };
 
 static std::unordered_map<CUfunction, std::string> g_kernel_names;
@@ -226,10 +228,16 @@ struct ReleaseInfo {
 static std::vector<ReleaseInfo> g_deferred_releases;
 // Garbage collection can release resources from any Python thread.
 static std::mutex g_deferred_releases_mutex;
+// An external capture keeps restricting CUDA releases after Warp detaches from it.
+// Protected by g_deferred_releases_mutex.
+static std::unordered_map<CUstream, CUcontext> g_detached_external_captures;
 
 // Data from on_graph_destroy() callbacks that run on a different thread.
 static std::vector<GraphDestroyCallbackInfo*> g_deferred_graph_destroy_list;
 static std::mutex g_graph_destroy_mutex;
+
+// Serializes use and lazy creation of a context's graph backing stream.
+static std::mutex g_capture_backing_mutex;
 
 
 void wp_cuda_set_context_restore_policy(bool always_restore) { ContextGuard::always_restore = always_restore; }
@@ -419,18 +427,36 @@ CaptureInfo* find_capture_info(uint64_t capture_id)
     return NULL;
 }
 
+static bool has_detached_external_capture(CUcontext context = nullptr)
+{
+    std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+    for (auto it = g_detached_external_captures.begin(); it != g_detached_external_captures.end(); /*noop*/) {
+        if (context && it->second != context) {
+            ++it;
+            continue;
+        }
+
+        ContextGuard guard(it->second, true);
+        CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+        CUresult result = cuStreamGetCaptureInfo_f(it->first, &status, nullptr, nullptr, nullptr, nullptr);
+        if ((result == CUDA_SUCCESS && status == CU_STREAM_CAPTURE_STATUS_NONE) || result == CUDA_ERROR_INVALID_HANDLE)
+            it = g_detached_external_captures.erase(it);
+        else
+            // An invalidated capture also blocks legacy-stream releases until its owner ends it.
+            return true;
+    }
+    return false;
+}
+
 static inline bool is_context_capturing(CUcontext context)
 {
-    if (g_captures.empty())
-        return false;
-
     for (const auto& capture_iter : g_captures) {
         CaptureInfo* capture = capture_iter.second;
         if (capture && capture->context == context)
             return true;
     }
 
-    return false;
+    return has_detached_external_capture(context);
 }
 
 // helper function to copy a value to device memory in a graph-friendly way
@@ -538,7 +564,8 @@ static bool release_now(ReleaseKind kind, uint64_t handle)
     case ReleaseKind::DeviceFree:
         return check_cuda(cudaFree((void*)handle));
     case ReleaseKind::DeviceFreeAsync:
-        // postponed until a synchronization point, so preceding work on the pointer completes
+        // Consumer streams are unknown. Callers must provide dependencies for non-blocking
+        // uses; single-stream scratch should use free_device_on_stream().
         return check_cuda(cudaFreeAsync((void*)handle, NULL));
     case ReleaseKind::DeviceFreeAsyncUnmapped: {
         cudaError_t res = cudaFreeAsync((void*)handle, NULL);
@@ -589,7 +616,7 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
         return true;
 
     // Conservative: the release may only be unsafe for some captures, depending on device and mode.
-    if (!g_captures.empty()) {
+    if (!g_captures.empty() || has_detached_external_capture()) {
         defer_release(kind, context, handle);
         return true;
     }
@@ -600,7 +627,7 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
 
 static int release_deferred(void* context = NULL)
 {
-    if (!g_captures.empty())
+    if (!g_captures.empty() || has_detached_external_capture())
         return 0;
 
     // release outside the lock, since frees can block on device synchronization
@@ -631,6 +658,12 @@ static int release_deferred(void* context = NULL)
 static void discard_deferred_releases(void* context, void* device_context)
 {
     std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+    for (auto it = g_detached_external_captures.begin(); it != g_detached_external_captures.end(); /*noop*/) {
+        if (it->second == context)
+            it = g_detached_external_captures.erase(it);
+        else
+            ++it;
+    }
     std::vector<ReleaseInfo> kept;
     for (ReleaseInfo info : g_deferred_releases) {
         if (info.context == context) {
@@ -776,6 +809,36 @@ void wp_free_device(void* context, void* ptr)
         wp_free_device_default(context, ptr);
 }
 
+void free_device_on_stream(void* context, void* ptr, void* stream)
+{
+    if (!ptr)
+        return;
+
+    int ordinal = wp_cuda_context_get_device_ordinal(context);
+    if (!wp_cuda_device_is_mempool_supported(ordinal)) {
+        wp_free_device_default(context, ptr);
+        return;
+    }
+
+    ContextGuard guard(context);
+
+    CUstream cuda_stream = static_cast<CUstream>(stream);
+    bool is_legacy_stream = cuda_stream == NULL || cuda_stream == CU_STREAM_LEGACY;
+
+    // Preserve graph-aware cleanup. Check the legacy stream first: querying its capture
+    // status during a blocking-stream capture is invalid.
+    if ((is_legacy_stream && (!g_captures.empty() || has_detached_external_capture()))
+        || g_graph_allocs.find(ptr) != g_graph_allocs.end() || wp_cuda_stream_is_capturing(stream)) {
+        wp_free_device_async(context, ptr);
+        return;
+    }
+
+    if (g_alloc_tracker.enabled)
+        g_alloc_tracker.record_free(ptr);
+
+    check_cuda(cudaFreeAsync(ptr, cuda_stream));
+}
+
 void* wp_alloc_device_default(void* context, size_t s, const char* tag)
 {
     ContextGuard guard(context);
@@ -796,6 +859,51 @@ void wp_free_device_default(void* context, void* ptr)
     release_or_defer(ReleaseKind::DeviceFree, context, (uint64_t)ptr);
 }
 
+void* alloc_capture_backing(void* context, size_t size, bool use_mempool, const char* tag)
+{
+    ContextGuard guard(context);
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&mode))) {
+        cudaGetLastError();
+        return nullptr;
+    }
+
+    void* ptr = nullptr;
+    bool success;
+    if (use_mempool) {
+        std::lock_guard<std::mutex> lock(g_capture_backing_mutex);
+        ContextInfo* info = get_context_info(context);
+        success = info != nullptr;
+        if (!success)
+            wp::set_error_string("Warp error: no CUDA context for graph backing allocation");
+        if (success && !info->allocation_stream)
+            success = check_cu(cuStreamCreate_f(&info->allocation_stream, CU_STREAM_NON_BLOCKING));
+        if (success)
+            success = check_cuda(cudaMallocAsync(&ptr, size, info->allocation_stream));
+        if (success)
+            success = check_cuda(cudaStreamSynchronize(info->allocation_stream));
+    } else {
+        success = check_cuda(cudaMalloc(&ptr, size));
+    }
+
+    const bool restored = check_cuda(cudaThreadExchangeStreamCaptureMode(&mode));
+    if (!success || !restored) {
+        // Allocation and synchronization failures must not leak a runtime error into subsequent CUB calls.
+        cudaGetLastError();
+        if (ptr) {
+            defer_release(
+                use_mempool ? ReleaseKind::DeviceFreeAsync : ReleaseKind::DeviceFree, context,
+                reinterpret_cast<uint64_t>(ptr)
+            );
+        }
+        return nullptr;
+    }
+
+    if (g_alloc_tracker.enabled && ptr)
+        g_alloc_tracker.record_alloc(ptr, size, ALLOC_KIND_DEVICE, wp_cuda_context_get_device_ordinal(context), tag);
+    return ptr;
+}
+
 void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* tag)
 {
     // stream-ordered allocations don't rely on the current context,
@@ -809,6 +917,26 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
         stream = get_current_stream(context);
 
     void* ptr = NULL;
+    uint64_t capture_id = wp_cuda_stream_is_capturing(stream) ? get_capture_id(stream) : 0;
+    CaptureInfo* capture = capture_id ? find_capture_info(capture_id) : NULL;
+    bool conditional_body = capture && capture->id != capture_id;
+    if (conditional_body) {
+        // Conditional nodes cannot contain allocation nodes. Allocate backing storage once,
+        // at capture time, and share its lifetime between the parent graph and the array.
+        ptr = alloc_capture_backing(context, s, true, tag);
+        if (!ptr) {
+            capture->conditional_alloc_failed = true;
+        } else {
+            GraphAllocInfo alloc_info;
+            alloc_info.capture_id = capture->id;
+            alloc_info.context = context ? context : get_current_context();
+            alloc_info.ref_exists = true;
+            alloc_info.side_allocation = true;
+            g_graph_allocs[ptr] = alloc_info;
+        }
+        return ptr;
+    }
+
     check_cuda(cudaMallocAsync(&ptr, s, stream));
 
     if (ptr) {
@@ -920,7 +1048,8 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
         // Note: the capture id is stable across pause/resume of the same graph, so this
         // path is taken again for frees that occur after the conditional completes.
         auto capture_iter = g_captures.find(capture_id);
-        if (capture_iter != g_captures.end() && capture_id == get_capture_id(capture_iter->second->stream)) {
+        if (!alloc_info.side_allocation && capture_iter != g_captures.end()
+            && capture_id == get_capture_id(capture_iter->second->stream)) {
             CaptureInfo* capture = capture_iter->second;
             cudaGraph_t graph = get_capture_graph(capture->stream);
             if (!graph) {
@@ -1102,7 +1231,7 @@ bool wp_memcpy_d2d(void* context, void* dest, void* src, size_t n, void* stream)
     // make recording unconditional at capture time. For now we still execute
     // the CUDA op live under stream capture, but the record itself is API-
     // intent only and doesn't depend on the live call's result.
-    APICState* apic_state = wp_apic_get_cuda_recording_state();
+    APICState* apic_state = wp_apic_get_cuda_recording_state(cuda_stream);
     if (apic_state && n > 0) {
         APICAddress dst_addr = apic_resolve_live_ptr(apic_state, (uint64_t)dest, n);
         APICAddress src_addr = apic_resolve_live_ptr(apic_state, (uint64_t)src, n);
@@ -1279,7 +1408,7 @@ bool wp_memset_device(void* context, void* dest, int value, size_t n, void* stre
     // make recording unconditional at capture time. For now we still execute
     // the CUDA op live under stream capture, but the record itself is API-
     // intent only and doesn't depend on the live call's result.
-    APICState* apic_state = wp_apic_get_cuda_recording_state();
+    APICState* apic_state = wp_apic_get_cuda_recording_state(cuda_stream);
     if (apic_state && n > 0) {
         APICAddress addr = apic_resolve_live_ptr(apic_state, (uint64_t)dest, n);
         apic_record_memset(apic_state, addr.region_id, addr.offset, n, value);
@@ -1366,7 +1495,7 @@ template <typename T> __global__ void memtile_value_kernel(T* dst, T value, size
 // during a capture. No-op outside a CUDA APIC capture.
 static void apic_capture_memtile_device(void* dst, const void* src, size_t srcsize, size_t n)
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || n == 0 || srcsize == 0 || srcsize > WP_FILL_VALUE_INLINE_BYTES_2)
         return;
     // Guard the byte-span multiplication against overflow (srcsize is already
@@ -1414,7 +1543,7 @@ void wp_memtile_device(void* context, void* dst, const void* src, size_t srcsize
         wp_launch_device(WP_CURRENT_CONTEXT, memtile_kernel, n, (dst, value_devptr, srcsize, n));
 
         if (free_devptr) {
-            wp_free_device(WP_CURRENT_CONTEXT, value_devptr);
+            free_device_on_stream(WP_CURRENT_CONTEXT, value_devptr, get_current_stream());
         }
     }
 }
@@ -2280,6 +2409,20 @@ WP_API void wp_array_fill_device(void* context, void* arr_ptr, int arr_type, con
 
     ContextGuard guard(context);
 
+    // Record-and-execute a strided or indexed fill under CUDA APIC capture: record the
+    // layout and value into the byte stream, then fall through so the live fill issues
+    // onto the captured stream. Only values the by-value kernels take are recordable;
+    // the Python fill_() path rejects larger ones under CUDA APIC capture. Recording
+    // runs under the fill's context and checks its stream, so a fill on another
+    // device or on a stream outside the capture is not recorded.
+    APICState* apic_state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
+    if (apic_state && (arr_type == wp::ARRAY_TYPE_REGULAR || arr_type == wp::ARRAY_TYPE_INDEXED) && value_size > 0
+        && static_cast<size_t>(value_size) <= WP_FILL_VALUE_INLINE_BYTES_2) {
+        apic_record_array_fill(
+            apic_state, /*live=*/true, arr_ptr, arr_type, value_ptr, static_cast<uint32_t>(value_size)
+        );
+    }
+
     void* value_devptr = NULL;
     bool free_devptr = true;
 
@@ -2349,7 +2492,7 @@ WP_API void wp_array_fill_device(void* context, void* arr_ptr, int arr_type, con
     }
 
     if (free_devptr) {
-        wp_free_device(WP_CURRENT_CONTEXT, value_devptr);
+        free_device_on_stream(WP_CURRENT_CONTEXT, value_devptr, get_current_stream());
     }
 }
 
@@ -2359,12 +2502,13 @@ WP_API void wp_array_fill_device(void* context, void* arr_ptr, int arr_type, con
 // must execute so the driver captures it into the native graph; the byte
 // stream additionally carries it for persistent .wrp save/load. No-op outside
 // a CUDA APIC capture (wp_apic_get_cuda_recording_state returns null, including
-// during a CPU-targeted capture and during graph rebuild).
+// during a CPU-targeted capture, during graph rebuild, and on a stream outside
+// the capture).
 static void apic_capture_array_scan_device(
     uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, uint8_t dtype, bool inclusive
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state || len <= 0)
         return;
     uint64_t scalar_size = apic_type_size(dtype);
@@ -2381,35 +2525,99 @@ static void apic_capture_array_scan_device(
 }
 
 bool wp_array_scan_int_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
 {
     apic_capture_array_scan_device(in, out, len, in_stride, out_stride, type_len, APIC_TYPE_INT32, inclusive);
-    return scan_device((const int*)in, (int*)out, len, in_stride, out_stride, type_len, inclusive);
+    return scan_device(
+        (const int*)in, (int*)out, len, in_stride, out_stride, type_len, inclusive, (void*)temp_storage,
+        temp_storage_bytes
+    );
+}
+
+bool wp_array_scan_int_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
+{
+    return scan_device_temp_storage_size<int>(context, len, temp_storage_bytes);
 }
 
 bool wp_array_scan_int64_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
 {
     apic_capture_array_scan_device(in, out, len, in_stride, out_stride, type_len, APIC_TYPE_INT64, inclusive);
-    return scan_device((const int64_t*)in, (int64_t*)out, len, in_stride, out_stride, type_len, inclusive);
+    return scan_device(
+        (const int64_t*)in, (int64_t*)out, len, in_stride, out_stride, type_len, inclusive, (void*)temp_storage,
+        temp_storage_bytes
+    );
+}
+
+bool wp_array_scan_int64_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
+{
+    return scan_device_temp_storage_size<int64_t>(context, len, temp_storage_bytes);
 }
 
 bool wp_array_scan_float_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
 {
     apic_capture_array_scan_device(in, out, len, in_stride, out_stride, type_len, APIC_TYPE_FLOAT32, inclusive);
-    return scan_device((const float*)in, (float*)out, len, in_stride, out_stride, type_len, inclusive);
+    return scan_device(
+        (const float*)in, (float*)out, len, in_stride, out_stride, type_len, inclusive, (void*)temp_storage,
+        temp_storage_bytes
+    );
+}
+
+bool wp_array_scan_float_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
+{
+    return scan_device_temp_storage_size<float>(context, len, temp_storage_bytes);
 }
 
 bool wp_array_scan_double_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
 {
     apic_capture_array_scan_device(in, out, len, in_stride, out_stride, type_len, APIC_TYPE_FLOAT64, inclusive);
-    return scan_device((const double*)in, (double*)out, len, in_stride, out_stride, type_len, inclusive);
+    return scan_device(
+        (const double*)in, (double*)out, len, in_stride, out_stride, type_len, inclusive, (void*)temp_storage,
+        temp_storage_bytes
+    );
+}
+
+bool wp_array_scan_double_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
+{
+    return scan_device_temp_storage_size<double>(context, len, temp_storage_bytes);
 }
 
 int wp_cuda_driver_version()
@@ -2834,9 +3042,6 @@ void wp_cuda_context_destroy(void* context)
         if (ctx == wp_cuda_context_get_current())
             wp_cuda_context_set_current(NULL);
 
-        // release the radix sort side stream associated with this context
-        radix_sort_context_release(context);
-
         // release the cached info about this context
         ContextInfo* info = get_context_info(ctx);
         void* device_context = NULL;
@@ -2846,6 +3051,12 @@ void wp_cuda_context_destroy(void* context)
 
             if (info->stream)
                 check_cu(cuStreamDestroy_f(info->stream));
+
+            {
+                std::lock_guard<std::mutex> lock(g_capture_backing_mutex);
+                if (info->allocation_stream)
+                    check_cu(cuStreamDestroy_f(info->allocation_stream));
+            }
 
             if (info->conditional_module)
                 check_cu(cuModuleUnload_f(info->conditional_module));
@@ -3485,6 +3696,49 @@ bool wp_cuda_graph_begin_capture(void* context, void* stream, int external, int 
     return true;
 }
 
+static __global__ void graph_root_kernel() { }
+
+// Pre-R580 drivers can run a graph's first non-kernel node (e.g., a memset) before
+// earlier work in the launch stream has finished.
+static bool insert_graph_root_kernel(cudaGraph_t cuda_graph)
+{
+    size_t num_roots = 0;
+    if (!check_cuda(cudaGraphGetRootNodes(cuda_graph, NULL, &num_roots)))
+        return false;
+    std::vector<cudaGraphNode_t> roots(num_roots);
+    if (!check_cuda(cudaGraphGetRootNodes(cuda_graph, roots.data(), &num_roots)))
+        return false;
+
+    bool all_kernels = true;
+    for (cudaGraphNode_t root : roots) {
+        CUgraphNodeType node_type;
+        if (!check_cu(cuGraphNodeGetType_f(root, &node_type)))
+            return false;
+        if (node_type != CU_GRAPH_NODE_TYPE_KERNEL) {
+            all_kernels = false;
+            break;
+        }
+    }
+    if (all_kernels)
+        return true;
+
+    cudaKernelNodeParams params = {};
+    params.func = (void*)graph_root_kernel;
+    params.gridDim = dim3(1);
+    params.blockDim = dim3(1);
+
+    cudaGraphNode_t kernel_node = NULL;
+    if (!check_cuda(cudaGraphAddKernelNode(&kernel_node, cuda_graph, NULL, 0, &params)))
+        return false;
+
+    std::vector<cudaGraphNode_t> from(num_roots, kernel_node);
+#if CUDA_VERSION >= 13000
+    return check_cuda(cudaGraphAddDependencies(cuda_graph, from.data(), roots.data(), NULL, num_roots));
+#else
+    return check_cuda(cudaGraphAddDependencies(cuda_graph, from.data(), roots.data(), num_roots));
+#endif
+}
+
 bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
 {
     ContextGuard guard(context);
@@ -3509,40 +3763,72 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
 
     // get capture info
     bool external = capture->external;
+    const bool conditional_alloc_failed = capture->conditional_alloc_failed;
     uint64_t capture_id = capture->id;
     std::vector<FreeInfo> tmp_allocs = capture->tmp_allocs;
+
+    if (external) {
+        // Only the external owner may end the underlying CUDA capture.
+        std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+        g_detached_external_captures[cuda_stream] = capture->context;
+    }
 
     // clear capture info
     stream_info->capture = NULL;
     g_captures.erase(capture_id);
     delete capture;
 
-    // a lambda to clean up on exit in case of error
-    auto clean_up = [cuda_stream, capture_id, external]() {
-        // unreference outstanding graph allocs so that they will be released with the user reference
-        for (auto it = g_graph_allocs.begin(); it != g_graph_allocs.end(); /*noop*/) {
-            GraphAllocInfo& alloc_info = it->second;
-            if (alloc_info.capture_id == capture_id) {
-                if (!alloc_info.ref_exists) {
-                    // The user reference was already dropped (e.g., freed during conditional
-                    // body capture). No graph instance will exist to own the allocation, so
-                    // free it once graph captures complete.
-                    defer_release(ReleaseKind::DeviceFreeAsyncUnmapped, alloc_info.context, (uint64_t)it->first);
-                    it = g_graph_allocs.erase(it);
-                    continue;
+    bool graph_resources_owned = false;
+
+    // Clean up an unsuccessful capture, including allocations made by conditional bodies.
+    auto clean_up = [cuda_stream, capture_id, external, &graph_resources_owned,
+                     &tmp_allocs](cudaGraph_t unpublished_graph = NULL, bool capture_ended = false) {
+        // After attaching a user object, its callback alone may retire these pointers.
+        if (!graph_resources_owned) {
+            for (auto it = g_graph_allocs.begin(); it != g_graph_allocs.end(); /*noop*/) {
+                GraphAllocInfo& alloc_info = it->second;
+                if (alloc_info.capture_id == capture_id) {
+                    if (!alloc_info.ref_exists) {
+                        defer_release(ReleaseKind::DeviceFreeAsyncUnmapped, alloc_info.context, (uint64_t)it->first);
+                        it = g_graph_allocs.erase(it);
+                        continue;
+                    }
+                    alloc_info.graph_destroyed = true;
                 }
-                alloc_info.graph_destroyed = true;
+                ++it;
             }
-            ++it;
         }
 
-        // make sure we terminate the capture
         if (!external) {
-            cudaGraph_t graph = NULL;
-            cudaStreamEndCapture(cuda_stream, &graph);
-            cudaGetLastError();
+            if (!capture_ended) {
+                cudaStreamEndCapture(cuda_stream, &unpublished_graph);
+                cudaGetLastError();
+            }
+            if (unpublished_graph)
+                check_cuda(cudaGraphDestroy(unpublished_graph));
         }
+
+        if (!graph_resources_owned) {
+            for (const FreeInfo& tmp_info : tmp_allocs) {
+                if (tmp_info.context)
+                    defer_release(
+                        tmp_info.is_async ? ReleaseKind::DeviceFreeAsync : ReleaseKind::DeviceFree, tmp_info.context,
+                        (uint64_t)tmp_info.ptr
+                    );
+                else
+                    wp_free_host(tmp_info.ptr);
+            }
+        }
+        // An external owner must end its failed capture before queued releases can run.
+        if (g_captures.empty() && !external)
+            run_deferred_actions();
     };
+
+    if (conditional_alloc_failed) {
+        clean_up();
+        wp::set_error_string("Warp error: conditional graph allocation failed during capture");
+        return false;
+    }
 
     // get captured graph without ending the capture in case it is external
     cudaGraph_t graph = get_capture_graph(cuda_stream);
@@ -3596,8 +3882,19 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
         graph_info->unfreed_allocs = unfreed_allocs;
         graph_info->tmp_allocs = tmp_allocs;
         cudaUserObject_t user_object;
-        check_cuda(cudaUserObjectCreate(&user_object, graph_info, on_graph_destroy, 1, cudaUserObjectNoDestructorSync));
-        check_cuda(cudaGraphRetainUserObject(graph, user_object, 1, cudaGraphUserObjectMove));
+        if (!check_cuda(
+                cudaUserObjectCreate(&user_object, graph_info, on_graph_destroy, 1, cudaUserObjectNoDestructorSync)
+            )) {
+            delete graph_info;
+            clean_up();
+            return false;
+        }
+        graph_resources_owned = true;
+        if (!check_cuda(cudaGraphRetainUserObject(graph, user_object, 1, cudaGraphUserObjectMove))) {
+            check_cuda(cudaUserObjectRelease(user_object, 1));
+            clean_up();
+            return false;
+        }
 
         // ensure graph is still valid
         if (get_capture_graph(cuda_stream) != graph) {
@@ -3611,12 +3908,21 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
         return true;
 
     // end the capture
-    if (!check_cuda(cudaStreamEndCapture(cuda_stream, &graph)))
+    cudaGraph_t completed_graph = NULL;
+    if (!check_cuda(cudaStreamEndCapture(cuda_stream, &completed_graph))) {
+        clean_up(completed_graph, true);
         return false;
+    }
+    graph = completed_graph;
 
     // process deferred free list if no more captures are ongoing
     if (g_captures.empty()) {
         run_deferred_actions();
+    }
+
+    if (wp_cuda_driver_version() < 13000 && !insert_graph_root_kernel(graph)) {
+        cudaGraphDestroy(graph);
+        return false;
     }
 
     if (graph_ret)
@@ -4264,7 +4570,10 @@ static const char* get_graph_node_type_name(CUgraphNodeType type)
 // check if a graph can be launched as a child graph
 static bool is_valid_child_graph(void* child_graph)
 {
-    // disallowed child graph nodes according to the documentation of cuGraphAddChildGraphNode()
+    // Node types that cudaGraphAddChildGraphNode() rejects because it clones the
+    // child graph. CUDA 12.9+ accepts alloc/free nodes if the child is moved into
+    // the parent instead, but moving consumes the caller's graph. Conditional
+    // nodes are rejected either way.
     static const std::unordered_set<CUgraphNodeType> disallowed_nodes {
         CU_GRAPH_NODE_TYPE_MEM_ALLOC,
         CU_GRAPH_NODE_TYPE_MEM_FREE,
@@ -4329,6 +4638,29 @@ bool wp_cuda_graph_check_conditional_body(void* body_graph)
                 "Conditional body graph contains an unsupported operation (%s)", get_graph_node_type_name(node_type)
             );
             return false;
+        } else if (node_type == CU_GRAPH_NODE_TYPE_MEMCPY) {
+            cudaMemcpy3DParms params = {};
+            if (!check_cuda(cudaGraphMemcpyNodeGetParams(nodes[i], &params)))
+                return false;
+
+            // Do not query device operands: a parent graph allocation may not be mapped yet.
+            const void* host_ptr = NULL;
+            if (params.kind == cudaMemcpyHostToDevice)
+                host_ptr = params.srcPtr.ptr;
+            else if (params.kind == cudaMemcpyDeviceToHost)
+                host_ptr = params.dstPtr.ptr;
+            if (host_ptr) {
+                cudaPointerAttributes attributes = {};
+                if (!check_cuda(cudaPointerGetAttributes(&attributes, host_ptr)))
+                    return false;
+                if (attributes.type == cudaMemoryTypeUnregistered) {
+                    wp::set_error_string(
+                        "Conditional body graph contains an unsupported operation "
+                        "(memory copy involving pageable host memory)"
+                    );
+                    return false;
+                }
+            }
         } else if (node_type == CU_GRAPH_NODE_TYPE_GRAPH) {
             // check nested child graphs recursively
             cudaGraph_t child_graph = NULL;
@@ -4567,6 +4899,14 @@ bool write_file(const char* data, size_t size, std::string filename, const char*
     }
 }
 
+// NVRTC and nvJitLink count the PTX string's NUL terminator in its size.
+// Leaving it out keeps the PTX files Warp writes plain text; the module
+// loaders append their own terminator.
+static size_t ptx_size_without_nul(const char* ptx, size_t size)
+{
+    return (size > 0 && ptx[size - 1] == '\0') ? size - 1 : size;
+}
+
 #if WP_ENABLE_MATHDX
 bool check_nvjitlink_result(nvJitLinkHandle handle, nvJitLinkResult result, const char* file, int line)
 {
@@ -4586,7 +4926,73 @@ bool check_nvjitlink_result(nvJitLinkHandle handle, nvJitLinkResult result, cons
         return true;
     }
 }
+
+// Link Warp's NVRTC LTO-IR with the MathDx inputs. On success, `output` holds
+// the linked PTX or CUBIN instead of the LTO-IR. With `quiet_nvvm_error`, an
+// NVVM failure in nvJitLinkComplete() is returned without printing its log, so
+// the caller can retry with other options.
+static nvJitLinkResult link_ltoirs(
+    std::vector<char>& output,
+    std::vector<const char*>& lopts,
+    bool use_ptx,
+    size_t num_ltoirs,
+    char** ltoirs,
+    size_t* ltoir_sizes,
+    int* ltoir_input_types,
+    bool quiet_nvvm_error
+)
+{
+    nvJitLinkHandle handle = nullptr;
+    nvJitLinkResult result = nvJitLinkCreate(&handle, lopts.size(), lopts.data());
+    if (!check_nvjitlink(handle, result))
+        return result;
+
+    result = nvJitLinkAddData(handle, NVJITLINK_INPUT_LTOIR, output.data(), output.size(), "nvrtc_output");
+    check_nvjitlink(handle, result);
+
+    for (size_t ltoidx = 0; ltoidx < num_ltoirs && result == NVJITLINK_SUCCESS; ltoidx++) {
+        nvJitLinkInputType input_type = static_cast<nvJitLinkInputType>(ltoir_input_types[ltoidx]);
+        result = nvJitLinkAddData(handle, input_type, ltoirs[ltoidx], ltoir_sizes[ltoidx], "lto_online");
+        check_nvjitlink(handle, result);
+    }
+
+    if (result == NVJITLINK_SUCCESS) {
+        result = nvJitLinkComplete(handle);
+        if (!(quiet_nvvm_error && result == NVJITLINK_ERROR_NVVM_COMPILE))
+            check_nvjitlink(handle, result);
+    }
+
+    if (result == NVJITLINK_SUCCESS) {
+        size_t linked_size = 0;
+        std::vector<char> linked;
+        if (use_ptx) {
+            check_nvjitlink(handle, nvJitLinkGetLinkedPtxSize(handle, &linked_size));
+            linked.resize(linked_size);
+            check_nvjitlink(handle, nvJitLinkGetLinkedPtx(handle, linked.data()));
+        } else {
+            check_nvjitlink(handle, nvJitLinkGetLinkedCubinSize(handle, &linked_size));
+            linked.resize(linked_size);
+            check_nvjitlink(handle, nvJitLinkGetLinkedCubin(handle, linked.data()));
+        }
+        output.swap(linked);
+    }
+
+    check_nvjitlink(handle, nvJitLinkDestroy(&handle));
+    return result;
+}
 #endif
+
+// Whether a debug-mode NVRTC build compiles device-debug code (-G). Windows
+// debug builds keep assertions and line info only.
+static bool nvrtc_device_debug(bool debug)
+{
+#ifdef _WIN32
+    (void)debug;
+    return false;
+#else
+    return debug;
+#endif
+}
 
 // Append every NVRTC option shared by Warp's normal module compiler and APIC's
 // portable source-recompile path. Keep path-specific options (include paths,
@@ -4657,9 +5063,8 @@ static void append_common_nvrtc_compile_options(
     if (debug) {
         options.push_back("--define-macro=_DEBUG");
         options.push_back("--generate-line-info");
-#ifndef _WIN32
-        options.push_back("--device-debug");  // -G
-#endif
+        if (nvrtc_device_debug(debug))
+            options.push_back("--device-debug");  // -G
     } else {
         options.push_back("--define-macro=NDEBUG");
 
@@ -4717,9 +5122,15 @@ size_t wp_cuda_compile_program(
     int* ltoir_input_types
 )
 {
-    // use file extension to determine whether to output PTX or CUBIN
+    // use file extension to determine whether to output PTX, raw LTOIR, or CUBIN
     const char* output_ext = strrchr(output_path, '.');
     bool use_ptx = output_ext && strcmp(output_ext + 1, "ptx") == 0;
+    bool use_ltoir = output_ext && strcmp(output_ext + 1, "ltoir") == 0;
+
+    if (use_ltoir && num_ltoirs > 0) {
+        fprintf(stderr, "Warp error: raw LTOIR output cannot be combined with external link inputs\n");
+        return size_t(-1);
+    }
     const bool print_debug = (std::getenv("WARP_DEBUG") != nullptr);
 
     // check include dir path len (path + option)
@@ -4795,7 +5206,7 @@ size_t wp_cuda_compile_program(
         opts.push_back(stored_options.back().c_str());
     }
 
-    if (num_ltoirs > 0) {
+    if (num_ltoirs > 0 || use_ltoir) {
         opts.push_back("-dlto");
         opts.push_back("--relocatable-device-code=true");
     }
@@ -4857,7 +5268,13 @@ size_t wp_cuda_compile_program(
     nvrtcResult (*get_output_size)(nvrtcProgram, size_t*);
     nvrtcResult (*get_output_data)(nvrtcProgram, char*);
     const char* output_mode;
-    if (num_ltoirs > 0) {
+    if (use_ltoir) {
+        // Raw LTOIR artifact (e.g. a link object for an external device linker
+        // such as tileiras); plain NVRTC, no nvJitLink step.
+        get_output_size = nvrtcGetLTOIRSize;
+        get_output_data = nvrtcGetLTOIR;
+        output_mode = "wb";
+    } else if (num_ltoirs > 0) {
 #if WP_ENABLE_MATHDX
         get_output_size = nvrtcGetLTOIRSize;
         get_output_data = nvrtcGetLTOIR;
@@ -4893,7 +5310,6 @@ size_t wp_cuda_compile_program(
                     );
                     return size_t(-1);
                 }
-                nvJitLinkHandle handle = nullptr;
                 std::vector<const char*> lopts = { "-dlto", arch_opt_lto };
                 if (use_ptx) {
                     lopts.push_back("-ptx");
@@ -4904,75 +5320,71 @@ size_t wp_cuda_compile_program(
                         printf("%s\n", o);
                     }
                 }
-                if (!check_nvjitlink(handle, nvJitLinkCreate(&handle, lopts.size(), lopts.data()))) {
-                    res = nvrtcResult(-1);
-                }
-                // Links
                 if (std::getenv("WARP_DUMP_LTOIR")) {
                     write_file(output.data(), output.size(), "nvrtc_output.ltoir", "wb");
-                }
-                if (!check_nvjitlink(
-                        handle,
-                        nvJitLinkAddData(handle, NVJITLINK_INPUT_LTOIR, output.data(), output.size(), "nvrtc_output")
-                    ))  // NVRTC business
-                {
-                    res = nvrtcResult(-1);
-                }
-                for (size_t ltoidx = 0; ltoidx < num_ltoirs; ltoidx++) {
-                    nvJitLinkInputType input_type = static_cast<nvJitLinkInputType>(ltoir_input_types[ltoidx]);
-                    const char* ext = ".unknown";
-                    switch (input_type) {
-                    case NVJITLINK_INPUT_CUBIN:
-                        ext = ".cubin";
-                        break;
-                    case NVJITLINK_INPUT_LTOIR:
-                        ext = ".ltoir";
-                        break;
-                    case NVJITLINK_INPUT_FATBIN:
-                        ext = ".fatbin";
-                        break;
-                    default:
-                        break;
-                    }
-                    if (std::getenv("WARP_DUMP_LTOIR")) {
+                    for (size_t ltoidx = 0; ltoidx < num_ltoirs; ltoidx++) {
+                        const char* ext = ".unknown";
+                        switch (static_cast<nvJitLinkInputType>(ltoir_input_types[ltoidx])) {
+                        case NVJITLINK_INPUT_CUBIN:
+                            ext = ".cubin";
+                            break;
+                        case NVJITLINK_INPUT_LTOIR:
+                            ext = ".ltoir";
+                            break;
+                        case NVJITLINK_INPUT_FATBIN:
+                            ext = ".fatbin";
+                            break;
+                        default:
+                            break;
+                        }
                         write_file(
                             ltoirs[ltoidx], ltoir_sizes[ltoidx],
                             std::string("lto_online_") + std::to_string(ltoidx) + ext, "wb"
                         );
                     }
-                    if (!check_nvjitlink(
-                            handle,
-                            nvJitLinkAddData(handle, input_type, ltoirs[ltoidx], ltoir_sizes[ltoidx], "lto_online")
-                        ))  // External LTOIR
-                    {
-                        res = nvrtcResult(-1);
-                    }
                 }
-                if (!check_nvjitlink(handle, nvJitLinkComplete(handle))) {
+
+                // nvJitLink's default optimizing link can fail on device-debug
+                // LTO-IR for targets older than sm_100 with "Symbol name with
+                // unsupported characters". Linking without
+                // optimization works but is much slower, so only fall back
+                // to it after a failure. The retry passes -g with -O0 so that
+                // nvJitLink generates debug information for the linked code
+                // instead of relying on what the -G input carries.
+                const bool retry_without_optimization = nvrtc_device_debug(debug);
+                nvJitLinkResult link_result = link_ltoirs(
+                    output, lopts, use_ptx, num_ltoirs, ltoirs, ltoir_sizes, ltoir_input_types,
+                    retry_without_optimization && !print_debug
+                );
+                if (retry_without_optimization && link_result == NVJITLINK_ERROR_NVVM_COMPILE) {
+                    fprintf(
+                        stderr,
+                        "Warp warning: nvJitLink failed to link device-debug code, retrying without "
+                        "optimization (-O0). This can take several minutes for large modules.\n"
+                    );
+                    lopts.push_back("-g");
+                    lopts.push_back("-O0");
+                    if (print_debug) {
+                        printf("nvJitLink retry options:\n");
+                        for (auto o : lopts) {
+                            printf("%s\n", o);
+                        }
+                    }
+                    link_result = link_ltoirs(
+                        output, lopts, use_ptx, num_ltoirs, ltoirs, ltoir_sizes, ltoir_input_types, false
+                    );
+                }
+                if (link_result != NVJITLINK_SUCCESS) {
                     res = nvrtcResult(-1);
-                } else {
-                    if (use_ptx) {
-                        size_t ptx_size = 0;
-                        check_nvjitlink(handle, nvJitLinkGetLinkedPtxSize(handle, &ptx_size));
-                        std::vector<char> ptx(ptx_size);
-                        check_nvjitlink(handle, nvJitLinkGetLinkedPtx(handle, ptx.data()));
-                        output = ptx;
-                    } else {
-                        size_t cubin_size = 0;
-                        check_nvjitlink(handle, nvJitLinkGetLinkedCubinSize(handle, &cubin_size));
-                        std::vector<char> cubin(cubin_size);
-                        check_nvjitlink(handle, nvJitLinkGetLinkedCubin(handle, cubin.data()));
-                        output = cubin;
-                    }
                 }
-                check_nvjitlink(handle, nvJitLinkDestroy(&handle));
 #else
                 fprintf(stderr, "Warp error: num_ltoirs > 0 but Warp was not built with MathDx support\n");
                 return size_t(-1);
 #endif
             }
 
-            if (!write_file(output.data(), output.size(), output_path, output_mode)) {
+            const size_t write_size = use_ptx ? ptx_size_without_nul(output.data(), output.size()) : output.size();
+            if (!write_file(output.data(), write_size, output_path, output_mode)) {
                 res = nvrtcResult(-1);
             }
         }
@@ -5263,9 +5675,11 @@ bool wp_cuda_compile_solver(
     CHECK_CUSOLVER(cusolverdxSetOperatorInt64s(
         h, cusolverdxOperatorType::CUSOLVERDX_OPERATOR_ARRANGEMENT, arrangement.size(), arrangement.data()
     ));
-    CHECK_CUSOLVER(cusolverdxSetOperatorInt64(
-        h, cusolverdxOperatorType::CUSOLVERDX_OPERATOR_FILL_MODE, (cusolverdxFillMode)fill_mode
-    ));
+    if (fill_mode >= 0) {
+        CHECK_CUSOLVER(cusolverdxSetOperatorInt64(
+            h, cusolverdxOperatorType::CUSOLVERDX_OPERATOR_FILL_MODE, (cusolverdxFillMode)fill_mode
+        ));
+    }
     CHECK_CUSOLVER(
         cusolverdxSetOperatorInt64(h, cusolverdxOperatorType::CUSOLVERDX_OPERATOR_SM, (long long)(arch * 10))
     );
@@ -5515,6 +5929,10 @@ static bool apic_cuda_compile_program_to_memory(
         diagnostic = std::string("NVRTC output: ") + nvrtcGetErrorString(result);
         return false;
     }
+    if (use_ptx) {
+        // The output is published to the guest cache as a .ptx file.
+        output.resize(ptx_size_without_nul(reinterpret_cast<const char*>(output.data()), output.size()));
+    }
     return true;
 }
 
@@ -5750,10 +6168,10 @@ int wp_cuda_get_max_cluster_dim(void* context, void* kernel, int block_dim, int 
     // Descending probe via cuOccupancyMaxActiveClusters: return the largest
     // cluster_dim the driver reports as launchable. For plain kernels this
     // reveals the device's true cluster limit (8 on integrated Hopper+ SoCs
-    // like Thor sm_101 and DGX Spark sm_121, up to 16 on Hopper/Blackwell
-    // desktop parts). For kernels with __cluster_dims__ baked in, the driver
-    // only accepts the declared size, so we get the declared value back (or
-    // 1 if the device can't support it).
+    // like Thor sm_110, formerly sm_101, and DGX Spark sm_121, up to 16 on
+    // discrete Hopper/Blackwell GPUs). For kernels with __cluster_dims__
+    // baked in, the driver only accepts the declared size, so we get the
+    // declared value back (or 1 if the device can't support it).
     CUlaunchAttribute cluster_attr = {};
     cluster_attr.id = CU_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION;
     cluster_attr.value.clusterDim.y = 1;
@@ -5934,7 +6352,7 @@ size_t wp_cuda_launch_kernel(
 
     // APIC recording: record kernel launch to byte stream if capturing
     if (apic_info) {
-        APICState* state = wp_apic_get_cuda_recording_state();
+        APICState* state = wp_apic_get_cuda_recording_state(stream);
         if (state) {
             // Read shape and size from launch_bounds_t<N> in args[0].
             int ndim = apic_info->kernel_dim;

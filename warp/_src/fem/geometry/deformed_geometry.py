@@ -9,9 +9,31 @@ from warp._src.fem.polynomial import Polynomial
 from warp._src.fem.types import ElementIndex, make_free_sample
 from warp._src.types import type_is_vector, type_size
 
+from .element import Element
 from .geometry import Geometry
 
 _mat32 = wp.types.matrix(shape=(3, 2), dtype=float)
+
+
+def _cell_bounds_sample_points(element: Element, degree: int) -> list[tuple[float, float, float]]:
+    """Return points on the reference cell at which to sample a deformed cell's bounds.
+
+    On triangles and tetrahedra, uses an evenly spaced lattice that includes the vertices, with
+    ``degree + 1`` subdivisions per edge for curved cells (one more than the Lagrange node lattice,
+    so that bulges between nodes are sampled too). Other cells use their Lobatto quadrature points,
+    which include the vertices.
+    """
+    n = 1 if degree <= 1 else degree + 1
+
+    if element == Element.TRIANGLE:
+        # Barycentric coordinates
+        return [(1.0 - (i + j) / n, i / n, j / n) for i in range(n + 1) for j in range(n + 1 - i)]
+
+    if element == Element.TETRAHEDRON:
+        return [(i / n, j / n, k / n) for i in range(n + 1) for j in range(n + 1 - i) for k in range(n + 1 - i - j)]
+
+    points, _weights = element.prototype.instantiate_quadrature(order=degree, family=Polynomial.LOBATTO_GAUSS_LEGENDRE)
+    return points
 
 
 class DeformedGeometry(Geometry):
@@ -284,9 +306,7 @@ class DeformedGeometry(Geometry):
         return cell_bvh_id
 
     def _make_cell_bounds(self):
-        raw_points, _weights = self.reference_cell().prototype.instantiate_quadrature(
-            order=self.field.degree, family=Polynomial.LOBATTO_GAUSS_LEGENDRE
-        )
+        raw_points = _cell_bounds_sample_points(self.reference_cell(), self.field.degree)
 
         CoordsType = self.coords_type
         points = wp.matrix_from_rows(*[CoordsType(*p) for p in raw_points])

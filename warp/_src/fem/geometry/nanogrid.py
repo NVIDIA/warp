@@ -11,7 +11,6 @@ import warp as wp
 from warp._src.fem import cache, utils
 from warp._src.fem.cache import cached_vec_type
 from warp._src.fem.types import NULL_ELEMENT_INDEX, OUTSIDE, ElementIndex, Sample, make_coords, make_free_sample
-from warp._src.logger import log_warning
 
 from .element import Element
 from .geometry import Geometry, _array_load
@@ -76,6 +75,22 @@ class NanogridBase(Geometry):
     def scalar_type(self):
         return self._scalar_type
 
+    @property
+    def name(self) -> str:
+        """Unique name including whether the grid transform is sheared."""
+        base = super().name
+        return f"{base}_sheared" if self._sheared else base
+
+    def _make_grid_cell_closest_point(self):
+        if self._sheared:
+            return self._make_cell_closest_point(assume_linear=True)
+        return type(self).cell_closest_point
+
+    def _make_grid_side_closest_point(self):
+        if self._sheared:
+            return self._make_side_closest_point(assume_linear=True)
+        return type(self).side_closest_point
+
     def reference_cell(self) -> Element:
         return Element.CUBE
 
@@ -88,6 +103,13 @@ class NanogridBase(Geometry):
         vec3_type = cached_vec_type(3, scalar)
 
         transform_np = np.array(self.transform, dtype=np.float64).reshape(3, 3)
+
+        # Index axes that are not orthogonal in world space make per-axis clamping in index
+        # space miss the closest point, so closest-point queries switch to projected gradient
+        # Compare the cosine between each pair of axes, so that a long axis cannot hide shear between shorter ones
+        axis_lengths = np.linalg.norm(transform_np, axis=0)
+        axis_cosines = (transform_np.T @ transform_np) / np.outer(axis_lengths, axis_lengths)
+        self._sheared = bool(np.max(np.abs(axis_cosines - np.eye(3))) > 1.0e-6)
 
         diag = np.diag(transform_np)
         if np.max(np.abs(transform_np - np.diag(diag))) < 1.0e-6 * np.max(diag):
@@ -163,6 +185,18 @@ class NanogridBase(Geometry):
         scalar = grid_geo._scalar_type
         vec3_type = cached_vec_type(3, scalar)
         CoordsType = grid_geo.coords_type
+        sheared = grid_geo._sheared
+
+        @cache.dynamic_func(suffix=(suffix, "window"))
+        def window_scales(args: grid_geo.CellArg, cell_size: vec3_type):
+            # Per-axis index-space half-extent of a world-space ball of radius min(cell_size)
+            min_cell_size = wp.min(cell_size)
+            if wp.static(sheared):
+                # The rows of the inverse transform bound the ball's extent along each index axis
+                inv = args.inverse_transform
+                return min_cell_size * vec3_type(wp.length(inv[0]), wp.length(inv[1]), wp.length(inv[2]))
+            else:
+                return wp.cw_div(vec3_type(min_cell_size), cell_size)
 
         if grid_geo.environment_count() <= 1:
 
@@ -193,7 +227,7 @@ class NanogridBase(Geometry):
                 offset = scalar(0.5)
                 min_cell_size = wp.min(cell_size)
                 max_offset = wp.ceil(max_dist / min_cell_size)
-                scales = wp.cw_div(vec3_type(min_cell_size), vec3_type(cell_size))
+                scales = window_scales(args, cell_size)
 
                 closest_cell = NULL_ELEMENT_INDEX
                 closest_coords = CoordsType()
@@ -216,7 +250,10 @@ class NanogridBase(Geometry):
                                 if wp.static(filter_func is not None):
                                     if filter_func(filter_data, cell_index) != filter_target:
                                         continue
-                                dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
+                                if wp.static(sheared):
+                                    coords, dist = grid_geo.cell_closest_point(args, cell_index, pos)
+                                else:
+                                    dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
 
                                 if dist <= closest_dist:
                                     closest_dist = dist
@@ -265,7 +302,7 @@ class NanogridBase(Geometry):
             offset = scalar(0.5)
             min_cell_size = wp.min(cell_size)
             max_offset = wp.ceil(max_dist / min_cell_size)
-            scales = wp.cw_div(vec3_type(min_cell_size), vec3_type(cell_size))
+            scales = window_scales(args, cell_size)
 
             closest_cell = NULL_ELEMENT_INDEX
             closest_coords = CoordsType()
@@ -295,7 +332,10 @@ class NanogridBase(Geometry):
                             if wp.static(filter_func is not None):
                                 if filter_func(filter_data, cell_index) != filter_target:
                                     continue
-                            dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
+                            if wp.static(sheared):
+                                coords, dist = grid_geo.cell_closest_point(args, cell_index, pos)
+                            else:
+                                dist, coords = grid_geo._cell_closest_point_local(args, cell_index, uvw)
 
                             if dist <= closest_dist:
                                 closest_dist = dist
@@ -558,14 +598,17 @@ class Nanogrid(NanogridBase):
         "side_deformation_gradient": lambda obj: obj._make_side_deformation_gradient(),
         "side_normal": lambda obj: obj._make_side_normal(),
         **Geometry._dynamic_attribute_constructors,
+        # Depend on side_deformation_gradient and side_inverse_deformation_gradient above
+        "cell_closest_point": lambda obj: obj._make_grid_cell_closest_point(),
+        "side_closest_point": lambda obj: obj._make_grid_side_closest_point(),
     }
 
     @classmethod
     def from_environment_voxels(
         cls,
-        points: wp.array | Sequence[wp.array] | None = None,
-        point_envs: wp.array | Sequence[Sequence[int]] | None = None,
-        env_count: int | None = None,
+        points: wp.array,
+        point_envs: wp.array,
+        env_count: int,
         env_offsets: wp.array | Sequence[Sequence[int]] | None = None,
         *,
         point_mask: wp.array | None = None,
@@ -582,7 +625,6 @@ class Nanogrid(NanogridBase):
         max_lower_nodes: int | None = None,
         max_upper_nodes: int | None = None,
         status: wp.array | None = None,
-        cell_ijks: Sequence[wp.array] | None = None,
     ):
         """Construct a sparse grid geometry from environment-tagged active voxel points.
 
@@ -593,7 +635,6 @@ class Nanogrid(NanogridBase):
 
         Args:
             points: Flat ``wp.vec3i`` or ``wp.vec3f`` array of active voxel points.
-                Deprecated: a sequence of per-environment ``wp.vec3i`` arrays is also accepted for compatibility.
             point_envs: Flat ``int32`` array with one environment index per point. Entries for unmasked points must
                 satisfy ``0 <= env < env_count``. Exact builds raise a ``ValueError`` for out-of-range entries.
                 Rebuildable builds ignore those points instead and set ``Volume.REBUILD_INVALID_INPUT`` in ``status``;
@@ -615,27 +656,14 @@ class Nanogrid(NanogridBase):
             transform: Linear transform between packed index and world spaces.
             temporary_store: Shared pool from which to allocate temporary arrays.
             scalar_type: Scalar type for grid coordinates (``wp.float32`` or ``wp.float64``).
-            device: CUDA device on which to build the packed volume.
+            device: Device on which to build the packed volume.
             rebuildable: Whether to allocate persistent capacity for rebuilds.
             max_active_voxels: Maximum number of active voxels for rebuilds. Defaults to the packed cell count.
             max_leaf_nodes: Maximum number of NanoVDB leaf nodes for rebuilds. Defaults to ``max_active_voxels``.
             max_lower_nodes: Maximum number of lower internal nodes for rebuilds. Defaults to ``max_leaf_nodes``.
             max_upper_nodes: Maximum number of upper internal nodes for rebuilds. Defaults to ``max_lower_nodes``.
             status: Optional one-element ``uint32`` array receiving rebuild status flags.
-            cell_ijks: Deprecated keyword alias for the old per-environment ``points`` sequence form.
         """
-
-        if cell_ijks is not None:
-            if points is not None:
-                raise TypeError("points and cell_ijks cannot both be provided")
-            points = cell_ijks
-        if points is None:
-            raise TypeError("points is required")
-
-        if not isinstance(points, wp.array):
-            points, point_envs, env_count, env_offsets = _environment_voxels_from_legacy_sequence(
-                points, point_envs, env_count, env_offsets, device
-            )
 
         generated_env_offsets = env_offsets is None
 
@@ -1064,12 +1092,9 @@ class Nanogrid(NanogridBase):
         o = pos.dtype(1.0)
         proj_coords = make_coords(wp.clamp(coords[0], z, o), wp.clamp(coords[1], z, o))
 
-        flags = args.face_flags[side_index]
-        axis = NanogridBase._get_face_axis(flags)
-        flip = NanogridBase._get_face_inner_offset(flags)
-        cell_coord_offset = NanogridBase._side_to_cell_coords(axis, flip, z, coords - proj_coords)
-
-        return proj_coords, wp.length_sq(wp.volume_index_to_world_dir(args.cell_arg.cell_grid, cell_coord_offset))
+        # Measure in world space so that the offset normal to the side is included
+        proj_pos = Nanogrid.side_position(args, make_free_sample(side_index, proj_coords))
+        return proj_coords, wp.length_sq(pos - proj_pos)
 
     def _build_face_grid(self, temporary_store: cache.TemporaryStore | None = None):
         device = self._cell_grid.device
@@ -1172,71 +1197,11 @@ class Nanogrid(NanogridBase):
         self.side_index_arg_value.invalidate(self)
 
 
-def _environment_voxels_from_legacy_sequence(
-    cell_ijks: Sequence[wp.array],
-    legacy_env_offsets: wp.array | Sequence[Sequence[int]] | None,
-    env_count: int | None,
-    env_offsets: wp.array | Sequence[Sequence[int]] | None,
-    device,
-):
-    log_warning(
-        "The sequence form Nanogrid.from_environment_voxels(cell_ijks, env_offsets=...) is deprecated; "
-        "pass flat points, point_envs, and env_count instead.",
-        category=DeprecationWarning,
-        stacklevel=2,
-    )
-
-    if env_count is not None:
-        raise TypeError("env_count is not accepted with the deprecated cell_ijks sequence form")
-    if env_offsets is not None and legacy_env_offsets is not None:
-        raise TypeError("env_offsets was provided both positionally and by keyword")
-    if env_offsets is None:
-        env_offsets = legacy_env_offsets
-
-    cell_ijks = tuple(cell_ijks)
-    if not cell_ijks:
-        raise ValueError("At least one environment cell array is required")
-
-    if device is None:
-        if not isinstance(cell_ijks[0], wp.array):
-            raise ValueError("Environment 0 cell coordinates must be a 1D wp.vec3i array")
-        device = cell_ijks[0].device
-    else:
-        device = wp.get_device(device)
-
-    normalized = []
-    point_count = 0
-    for env_index, env_cell_ijk in enumerate(cell_ijks):
-        if not isinstance(env_cell_ijk, wp.array) or env_cell_ijk.dtype != wp.vec3i or env_cell_ijk.ndim != 1:
-            raise ValueError(f"Environment {env_index} cell coordinates must be a 1D wp.vec3i array")
-        normalized_cell_ijk = env_cell_ijk
-        if env_cell_ijk.device != device:
-            normalized_cell_ijk = env_cell_ijk.to(device)
-        normalized.append(normalized_cell_ijk)
-        point_count += normalized_cell_ijk.shape[0]
-
-    points = wp.empty(shape=point_count, dtype=wp.vec3i, device=device)
-    point_envs = wp.empty(shape=point_count, dtype=wp.int32, device=device)
-
-    point_offset = 0
-    for env_index, env_cell_ijk in enumerate(normalized):
-        env_point_count = env_cell_ijk.shape[0]
-        if env_point_count:
-            wp.copy(points, env_cell_ijk, dest_offset=point_offset, count=env_point_count)
-            point_envs[point_offset : point_offset + env_point_count].fill_(env_index)
-        point_offset += env_point_count
-
-    return points, point_envs, len(normalized), env_offsets
-
-
 def _normalize_environment_voxels(points: wp.array, point_envs: wp.array, env_count: int, device):
     if device is None:
         device = points.device
     else:
         device = wp.get_device(device)
-
-    if not device.is_cuda:
-        raise RuntimeError("NanoVDB environment volumes can only be built on CUDA devices")
 
     points = _nanogrid_rebuild_points_array(points, device)
     point_envs = _nanogrid_optional_int_array(point_envs, points.shape[0], device, "point_envs")

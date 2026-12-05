@@ -40,9 +40,14 @@ WP_API void wp_apic_destroy_state(APICState* state);
 
 // Begin/end recording: sets/clears thread-local g_apic_state. ``is_cpu`` marks
 // whether the capture targets a CPU device, so device-mismatched host/device
-// hooks can avoid recording into the wrong byte stream.
-WP_API void wp_apic_begin_recording(APICState* state, int is_cpu);
+// hooks can avoid recording into the wrong byte stream. ``stream`` is the CUDA
+// stream the capture runs on, or null for a CPU capture.
+WP_API void wp_apic_begin_recording(APICState* state, int is_cpu, void* stream);
 WP_API void wp_apic_end_recording(APICState* state);
+
+// Set the CUDA context a CUDA capture targets, so that device hooks record
+// only ops issued while that context is current.
+WP_API void wp_apic_set_cuda_context(APICState* state, void* context);
 
 // Access the active recording state for HOST (CPU) capture hooks. Returns
 // nullptr when not capturing OR when the active capture targets CUDA, so a
@@ -51,10 +56,23 @@ WP_API void wp_apic_end_recording(APICState* state);
 // sort.cpp, runlength_encode.cpp, and sparse.cpp.
 WP_API APICState* wp_apic_get_recording_state();
 
-// Access the active recording state for DEVICE (CUDA) capture hooks. Mirror of
-// wp_apic_get_recording_state() for the CUDA side: returns nullptr when not
-// capturing OR when the active capture targets CPU. Called from warp.cu.
-WP_API APICState* wp_apic_get_cuda_recording_state();
+// Access the active recording state for DEVICE (CUDA) capture hooks, for an op
+// issued on ``stream`` (WP_CURRENT_STREAM for the current stream). Returns
+// nullptr when not capturing, when the active capture targets CPU, when the
+// current CUDA context is not the capture's, or when ``stream`` isn't part of
+// the capture. An op on another device or on a stream outside the capture runs
+// right away and isn't in the live graph, so it must not be in the saved one
+// either. Hooks must run under their op's context. Called from the device hooks
+// in warp.cu, sort.cu, reduce.cu, runlength_encode.cu, and sparse.cu.
+WP_API APICState* wp_apic_get_cuda_recording_state(void* stream);
+
+// Whether an op issued on ``stream`` (WP_CURRENT_STREAM for the current
+// stream) belongs to the CUDA capture that ``state`` records: true when
+// ``stream`` is in the same active capture as the capture's stream, which
+// includes streams forked from it. The stream predicate behind
+// wp_apic_get_cuda_recording_state, for the Python call sites, which check the
+// device themselves.
+WP_API bool wp_apic_is_recording_stream(APICState* state, void* stream);
 
 // =============================================================================
 // Memory Region Registration (called from Python)
@@ -162,6 +180,16 @@ WP_API void wp_apic_record_conditional(
     APICBranchBody* branch_b  // consumed; may be NULL for OP_WHILE / IF without else
 );
 
+// Return true if a finished capture records capture_if() or capture_while().
+WP_API bool wp_apic_state_has_conditional(const APICState* state);
+
+// Record a finished CPU child capture in the current branch. The caller must
+// retain the child for the parent's lifetime and reject paused captures. A
+// child that records capture_if() or capture_while() is rejected because CUDA
+// child graph nodes cannot contain conditional nodes. Returns false and sets
+// the error string on invalid input.
+WP_API bool wp_apic_record_child_graph(APICState* state, APICState* child);
+
 // Opaque loaded .wrp graph state (CPU or CUDA; see wp_apic_load_graph).
 // Defined in apic_internal.h.
 struct APICGraph;
@@ -176,10 +204,12 @@ WP_API void wp_apic_register_cpu_kernel(
     APICState* state, const char* kernel_key, const char* module_hash, void* forward_fn, void* backward_fn
 );
 
-// Replay CPU operations from a live capture's byte stream
+// Replay CPU operations from a live capture's byte stream. Returns false
+// without replaying anything while a CPU capture is recording.
 WP_API bool wp_apic_cpu_replay_state(APICState* state);
 
-// Replay CPU operations from a loaded graph's byte stream
+// Replay CPU operations from a loaded graph's byte stream. Returns false
+// without replaying anything while a CPU capture is recording.
 WP_API bool wp_apic_cpu_replay_graph(APICGraph* graph);
 
 // =============================================================================

@@ -9,6 +9,28 @@ import warp as wp
 from warp._src.logger import log_warning
 
 
+def _may_carry_gradients(value) -> bool:
+    """Return whether a recorded launch argument can carry gradients through the tape.
+
+    Only arrays and structs receive adjoints during the backward pass. Arrays of integers or
+    booleans never hold gradients. Any other array, and any struct, counts as differentiable.
+    """
+    if wp._src.types.is_struct(value):
+        return True
+
+    if wp._src.types.is_array(value):
+        scalar_type = wp._src.types.type_scalar_type(value.dtype)
+        return not (wp._src.types.type_is_int(scalar_type) or scalar_type in (wp.bool, bool))
+
+    return False
+
+
+def _launch_may_carry_gradients(launch) -> bool:
+    """Return whether skipping the adjoint of a recorded kernel launch could lose gradients."""
+    inputs, outputs = launch[3], launch[4]
+    return any(_may_carry_gradients(a) for a in (*inputs, *outputs))
+
+
 class Tape:
     """
     Record kernel launches within a Tape scope to enable automatic differentiation.
@@ -127,11 +149,12 @@ class Tape:
                 # kernel option takes precedence over module option
                 enable_backward = launch[0].options.get("enable_backward")
                 if enable_backward is False:
-                    msg = f"Running the tape backwards may produce incorrect gradients because recorded kernel {launch[0].key} is configured with the option 'enable_backward=False'."
-                    log_warning(msg)
+                    if _launch_may_carry_gradients(launch):
+                        msg = f"Running the tape backwards may produce incorrect gradients because recorded kernel {launch[0].key} is configured with the option 'enable_backward=False'."
+                        log_warning(msg)
                 elif enable_backward is None:
                     enable_backward = launch[0].module.options.get("enable_backward")
-                    if enable_backward is False:
+                    if enable_backward is False and _launch_may_carry_gradients(launch):
                         msg = f"Running the tape backwards may produce incorrect gradients because recorded kernel {launch[0].key} is defined in a module with the option 'enable_backward=False' set."
                         log_warning(msg)
 
@@ -649,44 +672,6 @@ class GraphvizTapeVisitor(TapeVisitor):
     def emit_scope_end(self, indent_level: int):
         chart_indent = self.indent_str * indent_level
         self.graphviz_lines.append(f"{chart_indent}}};\n")
-
-
-class ArrayStatsVisitor(TapeVisitor):
-    ArrayState = namedtuple("ArrayState", ["mean", "std", "min", "max"])
-
-    def __init__(self):
-        self.array_names = {}
-        self.launch_data = {}
-        self.launches = []
-        self.array_value_stats = []
-        self.array_grad_stats = []
-
-    def emit_array_node(self, arr: wp.array, label: str, active_scope_stack: list[str], indent_level: int):
-        if arr.device.is_capturing:
-            raise RuntimeError("Cannot record arrays while graph capturing is active.")
-        self.array_names[arr.ptr] = label
-
-    def emit_kernel_launch_node(
-        self, kernel: wp.Kernel, kernel_launch_id: str, launch_data: dict, rendered: bool, indent_level: int
-    ):
-        self.launch_data[kernel_launch_id] = launch_data
-        self.launches.append(kernel_launch_id)
-        value_stats = {}
-        grad_stats = {}
-        for output in launch_data["outputs"]:
-            if isinstance(output, wp.array):
-                arr_np = output.numpy()
-                value_stats[output.ptr] = self.ArrayState(
-                    mean=arr_np.mean(), std=arr_np.std(), min=arr_np.min(), max=arr_np.max()
-                )
-        for input in launch_data["inputs"]:
-            if isinstance(input, wp.array) and input.requires_grad and input.grad is not None:
-                arr_np = input.grad.numpy()
-                grad_stats[input.ptr] = self.ArrayState(
-                    mean=arr_np.mean(), std=arr_np.std(), min=arr_np.min(), max=arr_np.max()
-                )
-        self.array_value_stats.append(value_stats)
-        self.array_grad_stats.insert(0, grad_stats)
 
 
 Launch = namedtuple(

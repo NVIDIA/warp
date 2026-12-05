@@ -29,6 +29,9 @@ namespace volume {
 // Need to kept in sync with constants in python-side Volume class
 static constexpr int CLOSEST = 0;
 static constexpr int LINEAR = 1;
+// Per-voxel data is a 1-D Warp array, whose int32 shape caps it at INT_MAX entries. NanoVDB voxel indices are one-based
+// (0 is the background), so this is both the largest usable voxel count and the largest index that maps to a valid
+// array slot (index - 1).
 static constexpr uint64_t MAX_INDEXABLE_VOXEL_COUNT = 2147483647ull;
 
 // pnanovdb helper function
@@ -271,8 +274,9 @@ template <typename T> struct index_value_accessor : value_accessor_base {
         if (level == 0) {
             pnanovdb_uint64_t voxel_index = get_grid_voxel_index(grid_type, buf, address, ijk);
 
-            if (voxel_index > 0) {
-                return *wp::address(data, voxel_index - 1);
+            // Indices past the limit cannot be represented as an array index; treat them as background.
+            if (voxel_index > 0 && voxel_index <= MAX_INDEXABLE_VOXEL_COUNT) {
+                return *wp::address(data, static_cast<int>(voxel_index - 1));
             }
         }
 
@@ -303,8 +307,8 @@ template <typename T> struct index_value_accessor : value_accessor_base {
         if (level == 0) {
             pnanovdb_uint64_t voxel_index = get_grid_voxel_index(grid_type, buf, address, ijk);
 
-            if (voxel_index > 0) {
-                adj_atomic_add(&index_grad(data, voxel_index - 1), adj_ret);
+            if (voxel_index > 0 && voxel_index <= MAX_INDEXABLE_VOXEL_COUNT) {
+                adj_atomic_add(&index_grad(data, static_cast<int>(voxel_index - 1)), adj_ret);
                 return;
             }
         }
@@ -618,23 +622,27 @@ CUDA_CALLABLE inline void adj_volume_sample_grad(
 }
 
 // Sampling a float volume at the given index-space coordinates, uvw can be fractional
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline float volume_sample_f(uint64_t id, vec3 uvw, int sampling_mode)
 {
     return volume_sample<float>(id, uvw, sampling_mode);
 }
 
 // Sampling an int volume at the given index-space coordinates, uvw can be fractional
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline int32_t volume_sample_i(uint64_t id, vec3 uvw)
 {
     return volume_sample<int32_t>(id, uvw, volume::CLOSEST);
 }
 
 // Sampling a vector volume at the given index-space coordinates, uvw can be fractional
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline vec3 volume_sample_v(uint64_t id, vec3 uvw, int sampling_mode)
 {
     return volume_sample<vec3>(id, uvw, sampling_mode);
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline void adj_volume_sample_f(
     uint64_t id,
     vec3 uvw,
@@ -648,6 +656,7 @@ CUDA_CALLABLE inline void adj_volume_sample_f(
     adj_volume_sample(id, uvw, sampling_mode, adj_id, adj_uvw, adj_sampling_mode, adj_ret);
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline void adj_volume_sample_v(
     uint64_t id,
     vec3 uvw,
@@ -662,11 +671,13 @@ CUDA_CALLABLE inline void adj_volume_sample_v(
 }
 
 // Sampling the volume at the given index-space coordinates, uvw can be fractional
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline float volume_sample_grad_f(uint64_t id, vec3 uvw, int sampling_mode, vec3& grad)
 {
     return volume_sample_grad<float>(id, uvw, sampling_mode, grad);
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline void adj_volume_sample_grad_f(
     uint64_t id,
     vec3 uvw,
@@ -764,16 +775,19 @@ template <typename T> CUDA_CALLABLE inline T volume_lookup(uint64_t id, int32_t 
     return val;
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline float volume_lookup_f(uint64_t id, int32_t i, int32_t j, int32_t k)
 {
     return volume_lookup<float>(id, i, j, k);
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline int32_t volume_lookup_i(uint64_t id, int32_t i, int32_t j, int32_t k)
 {
     return volume_lookup<int32_t>(id, i, j, k);
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline vec3 volume_lookup_v(uint64_t id, int32_t i, int32_t j, int32_t k)
 {
     return volume_lookup<vec3>(id, i, j, k);
@@ -794,7 +808,8 @@ CUDA_CALLABLE inline int32_t volume_lookup_index(uint64_t id, int32_t i, int32_t
     if (level == 0) {
         pnanovdb_uint64_t voxel_index = volume::get_grid_voxel_index(grid_type, buf, address, ijk);
 
-        return static_cast<int32_t>(voxel_index) - 1;
+        // Indices past the limit cannot be addressed by a per-voxel array; report them like inactive voxels.
+        return voxel_index > volume::MAX_INDEXABLE_VOXEL_COUNT ? -1 : static_cast<int32_t>(voxel_index) - 1;
     }
     return -1;
 }
@@ -845,16 +860,19 @@ CUDA_CALLABLE inline void volume_store(uint64_t id, int32_t i, int32_t j, int32_
     }
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline void volume_store_f(uint64_t id, int32_t i, int32_t j, int32_t k, const float& value)
 {
     volume_store(id, i, j, k, value);
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline void volume_store_v(uint64_t id, int32_t i, int32_t j, int32_t k, const vec3& value)
 {
     volume_store(id, i, j, k, value);
 }
 
+WP_COMPILE_IF_USED
 CUDA_CALLABLE inline void volume_store_i(uint64_t id, int32_t i, int32_t j, int32_t k, const int32_t& value)
 {
     volume_store(id, i, j, k, value);

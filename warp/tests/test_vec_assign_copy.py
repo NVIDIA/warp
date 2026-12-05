@@ -133,7 +133,6 @@ def test_bool_vec_assign_copy(test, device):
         wp.expect_eq(b[2], True)
 
     wp.launch(bool_vec_assign_copy_kernel, 1, device=device)
-    wp.synchronize_device(device)
 
 
 devices = get_test_devices()

@@ -571,13 +571,11 @@ class Grid2D(Geometry):
     @wp.func
     def side_closest_point(args: Any, side_index: int, pos: Any):
         coord = Grid2D.side_coordinates(args, side_index, pos)[0]
+        proj_coords = make_coords(wp.clamp(coord, pos.dtype(0.0), pos.dtype(1.0)))
 
-        cell_arg = args.cell_arg
-        side = Grid2D._get_side(args, side_index)
-        long_axis = Grid2D.orient(side.axis, Grid2D.LONG_AXIS)
-        proj_coord = wp.clamp(coord, pos.dtype(0.0), pos.dtype(1.0))
-        dist = (coord - proj_coord) * cell_arg.cell_size[long_axis]
-        return make_coords(proj_coord), dist * dist
+        # Measure in world space so that the offset normal to the side is included
+        proj_pos = Grid2D.side_position(args, make_free_sample(side_index, proj_coords))
+        return proj_coords, wp.length_sq(pos - proj_pos)
 
     def make_filtered_cell_lookup(self, filter_func: wp.Function = None):
         """Create a filtered cell lookup function.
@@ -658,21 +656,19 @@ class Grid2D(Geometry):
         if self.environment_count() <= 1:
 
             @dynamic_func(suffix=suffix, allow_overloads=True)
-            def cell_lookup(
-                args: self.CellArg, pos: vec2_type, max_dist: self._scalar_type, filter_data: Any, filter_target: Any
-            ):
-                return cell_lookup_env(args, pos, max_dist, filter_data, filter_target, 0)
+            def cell_lookup(args: self.CellArg, pos: vec2_type, max_dist: Any, filter_data: Any, filter_target: Any):
+                return cell_lookup_env(args, pos, scalar(max_dist), filter_data, filter_target, 0)
 
         @dynamic_func(suffix=suffix, allow_overloads=True)
         def cell_lookup(
             args: self.CellArg,
             pos: vec2_type,
-            max_dist: self._scalar_type,
+            max_dist: Any,
             filter_data: Any,
             filter_target: Any,
             env_index: int,
         ):
-            return cell_lookup_env(args, pos, max_dist, filter_data, filter_target, env_index)
+            return cell_lookup_env(args, pos, scalar(max_dist), filter_data, filter_target, env_index)
 
         return cell_lookup
 

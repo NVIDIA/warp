@@ -48,6 +48,12 @@ def cpu_simple_array_kernel(a: wp.array[float], output: wp.array[float]):
 
 
 @wp.kernel(module="unique", module_options={"enable_backward": False, "optimization_level": 2})
+def cpu_tid_linear_array_kernel(a: wp.array[float], output: wp.array[float]):
+    i = wp.tid_linear()
+    output[i] = a[i] * 2.0
+
+
+@wp.kernel(module="unique", module_options={"enable_backward": False, "optimization_level": 2})
 def cpu_mixed_dimensional_array_kernel(a: wp.array[float], b: wp.array2d[float], output: wp.array[float]):
     i = wp.tid()
     output[i] = a[i] + b[i, 0]
@@ -115,6 +121,23 @@ class TestCpuVectorization(unittest.TestCase):
                 output = wp.empty_like(a)
                 wp.launch(kernel, dim=len(a), inputs=[a, b], outputs=[output], device="cpu", block_dim=1)
                 np.testing.assert_allclose(output.numpy(), expected, rtol=1.0e-6, atol=1.0e-6)
+
+    def test_vec4_subnormal_arithmetic(self):
+        """Preserve valid subnormal operands under the CPU compiler defaults."""
+        bits = np.array([1, 2, 3, 0x007FFFFF, 0x80000001, 0x80000002, 0x80000003, 0x807FFFFF], dtype=np.uint32)
+        a_np = bits.view(np.float32).reshape(2, 4)
+        b_np = np.full_like(a_np, 2.0)
+        # A fixed bit oracle also detects flushing in the host FP environment.
+        expected = np.array(
+            [3, 6, 9, 0x013FFFFE, 0x80000003, 0x80000006, 0x80000009, 0x813FFFFE], dtype=np.uint32
+        ).reshape(2, 4)
+        for kernel in (cpu_vec4_component_o1_kernel, cpu_vec4_component_kernel):
+            with self.subTest(optimization_level=kernel.module.options["optimization_level"]):
+                a = wp.array(a_np, dtype=wp.vec4f, device="cpu")
+                b = wp.array(b_np, dtype=wp.vec4f, device="cpu")
+                output = wp.empty_like(a)
+                wp.launch(kernel, dim=len(a), inputs=[a, b], outputs=[output], device="cpu", block_dim=1)
+                np.testing.assert_array_equal(output.numpy().view(np.uint32), expected)
 
     def test_vec4_component_slp_optimization_record(self):
         """Check that SLP runs at CPU O2 but not at O1 or with the opt-out."""
@@ -300,8 +323,8 @@ class TestCpuVectorization(unittest.TestCase):
         self.assertIn("_cpu_forward_dispatch(dim, _wp_args)", source)
         self.assertIn("_cpu_backward_dispatch(dim, _wp_args, _wp_adj_args)", source)
         self.assertIn("const bool wp_linear_contiguous = dim->coord_mult == 1", source)
-        self.assertIn("_wp_args->values.strides[0] == (int)sizeof(wp::float32)", source)
-        self.assertIn("_wp_adj_args->values.strides[0] == (int)sizeof(wp::float32)", source)
+        self.assertIn("_wp_args->var_values.strides[0] == (int)sizeof(wp::float32)", source)
+        self.assertIn("_wp_adj_args->var_values.strides[0] == (int)sizeof(wp::float32)", source)
 
     def test_cpu_template_capability_gating(self):
         module = cpu_simple_array_kernel.module
@@ -317,6 +340,13 @@ class TestCpuVectorization(unittest.TestCase):
         self.assertIn(f"{name}_cpu_forward_tasks<true>", source)
         self.assertIn(f"{name}_cpu_backward_tasks<true>", source)
         self.assertIn("wp_contiguous_args", source)
+
+        tid_linear_module = cpu_tid_linear_array_kernel.module
+        tid_linear_name = cpu_tid_linear_array_kernel.get_mangled_name()
+        tid_linear_module.mark_modified()
+        tid_linear_options = tid_linear_module.resolve_options(wp.config, block_dim=block_dim)
+        tid_linear_source, _, _, _, _ = tid_linear_module._run_codegen(tid_linear_options, is_cpu=True)
+        self.assertIn(f"{tid_linear_name}_cpu_forward_tasks<true>", tid_linear_source)
 
         mixed_module = cpu_mixed_dimensional_array_kernel.module
         mixed_name = cpu_mixed_dimensional_array_kernel.get_mangled_name()

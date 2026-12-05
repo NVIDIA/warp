@@ -139,8 +139,6 @@ int wp_init(const char* expected_version)
     return 0;
 }
 
-void wp_shutdown() { }
-
 const char* wp_version() { return WP_VERSION_STRING; }
 
 const char* wp_get_error_string() { return wp::get_error_string(); }
@@ -480,8 +478,9 @@ static void array_copy_nd(
 }
 
 
+// Keep offsets into regular arrays signed and 64-bit for reversed and large views.
 static void array_copy_to_fabric(
-    wp::fabricarray_t<void>& dst, const void* src_data, size_t src_stride, const int* src_indices, size_t elem_size
+    wp::fabricarray_t<void>& dst, const void* src_data, int64_t src_stride, const int* src_indices, size_t elem_size
 )
 {
     const int8_t* src_ptr = static_cast<const int8_t*>(src_data);
@@ -493,14 +492,14 @@ static void array_copy_to_fabric(
             int8_t* dst_ptr = static_cast<int8_t*>(bucket.ptr);
             size_t bucket_size = bucket.index_end - bucket.index_start;
             for (size_t j = 0; j < bucket_size; j++) {
-                size_t idx = *src_indices;
-                memcpy(dst_ptr, src_ptr + idx * elem_size, elem_size);
+                int idx = *src_indices;
+                memcpy(dst_ptr, src_ptr + idx * src_stride, elem_size);
                 dst_ptr += elem_size;
                 ++src_indices;
             }
         }
     } else {
-        if (src_stride == elem_size) {
+        if (src_stride == static_cast<int64_t>(elem_size)) {
             // copy from contiguous array
             for (size_t i = 0; i < dst.nbuckets; i++) {
                 const wp::fabricbucket_t& bucket = dst.buckets[i];
@@ -525,7 +524,7 @@ static void array_copy_to_fabric(
 }
 
 static void array_copy_from_fabric(
-    const wp::fabricarray_t<void>& src, void* dst_data, size_t dst_stride, const int* dst_indices, size_t elem_size
+    const wp::fabricarray_t<void>& src, void* dst_data, int64_t dst_stride, const int* dst_indices, size_t elem_size
 )
 {
     int8_t* dst_ptr = static_cast<int8_t*>(dst_data);
@@ -535,16 +534,15 @@ static void array_copy_from_fabric(
         for (size_t i = 0; i < src.nbuckets; i++) {
             const wp::fabricbucket_t& bucket = src.buckets[i];
             const int8_t* src_ptr = static_cast<const int8_t*>(bucket.ptr);
-            size_t bucket_size = bucket.index_end - bucket.index_start;
-            for (size_t j = 0; j < bucket_size; j++) {
-                int idx = *dst_indices;
-                memcpy(dst_ptr + idx * elem_size, src_ptr, elem_size);
+            // Counting down keeps dst_indices in a register with GCC on x86-64.
+            for (size_t remaining = bucket.index_end - bucket.index_start; remaining > 0; --remaining) {
+                int idx = *dst_indices++;
+                memcpy(dst_ptr + idx * dst_stride, src_ptr, elem_size);
                 src_ptr += elem_size;
-                ++dst_indices;
             }
         }
     } else {
-        if (dst_stride == elem_size) {
+        if (dst_stride == static_cast<int64_t>(elem_size)) {
             // copy to contiguous array
             for (size_t i = 0; i < src.nbuckets; i++) {
                 const wp::fabricbucket_t& bucket = src.buckets[i];
@@ -620,7 +618,7 @@ array_copy_fabric_to_fabric(wp::fabricarray_t<void>& dst, const wp::fabricarray_
 static void array_copy_to_fabric_indexed(
     wp::indexedfabricarray_t<void>& dst,
     const void* src_data,
-    size_t src_stride,
+    int64_t src_stride,
     const int* src_indices,
     size_t elem_size
 )
@@ -630,10 +628,10 @@ static void array_copy_to_fabric_indexed(
     if (src_indices) {
         // copy from indexed array
         for (size_t i = 0; i < dst.size; i++) {
-            size_t src_idx = src_indices[i];
+            int src_idx = src_indices[i];
             size_t dst_idx = dst.indices[i];
             void* dst_ptr = fabricarray_element_ptr(dst.fa, dst_idx, elem_size);
-            memcpy(dst_ptr, src_ptr + dst_idx * elem_size, elem_size);
+            memcpy(dst_ptr, src_ptr + src_idx * src_stride, elem_size);
         }
     } else {
         // copy from contiguous/strided array
@@ -720,7 +718,7 @@ static void array_copy_fabric_to_fabric_indexed(
 static void array_copy_from_fabric_indexed(
     const wp::indexedfabricarray_t<void>& src,
     void* dst_data,
-    size_t dst_stride,
+    int64_t dst_stride,
     const int* dst_indices,
     size_t elem_size
 )
@@ -733,8 +731,8 @@ static void array_copy_from_fabric_indexed(
             size_t idx = src.indices[i];
             if (idx < src.fa.size) {
                 const void* src_ptr = fabricarray_element_ptr(src.fa, idx, elem_size);
-                size_t dst_idx = dst_indices[i];
-                memcpy(dst_ptr + dst_idx * elem_size, src_ptr, elem_size);
+                int dst_idx = dst_indices[i];
+                memcpy(dst_ptr + dst_idx * dst_stride, src_ptr, elem_size);
             } else {
                 fprintf(
                     stderr, "Warp copy error: Source index %llu is out of bounds for fabric array of size %llu",
@@ -930,16 +928,60 @@ WP_API bool wp_array_copy_host(void* dst, void* src, int dst_type, int src_type,
 }
 
 
+// Compute each store's offset from the element index. Do not rewrite the
+// non-indexed loop as a pointer that advances by ``stride``: MSVC 14.51 for
+// ARM64 unrolls that loop with all stores addressed from one base register and
+// drops the second of every four 2-byte stores (the Windows ARM64 fill tests in
+// test_array.py and test_indexedarray.py catch it).
+template <typename T> static void array_fill_1d_value(char* data, int n, size_t stride, const int* indices, T value)
+{
+    if (indices) {
+        for (int i = 0; i < n; i++)
+            *reinterpret_cast<T*>(data + size_t(indices[i]) * stride) = value;
+    } else {
+        for (int i = 0; i < n; i++)
+            *reinterpret_cast<T*>(data + size_t(i) * stride) = value;
+    }
+}
+
+// Fill the innermost dimension: ``n`` elements ``stride`` bytes apart, or at the
+// multiples of ``stride`` that ``indices`` selects. Values of 1, 2, 4, or 8 bytes
+// use typed stores when every element is aligned, which is much faster than a
+// variable-size memcpy per element.
+static void array_fill_1d(char* data, int n, size_t stride, const int* indices, const void* value, size_t value_size)
+{
+    size_t alignment = reinterpret_cast<size_t>(data) | stride;
+    if (value_size == 8 && alignment % 8 == 0) {
+        int64_t v;
+        memcpy(&v, value, sizeof(v));
+        array_fill_1d_value(data, n, stride, indices, v);
+    } else if (value_size == 4 && alignment % 4 == 0) {
+        int32_t v;
+        memcpy(&v, value, sizeof(v));
+        array_fill_1d_value(data, n, stride, indices, v);
+    } else if (value_size == 2 && alignment % 2 == 0) {
+        int16_t v;
+        memcpy(&v, value, sizeof(v));
+        array_fill_1d_value(data, n, stride, indices, v);
+    } else if (value_size == 1) {
+        int8_t v;
+        memcpy(&v, value, sizeof(v));
+        array_fill_1d_value(data, n, stride, indices, v);
+    } else {
+        for (int i = 0; i < n; i++) {
+            size_t idx = indices ? size_t(indices[i]) : size_t(i);
+            memcpy(data + idx * stride, value, value_size);
+        }
+    }
+}
+
+
 static void
 array_fill_strided(void* data, const int* shape, const int* strides, int ndim, const void* value, size_t value_size)
 {
     size_t stride = strides[0];
     if (ndim == 1) {
-        char* p = (char*)data;
-        for (int i = 0; i < shape[0]; i++) {
-            memcpy(p, value, value_size);
-            p += stride;
-        }
+        array_fill_1d((char*)data, shape[0], stride, nullptr, value, value_size);
     } else {
         for (int i = 0; i < shape[0]; i++) {
             char* p = (char*)data + i * stride;
@@ -962,11 +1004,7 @@ static void array_fill_indexed(
 {
     size_t stride = strides[0];
     if (ndim == 1) {
-        for (int i = 0; i < shape[0]; i++) {
-            size_t idx = indices[0] ? indices[0][i] : i;
-            char* p = (char*)data + idx * stride;
-            memcpy(p, value, value_size);
-        }
+        array_fill_1d((char*)data, shape[0], stride, indices[0], value, value_size);
     } else {
         for (int i = 0; i < shape[0]; i++) {
             size_t idx = indices[0] ? indices[0][i] : i;
@@ -1004,6 +1042,18 @@ WP_API void wp_array_fill_host(void* arr_ptr, int arr_type, const void* value_pt
 {
     if (!arr_ptr || !value_ptr)
         return;
+
+    // During capture, record only — don't execute (matches CUDA graph semantics).
+    // Python rejects the layouts the record cannot express before calling here.
+    APICState* state = wp_apic_get_recording_state();
+    if (state && (arr_type == wp::ARRAY_TYPE_REGULAR || arr_type == wp::ARRAY_TYPE_INDEXED)) {
+        if (value_size <= 0
+            || !apic_record_array_fill(
+                state, /*live=*/false, arr_ptr, arr_type, value_ptr, static_cast<uint32_t>(value_size)
+            ))
+            fprintf(stderr, "Warp fill error: cannot record this fill during CPU graph capture\n");
+        return;
+    }
 
     if (arr_type == wp::ARRAY_TYPE_REGULAR) {
         wp::array_t<void>& arr = *static_cast<wp::array_t<void>*>(arr_ptr);
@@ -1277,26 +1327,74 @@ WP_API void wp_cuda_set_context_restore_policy(bool always_restore) { }
 WP_API int wp_cuda_get_context_restore_policy() { return false; }
 
 WP_API bool wp_array_scan_int_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
+{
+    return false;
+}
+WP_API bool wp_array_scan_int_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
 {
     return false;
 }
 WP_API bool wp_array_scan_int64_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
+{
+    return false;
+}
+WP_API bool wp_array_scan_int64_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
 {
     return false;
 }
 WP_API bool wp_array_scan_float_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
 {
     return false;
 }
+WP_API bool wp_array_scan_float_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
+{
+    return false;
+}
 WP_API bool wp_array_scan_double_device(
-    uint64_t in, uint64_t out, int len, int in_stride, int out_stride, int type_len, bool inclusive
+    uint64_t in,
+    uint64_t out,
+    int len,
+    int in_stride,
+    int out_stride,
+    int type_len,
+    bool inclusive,
+    uint64_t temp_storage,
+    size_t temp_storage_bytes
 )
+{
+    return false;
+}
+WP_API bool wp_array_scan_double_device_temp_storage_size(void* context, int len, size_t* temp_storage_bytes)
 {
     return false;
 }

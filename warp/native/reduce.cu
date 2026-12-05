@@ -6,7 +6,6 @@
 #include "apic.h"
 #include "apic_internal.h"
 #include "cuda_util.h"
-#include "temp_buffer.h"
 
 #define THRUST_IGNORE_CUB_VERSION_CHECK
 #include <cub/device/device_reduce.cuh>
@@ -77,7 +76,7 @@ template <typename T> struct cub_strided_iterator {
     CUDA_CALLABLE bool operator!=(const self_type& rhs) const { return (ptr != rhs.ptr); }
 };
 
-template <typename T> void array_sum_device(const T* ptr_a, T* ptr_out, int count, int byte_stride, int type_length)
+template <typename T> bool array_sum_device(const T* ptr_a, T* ptr_out, int count, int byte_stride, int type_length)
 {
     assert((byte_stride % sizeof(T)) == 0);
     const int stride = byte_stride / sizeof(T);
@@ -88,19 +87,25 @@ template <typename T> void array_sum_device(const T* ptr_a, T* ptr_out, int coun
     cub_strided_iterator<const T> ptr_strided { ptr_a, stride };
 
     size_t buff_size = 0;
-    check_cuda(cub::DeviceReduce::Sum(nullptr, buff_size, ptr_strided, ptr_out, count, stream));
-    void* temp_buffer = wp_alloc_device(WP_CURRENT_CONTEXT, buff_size, "(native:reduce)");
+    if (!check_cuda(cub::DeviceReduce::Sum(nullptr, buff_size, ptr_strided, ptr_out, count, stream)))
+        return false;
 
-    for (int k = 0; k < type_length; ++k) {
+    void* temp_buffer = wp_alloc_device(WP_CURRENT_CONTEXT, buff_size, "(native:reduce)");
+    if (buff_size > 0 && !temp_buffer)
+        return false;
+
+    bool success = true;
+    for (int k = 0; k < type_length && success; ++k) {
         cub_strided_iterator<const T> ptr_strided { ptr_a + k, stride };
-        check_cuda(cub::DeviceReduce::Sum(temp_buffer, buff_size, ptr_strided, ptr_out + k, count, stream));
+        success = check_cuda(cub::DeviceReduce::Sum(temp_buffer, buff_size, ptr_strided, ptr_out + k, count, stream));
     }
 
-    wp_free_device(WP_CURRENT_CONTEXT, temp_buffer);
+    free_device_on_stream(WP_CURRENT_CONTEXT, temp_buffer, stream);
+    return success;
 }
 
 template <typename T>
-void array_sum_device_dispatch(const T* ptr_a, T* ptr_out, int count, int byte_stride, int type_length)
+bool array_sum_device_dispatch(const T* ptr_a, T* ptr_out, int count, int byte_stride, int type_length)
 {
     using vec2 = wp::vec_t<2, T>;
     using vec3 = wp::vec_t<3, T>;
@@ -210,7 +215,7 @@ private:
 };
 
 template <typename ElemT, typename ScalarT>
-void array_inner_device(
+bool array_inner_device(
     const ElemT* ptr_a,
     const ElemT* ptr_b,
     ScalarT* ptr_out,
@@ -231,16 +236,20 @@ void array_inner_device(
     cub_inner_product_iterator<ElemT, ScalarT> inner_iterator { ptr_a, ptr_b, stride_a, stride_b, type_length };
 
     size_t buff_size = 0;
-    check_cuda(cub::DeviceReduce::Sum(nullptr, buff_size, inner_iterator, ptr_out, count, stream));
+    if (!check_cuda(cub::DeviceReduce::Sum(nullptr, buff_size, inner_iterator, ptr_out, count, stream)))
+        return false;
+
     void* temp_buffer = wp_alloc_device(WP_CURRENT_CONTEXT, buff_size, "(native:reduce)");
+    if (buff_size > 0 && !temp_buffer)
+        return false;
 
-    check_cuda(cub::DeviceReduce::Sum(temp_buffer, buff_size, inner_iterator, ptr_out, count, stream));
-
-    wp_free_device(WP_CURRENT_CONTEXT, temp_buffer);
+    bool success = check_cuda(cub::DeviceReduce::Sum(temp_buffer, buff_size, inner_iterator, ptr_out, count, stream));
+    free_device_on_stream(WP_CURRENT_CONTEXT, temp_buffer, stream);
+    return success;
 }
 
 template <typename T>
-void array_inner_device_dispatch(
+bool array_inner_device_dispatch(
     const T* ptr_a, const T* ptr_b, T* ptr_out, int count, int byte_stride_a, int byte_stride_b, int type_length
 )
 {
@@ -290,7 +299,7 @@ static void apic_capture_reduction_device(
     uint8_t dtype
 )
 {
-    APICState* state = wp_apic_get_cuda_recording_state();
+    APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM);
     if (!state)
         return;
 
@@ -330,7 +339,7 @@ static void apic_capture_reduction_device(
     );
 }
 
-void wp_array_inner_float_device(
+bool wp_array_inner_float_device(
     uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_len
 )
 {
@@ -338,16 +347,14 @@ void wp_array_inner_float_device(
         a, b, out, count, byte_stride_a, byte_stride_b, type_len, APIC_REDUCTION_INNER, APIC_TYPE_FLOAT32
     );
 
-    void* context = wp_cuda_context_get_current();
-
     const float* ptr_a = (const float*)(a);
     const float* ptr_b = (const float*)(b);
     float* ptr_out = (float*)(out);
 
-    array_inner_device_dispatch(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_len);
+    return array_inner_device_dispatch(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_len);
 }
 
-void wp_array_inner_double_device(
+bool wp_array_inner_double_device(
     uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_len
 )
 {
@@ -359,23 +366,23 @@ void wp_array_inner_double_device(
     const double* ptr_b = (const double*)(b);
     double* ptr_out = (double*)(out);
 
-    array_inner_device_dispatch(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_len);
+    return array_inner_device_dispatch(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_len);
 }
 
-void wp_array_sum_float_device(uint64_t a, uint64_t out, int count, int byte_stride, int type_length)
+bool wp_array_sum_float_device(uint64_t a, uint64_t out, int count, int byte_stride, int type_length)
 {
     apic_capture_reduction_device(a, 0, out, count, byte_stride, 0, type_length, APIC_REDUCTION_SUM, APIC_TYPE_FLOAT32);
 
     const float* ptr_a = (const float*)(a);
     float* ptr_out = (float*)(out);
-    array_sum_device_dispatch(ptr_a, ptr_out, count, byte_stride, type_length);
+    return array_sum_device_dispatch(ptr_a, ptr_out, count, byte_stride, type_length);
 }
 
-void wp_array_sum_double_device(uint64_t a, uint64_t out, int count, int byte_stride, int type_length)
+bool wp_array_sum_double_device(uint64_t a, uint64_t out, int count, int byte_stride, int type_length)
 {
     apic_capture_reduction_device(a, 0, out, count, byte_stride, 0, type_length, APIC_REDUCTION_SUM, APIC_TYPE_FLOAT64);
 
     const double* ptr_a = (const double*)(a);
     double* ptr_out = (double*)(out);
-    array_sum_device_dispatch(ptr_a, ptr_out, count, byte_stride, type_length);
+    return array_sum_device_dispatch(ptr_a, ptr_out, count, byte_stride, type_length);
 }

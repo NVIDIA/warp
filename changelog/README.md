@@ -10,8 +10,9 @@ notes. Pull requests and merge requests add small files here instead of editing
 `CHANGELOG.md` directly.
 
 Add a fragment when a change affects Warp users. Internal maintenance does not
-need one. Reviewers decide whether a fragment is needed and whether it explains
-the user impact clearly.
+need one, and neither does a fix to a feature that has not shipped in a release.
+Reviewers decide whether a fragment is needed and whether it explains the user
+impact clearly.
 
 Examples of internal maintenance include CI runner upkeep, test-only changes,
 formatting or lint cleanup, repository automation, and refactoring that does not
@@ -58,10 +59,19 @@ Use one of these suffixes. They render in this order:
 5. `fixed`
 6. `documentation`
 
-Each fragment becomes one bullet. Do not start its content with `-`. Write in
-imperative present tense and describe what changes for users. Include migration
-guidance in `changed`, `deprecated`, and `removed` entries when users need to
-update their code.
+Each fragment becomes one bullet. When writing a fragment:
+
+- Do not start its content with `-`.
+- Write the first sentence in the imperative mood, describing what changes for
+  users.
+- Write later sentences declaratively, so only actual instructions to users,
+  such as migration guidance, read as commands.
+- Describe the net change relative to `main`, not the history of review
+  changes, and leave out implementation details.
+- Keep fragments about as long as the entries for recent releases in
+  `CHANGELOG.md`.
+- Include migration guidance in `changed`, `deprecated`, and `removed` entries
+  when users need to update their code.
 
 Use a numeric counter for several entries with the same identifier and category:
 
@@ -79,6 +89,6 @@ links.
 Render the pending fragments without modifying the changelog:
 
 ```console
-uvx --from towncrier==25.8.0 towncrier build --draft \
+uvx --from towncrier==26.9.0 towncrier build --draft \
   --version X.Y.Z --date YYYY-MM-DD
 ```
