@@ -45,13 +45,13 @@ def _squared_norms(
 
 
 @wp.kernel(enable_backward=False)
-def _rhs_squared_norms(
-    b: wp.array2d[Any],
-    rhs_sq: wp.array[Any],
+def _row_squared_norms(
+    v: wp.array2d[Any],
+    sq: wp.array[Any],
 ):
-    rhs, block = wp.tid()
-    bv = wp.tile_astype(wp.tile_load(b[rhs], shape=256, offset=block * 256), rhs_sq.dtype)
-    wp.tile_atomic_add(rhs_sq, wp.tile_sum(wp.tile_map(wp.mul, bv, bv)), offset=rhs)
+    row, block = wp.tid()
+    vv = wp.tile_astype(wp.tile_load(v[row], shape=256, offset=block * 256), sq.dtype)
+    wp.tile_atomic_add(sq, wp.tile_sum(wp.tile_map(wp.mul, vv, vv)), offset=row)
 
 
 @wp.kernel(enable_backward=False)
@@ -223,12 +223,13 @@ class _SolveAction:
             device=self.device,
         )
 
-    def _compute_rhs_norms(self, b):
-        self._rhs_sq.zero_()
+    def _row_squared_norms(self, v, sq):
+        """Overwrite ``sq`` with the squared norm of each row of ``v``."""
+        sq.zero_()
         wp.launch_tiled(
-            _rhs_squared_norms,
-            dim=(b.shape[0], (self.n + 255) // 256),
-            inputs=[b, self._rhs_sq],
+            _row_squared_norms,
+            dim=(v.shape[0], (self.n + 255) // 256),
+            inputs=[v, sq],
             block_dim=64,
             device=self.device,
         )
@@ -265,15 +266,42 @@ def _cast(x: wp.array[Any], y: wp.array[Any]):
 
 
 @wp.kernel(enable_backward=False)
-def _add_cast(x: wp.array[Any], y: wp.array[Any]):
+def _add_cast(x: wp.array[Any], d: wp.array[Any], y: wp.array[Any]):
     i = wp.tid()
-    y[i] += y.dtype(x[i])
+    y[i] = x[i] + y.dtype(d[i])
 
 
 @wp.kernel(enable_backward=False)
 def _add_int(src: wp.array[int], dst: wp.array[int]):
     i = wp.tid()
     dst[i] += src[i]
+
+
+@wp.kernel(enable_backward=False)
+def _stage_active(source: wp.array[Any], active: wp.array[int], n: int, target: wp.array[Any]):
+    i = wp.tid()
+    # A stopped RHS gets a zero correction system, which the solvers leave at zero.
+    if active[i // n] != 0:
+        target[i] = target.dtype(source[i])
+    else:
+        target[i] = target.dtype(0.0)
+
+
+@wp.kernel(enable_backward=False)
+def _accept_corrections(candidate_sq: wp.array[Any], residual_sq: wp.array[Any], active: wp.array[int]):
+    k = wp.tid()
+    # A correction that breaks down or does not lower the source residual stops refinement of its RHS.
+    if active[k] != 0 and wp.isfinite(candidate_sq[k]) and candidate_sq[k] < residual_sq[k]:
+        residual_sq[k] = candidate_sq[k]
+    else:
+        active[k] = 0
+
+
+@wp.kernel(enable_backward=False)
+def _copy_active(source: wp.array[Any], active: wp.array[int], n: int, target: wp.array[Any]):
+    i = wp.tid()
+    if active[i // n] != 0:
+        target[i] = source[i]
 
 
 def _working_copy(A, scalar_type):
@@ -359,10 +387,13 @@ class KrylovSolve(_SolveAction):
             count keeps the iterate in ``A``'s scalar type and, ``refinements``
             times, forms ``r = b - A x`` in ``A``'s scalar type, solves ``A d = r``
             from zero in ``working_dtype`` at ``tol`` and ``atol``, and adds ``d``
-            to ``x`` in ``A``'s scalar type. Because the count is fixed, the solve
-            remains graph capturable. Reported ``iterations`` sum across the inner
-            solves, while ``tolerance`` and ``relative_residual`` stay relative to
-            ``||b||``.
+            to ``x`` in ``A``'s scalar type. A correction is kept only if it is
+            finite and lowers ``||b - A x||``; otherwise that RHS keeps its iterate
+            and skips its remaining steps. Both residual modes then report and
+            accept ``||b - A x||`` in ``A``'s scalar type. Because the count is
+            fixed, the solve remains graph capturable. Reported ``iterations`` sum
+            across the inner solves, while ``tolerance`` and ``relative_residual``
+            stay relative to ``||b||``.
         algorithm: Batched product strategy for a sparse ``A``, resolved once at
             construction as in :class:`MultiRHSOperator`, which counts stored
             entries; explicit strategies pin a kernel.
@@ -458,6 +489,7 @@ class KrylovSolve(_SolveAction):
             else:
                 self._x_source = wp.empty(count, dtype=dtype, device=self.device)
             self._ax = wp.empty(count, dtype=dtype, device=self.device)
+        self._x_candidate = wp.empty(count, dtype=dtype, device=self.device) if refinements > 0 else None
         self._prepare_state(M)
 
     def _allocate_diagnostics(self):
@@ -465,9 +497,10 @@ class KrylovSolve(_SolveAction):
         if self.refinements > 0:
             self._iterations_sum = wp.zeros(1, dtype=int, device=self.device)
             self._tolerance_sq = wp.zeros(self.nrhs, dtype=self.working_dtype, device=self.device)
+            self._candidate_sq = wp.zeros_like(self._residual_sq)
+            self._active = wp.zeros(self.nrhs, dtype=int, device=self.device)
         else:
-            self._iterations_sum = None
-            self._tolerance_sq = None
+            self._iterations_sum = self._tolerance_sq = self._candidate_sq = self._active = None
 
     def _operator(self, A, algorithm):
         if not self._batched:
@@ -543,6 +576,8 @@ class KrylovSolve(_SolveAction):
             )
             child._x_source = child._x if self._x_source is self._x else self._x_source[:count]
             child._ax = self._ax[:count]
+        if self._x_candidate is not None:
+            child._x_candidate = self._x_candidate[:count]
         child._prepare_state(M)
         return child
 
@@ -580,6 +615,45 @@ class KrylovSolve(_SolveAction):
         else:
             wp.copy(target, source)
 
+    def _refine(self, rows, x0):
+        """Run the refinement steps into ``_x_source`` and return the solve's result arrays."""
+        b, x, r, candidate = rows.flatten(), self._x_source, self._ax, self._x_candidate
+        residual_rows = r.reshape((self.nrhs, self.n))
+        if x0 is None:
+            x.zero_()
+            wp.copy(r, b)
+        else:
+            wp.copy(x, x0.flatten())
+            self._source_operator.matvec(x, b, r, -1.0, 1.0)
+        self._row_squared_norms(rows, self._rhs_sq)
+        self._row_squared_norms(residual_rows, self._residual_sq)
+        self._active.fill_(1)
+        self._iterations_sum.zero_()
+        for _ in range(self.refinements):
+            wp.launch(_stage_active, r.size, [r, self._active, self.n, self._b], device=self.device)
+            self._x.zero_()
+            step_iterations, _, _ = self.state()
+            wp.launch(_add_int, 1, [step_iterations, self._iterations_sum], device=self.device)
+            # Judge the corrected iterate by its residual in the source precision before keeping it.
+            wp.launch(_add_cast, x.size, [x, self._x, candidate], device=self.device)
+            self._source_operator.matvec(candidate, b, r, -1.0, 1.0)
+            self._row_squared_norms(residual_rows, self._candidate_sq)
+            wp.launch(
+                _accept_corrections,
+                self.nrhs,
+                [self._candidate_sq, self._residual_sq, self._active],
+                device=self.device,
+            )
+            wp.launch(_copy_active, x.size, [candidate, self._active, self.n, x], device=self.device)
+        rtol, atol = _get_tolerances(self.working_dtype, self.tol, self.atol)
+        wp.launch(
+            _outer_tolerance_sq,
+            self.nrhs,
+            [wp.float64(rtol), wp.float64(atol), self._rhs_sq, self._tolerance_sq],
+            device=self.device,
+        )
+        return self._iterations_sum, self._residual_sq, self._tolerance_sq
+
     def solve(
         self, rhs: wp.array, out: wp.array, x0: wp.array | None = None, *, diagnostics: bool = True
     ) -> tuple[wp.array, wp.array, wp.array]:
@@ -607,9 +681,9 @@ class KrylovSolve(_SolveAction):
             the squared residual norm of each RHS used for acceptance, and the
             squared effective tolerance of each RHS. Tolerances use
             ``working_dtype``, and so do residuals with ``residual="recurrence"``.
-            With ``residual="fresh"``, residuals use float64 if either the source
-            or the working dtype is float64, so their dtype can differ from the
-            tolerances'. The arrays belong to
+            With ``residual="fresh"`` or ``refinements``, residuals use float64 if
+            either the source or the working dtype is float64, so their dtype can
+            differ from the tolerances'. The arrays belong to
             this action and are overwritten by its next solve.
 
         Raises:
@@ -621,35 +695,21 @@ class KrylovSolve(_SolveAction):
             raise ValueError("residual='fresh' recomputes residuals for diagnostics; use diagnostics=True")
         rows, result = self._prepare_solve(rhs, out, x0)
         self.update()
-        if self.refinements == 0:
-            self._stage(rows.flatten(), self._b)
-            if x0 is None:
-                self._x.zero_()
-            else:
-                self._stage(x0.flatten(), self._x)
-            iterations, residual_sq, tolerance_sq = self.state()
-            solution = self._x
+        if self.refinements > 0:
+            iterations, residual_sq, tolerance_sq = self._refine(rows, x0)
+            if diagnostics:
+                self._record(iterations, residual_sq, self._rhs_sq, tolerance_sq, 0, self.nrhs)
+            self._stage(self._x_source, result.flatten())
+            return iterations, residual_sq, tolerance_sq
+        self._stage(rows.flatten(), self._b)
+        if x0 is None:
+            self._x.zero_()
         else:
-            rows_flat = rows.flatten()
-            if x0 is None:
-                self._x_source.zero_()
-            else:
-                wp.copy(self._x_source, x0.flatten())
-            self._iterations_sum.zero_()
-            for step in range(self.refinements):
-                if step == 0 and x0 is None:
-                    self._stage(rows_flat, self._b)
-                else:
-                    self._source_operator.matvec(self._x_source, rows_flat, self._ax, -1.0, 1.0)
-                    self._stage(self._ax, self._b)
-                self._x.zero_()
-                step_iters, residual_sq, _ = self.state()
-                wp.launch(_add_int, 1, [step_iters, self._iterations_sum], device=self.device)
-                wp.launch(_add_cast, self._x.size, [self._x, self._x_source], device=self.device)
-            iterations = self._iterations_sum
-            solution = self._x_source
+            self._stage(x0.flatten(), self._x)
+        iterations, residual_sq, tolerance_sq = self.state()
+        solution = self._x
         if self.residual == "fresh":
-            if self._x_source is not self._x and self.refinements == 0:
+            if self._x_source is not self._x:
                 wp.launch(_cast, self._x.size, [self._x, self._x_source], device=self.device)
             solution = self._x_source
             # The caller's RHS is still intact because no output has been written yet.
@@ -658,28 +718,7 @@ class KrylovSolve(_SolveAction):
             self._rhs_sq.zero_()
             self._squared_norms(self._ax.reshape((self.nrhs, self.n)), rows, 0)
             residual_sq = self._residual_sq
-            if self.refinements > 0:
-                rtol, atol = _get_tolerances(self.working_dtype, self.tol, self.atol)
-                wp.launch(
-                    _outer_tolerance_sq,
-                    self.nrhs,
-                    [wp.float64(rtol), wp.float64(atol), self._rhs_sq, self._tolerance_sq],
-                    device=self.device,
-                )
-                tolerance_sq = self._tolerance_sq
             self._record(iterations, residual_sq, self._rhs_sq, tolerance_sq, 0, self.nrhs)
-        elif self.refinements > 0:
-            self._compute_rhs_norms(rows)
-            rtol, atol = _get_tolerances(self.working_dtype, self.tol, self.atol)
-            wp.launch(
-                _outer_tolerance_sq,
-                self.nrhs,
-                [wp.float64(rtol), wp.float64(atol), self._rhs_sq, self._tolerance_sq],
-                device=self.device,
-            )
-            tolerance_sq = self._tolerance_sq
-            if diagnostics:
-                self._record(iterations, residual_sq, self._rhs_sq, tolerance_sq, 0, self.nrhs)
         elif diagnostics:
             # The solver stored ||b||^2 while setting its tolerances.
             self._record(iterations, residual_sq, self.state.rhs_norm_sq, tolerance_sq, 0, self.nrhs)

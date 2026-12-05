@@ -884,6 +884,47 @@ def test_krylov_refinements_offset_diffusion(test, device):
             _cg(matrix, 1, working_dtype=wp.float32, refinements=bad)
 
 
+def test_krylov_refinements_failed_correction(test, device):
+    """Check that refinement keeps its iterate when a later inner solve breaks down."""
+    matrix = _matrix(np.diag([3.0, 7.0]), device, wp.float64, 1)
+    b = wp.array([1.0, 1.0], dtype=wp.float64, device=device)
+    out = wp.empty_like(b)
+    for residual in ("recurrence", "fresh"):
+        # After two steps the float32 correction RHS is tiny enough for BiCGSTAB to break down.
+        action = KrylovSolve(matrix, method="bicgstab", working_dtype=wp.float32, refinements=3, residual=residual)
+        action.solve(b, out)
+        np.testing.assert_allclose(out.numpy(), [1.0 / 3.0, 1.0 / 7.0], rtol=1e-13)
+        np.testing.assert_array_equal(action.converged.numpy(), [1])
+        test.assertLess(action.relative_residual.numpy()[0], 1e-13)
+
+
+def test_krylov_refinements_source_residual(test, device):
+    """Check that refined solves report and accept the residual of the source system."""
+    n = 4
+    matrix = _matrix(np.eye(n), device, wp.float64, 1)
+    b = wp.array(np.ones(n), dtype=wp.float64, device=device)
+    x0 = wp.array(np.full(n, 2.0**23 + 0.25), dtype=wp.float64, device=device)
+    out = wp.empty_like(b)
+    for residual in ("recurrence", "fresh"):
+        # The first correction rounds to a float32 integer, so it leaves a defect of 0.25.
+        once = _cg(matrix, 1, working_dtype=wp.float32, refinements=1, residual=residual)
+        once.solve(b, out, x0)
+        np.testing.assert_allclose(out.numpy(), np.full(n, 1.25))
+        np.testing.assert_array_equal(once.converged.numpy(), [0])
+        np.testing.assert_allclose(once.relative_residual.numpy(), [0.25])
+        twice = _cg(matrix, 1, working_dtype=wp.float32, refinements=2, residual=residual)
+        twice.solve(b, out, x0)
+        np.testing.assert_allclose(out.numpy(), np.ones(n))
+        np.testing.assert_array_equal(twice.converged.numpy(), [1])
+
+    # Without diagnostics, the returned residual is still the source system's.
+    _, residual_sq, tolerance_sq = _cg(matrix, 1, working_dtype=wp.float32, refinements=1).solve(
+        b, out, x0, diagnostics=False
+    )
+    np.testing.assert_allclose(residual_sq.numpy(), [0.0625 * n])
+    test.assertGreater(residual_sq.numpy()[0], tolerance_sq.numpy()[0])
+
+
 class TestSolveAction(unittest.TestCase):
     pass
 
@@ -926,6 +967,8 @@ for func in (
     test_multiple_rhs_storage_change,
     test_multiple_rhs_default_tolerance,
     test_krylov_refinements_offset_diffusion,
+    test_krylov_refinements_failed_correction,
+    test_krylov_refinements_source_residual,
 ):
     add_function_test(TestSolveAction, func.__name__, func, devices=get_test_devices())
 for func in (
