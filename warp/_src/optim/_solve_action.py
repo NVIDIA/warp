@@ -496,7 +496,8 @@ class KrylovSolve(_SolveAction):
         super()._allocate_diagnostics()
         if self.refinements > 0:
             self._iterations_sum = wp.zeros(1, dtype=int, device=self.device)
-            self._tolerance_sq = wp.zeros(self.nrhs, dtype=self.working_dtype, device=self.device)
+            # Squared outer tolerances share the residuals' dtype; float32 overflows for large float64 RHSs.
+            self._tolerance_sq = wp.zeros_like(self._residual_sq)
             self._candidate_sq = wp.zeros_like(self._residual_sq)
             self._active = wp.zeros(self.nrhs, dtype=int, device=self.device)
         else:
@@ -679,12 +680,13 @@ class KrylovSolve(_SolveAction):
         Returns:
             Device arrays of the scheduled iteration count shared by the batch,
             the squared residual norm of each RHS used for acceptance, and the
-            squared effective tolerance of each RHS. Tolerances use
-            ``working_dtype``, and so do residuals with ``residual="recurrence"``.
-            With ``residual="fresh"`` or ``refinements``, residuals use float64 if
-            either the source or the working dtype is float64, so their dtype can
-            differ from the tolerances'. The arrays belong to
-            this action and are overwritten by its next solve.
+            squared effective tolerance of each RHS. Without ``refinements``,
+            tolerances use ``working_dtype``, and so do residuals with
+            ``residual="recurrence"``; with ``residual="fresh"``, residuals use
+            float64 if either the source or the working dtype is float64, so their
+            dtype can differ from the tolerances'. With ``refinements``, residuals
+            and tolerances both use float64 if either dtype is float64. The arrays
+            belong to this action and are overwritten by its next solve.
 
         Raises:
             ValueError: If arrays do not match, if ``diagnostics`` is ``False``

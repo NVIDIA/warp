@@ -925,6 +925,23 @@ def test_krylov_refinements_source_residual(test, device):
     test.assertGreater(residual_sq.numpy()[0], tolerance_sq.numpy()[0])
 
 
+def test_krylov_refinements_large_rhs(test, device):
+    """Check that a refined solve keeps the range of a float64 RHS in its tolerance."""
+    n = 4
+    matrix = _matrix(np.eye(n), device, wp.float64, 1)
+    b = wp.array(np.full(n, 1e30), dtype=wp.float64, device=device)
+    x0 = wp.array(np.full(n, 1e30), dtype=wp.float64, device=device)
+    out = wp.empty_like(b)
+    for residual in ("recurrence", "fresh"):
+        # The squared tolerance (1e-6 * ||b||)^2 = 4e48 is beyond the float32 range.
+        action = _cg(matrix, 1, working_dtype=wp.float32, refinements=1, residual=residual)
+        action.solve(b, out, x0)
+        np.testing.assert_array_equal(out.numpy(), x0.numpy())
+        np.testing.assert_array_equal(action.converged.numpy(), [1])
+        np.testing.assert_array_equal(action.absolute_residual.numpy(), [0.0])
+        np.testing.assert_allclose(action.tolerance.numpy(), [2e24], rtol=1e-6)
+
+
 class TestSolveAction(unittest.TestCase):
     pass
 
@@ -969,6 +986,7 @@ for func in (
     test_krylov_refinements_offset_diffusion,
     test_krylov_refinements_failed_correction,
     test_krylov_refinements_source_residual,
+    test_krylov_refinements_large_rhs,
 ):
     add_function_test(TestSolveAction, func.__name__, func, devices=get_test_devices())
 for func in (
