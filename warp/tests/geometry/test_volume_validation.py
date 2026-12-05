@@ -408,6 +408,16 @@ devices = get_test_devices()
 
 
 class TestVolumeValidation(unittest.TestCase):
+    def test_volume_rejects_retired_index_types_cpu(self):
+        """Reject the retired mutable-mask index grid types."""
+        grid_data = _get_grid_data(_make_dense_index_volume())
+        for grid_type in (21, 22):
+            with self.subTest(grid_type=grid_type):
+                struct.pack_into("<I", grid_data, _PNANOVDB_GRID_OFF_GRID_TYPE, grid_type)
+                with self.assertRaisesRegex(RuntimeError, "Invalid NanoVDB grid structure"):
+                    wp.Volume.load_from_nvdb(_serialize_nvdb_grid(grid_data), device="cpu")
+                _assert_volume_rejected(self, "cpu", grid_data)
+
     def test_volume_load_rejects_invalid_root_offset_cpu(self):
         """Reject serialized volumes whose tree root resolves outside the grid."""
         grid_data = _get_index_grid_data()

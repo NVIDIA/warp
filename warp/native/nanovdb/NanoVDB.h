@@ -144,8 +144,8 @@
 #define NANOVDB_USE_NEW_MAGIC_NUMBERS// enables use of the new magic numbers described above
 
 #define NANOVDB_MAJOR_VERSION_NUMBER 32 // reflects changes to the ABI and hence also the file format
-#define NANOVDB_MINOR_VERSION_NUMBER 8 //  reflects changes to the API but not ABI
-#define NANOVDB_PATCH_VERSION_NUMBER 0 //  reflects changes that does not affect the ABI or API
+#define NANOVDB_MINOR_VERSION_NUMBER 11 // reflects changes to the API but not ABI
+#define NANOVDB_PATCH_VERSION_NUMBER  0 // reflects changes that do not affect the ABI or API
 
 #define TBB_SUPPRESS_DEPRECATED_MESSAGES 1
 
@@ -158,6 +158,11 @@
 // Use this to switch between std::ofstream or FILE implementations
 //#define NANOVDB_USE_IOSTREAMS
 
+// Define NANOVDB_USE_OLD_ACCESSOR before including this header to temporarily
+// restore legacy ReadAccessor behavior where value lookups fall back to root
+// after a leaf-cache miss.
+
+// Comment out to use (slower) branched version of LeafData<FpN,...>::getValue
 #define NANOVDB_FPN_BRANCHLESS
 
 #if !defined(NANOVDB_ALIGN)
@@ -174,17 +179,15 @@ class ValueIndex{};
 /// @brief Dummy type for a voxel whose value equals an offset into an external value array of active values
 class ValueOnIndex{};
 
-/// @brief Like @c ValueIndex but with a mutable mask
-class ValueIndexMask{};
-
-/// @brief Like @c ValueOnIndex but with a mutable mask
-class ValueOnIndexMask{};
-
 /// @brief Dummy type for a voxel whose value equals its binary active state
 class ValueMask{};
 
-/// @brief Dummy type for a 16 bit floating point values (placeholder for IEEE 754 Half)
-class Half{};
+/// @brief Type containing raw 16 bits for half precision floating point values (IEEE 754 Half)
+class Half
+{
+    public:
+    uint16_t raw;
+};
 
 /// @brief Dummy type for a 4bit quantization of float point values
 class Fp4{};
@@ -226,7 +229,7 @@ enum class GridType : uint32_t { Unknown = 0, //  unknown value type - should ra
                                  Vec3f = 6, //  single precision floating 3D vector
                                  Vec3d = 7, //  double precision floating 3D vector
                                  Mask = 8, //  no value, just the active state
-                                 Half = 9, //  half precision floating point value (placeholder for IEEE 754 Half)
+                                 Half = 9, //  half precision floating point value (IEEE 754 Half)
                                  UInt32 = 10, // single precision unsigned integer value
                                  Boolean = 11, // boolean value, encoded in bit array
                                  RGBA8 = 12, // RGBA packed into 32bit word in reverse-order, i.e. R is lowest byte.
@@ -238,14 +241,14 @@ enum class GridType : uint32_t { Unknown = 0, //  unknown value type - should ra
                                  Vec4d = 18, // double precision floating 4D vector
                                  Index = 19, // index into an external array of active and inactive values
                                  OnIndex = 20, // index into an external array of active values
-                                 IndexMask = 21, // like Index but with a mutable mask
-                                 OnIndexMask = 22, // like OnIndex but with a mutable mask
+                                 //IndexMask = 21, // retired ValueIndexMask - available for future use
+                                 //OnIndexMask = 22, // retired ValueOnIndexMask - available for future use
                                  PointIndex = 23, // voxels encode indices to co-located points
                                  Vec3u8 = 24, // 8bit quantization of floating point 3D vector (only as blind data)
                                  Vec3u16 = 25, // 16bit quantization of floating point 3D vector (only as blind data)
                                  UInt8 = 26, // 8 bit unsigned integer values (eg 0 -> 255 gray scale)
                                  End = 27,// total number of types in this enum (excluding StrLen since it's not a type)
-                                 StrLen = End + 12};// this entry is used to determine the minimum size of c-string
+                                 StrLen = End + 11};// this entry is used to determine the minimum size of c-string
 
 /// @brief Maps a GridType to a c-string
 /// @param dst destination string of size 12 or larger
@@ -254,7 +257,7 @@ enum class GridType : uint32_t { Unknown = 0, //  unknown value type - should ra
 __hostdev__ inline char* toStr(char *dst, GridType gridType)
 {
     switch (gridType){
-        case GridType::Unknown:     return util::strcpy(dst, "?");
+        case GridType::Unknown:     return util::strcpy(dst, "Unknown");
         case GridType::Float:       return util::strcpy(dst, "float");
         case GridType::Double:      return util::strcpy(dst, "double");
         case GridType::Int16:       return util::strcpy(dst, "int16");
@@ -275,9 +278,7 @@ __hostdev__ inline char* toStr(char *dst, GridType gridType)
         case GridType::Vec4d:       return util::strcpy(dst, "Vec4d");
         case GridType::Index:       return util::strcpy(dst, "Index");
         case GridType::OnIndex:     return util::strcpy(dst, "OnIndex");
-        case GridType::IndexMask:   return util::strcpy(dst, "IndexMask");
-        case GridType::OnIndexMask: return util::strcpy(dst, "OnIndexMask");// StrLen = 11 + 1 + End
-        case GridType::PointIndex:  return util::strcpy(dst, "PointIndex");
+        case GridType::PointIndex:  return util::strcpy(dst, "PointIndex");// StrLen = 10 + 1 + End
         case GridType::Vec3u8:      return util::strcpy(dst, "Vec3u8");
         case GridType::Vec3u16:     return util::strcpy(dst, "Vec3u16");
         case GridType::UInt8:       return util::strcpy(dst, "uint8");
@@ -298,7 +299,8 @@ enum class GridClass : uint32_t { Unknown = 0,
                                   VoxelVolume = 7, // volume of geometric cubes, e.g. colors cubes in Minecraft
                                   IndexGrid = 8, // grid whose values are offsets, e.g. into an external array
                                   TensorGrid = 9, // Index grid for indexing learnable tensor features
-                                  End = 10,// total number of types in this enum (excluding StrLen since it's not a type)
+                                  VoxelBVH = 10, // grid where each voxel points to list of primitive ids
+                                  End = 11,// total number of types in this enum (excluding StrLen since it's not a type)
                                   StrLen = End + 7};// this entry is used to determine the minimum size of c-string
 
 
@@ -318,6 +320,7 @@ __hostdev__ inline char* toStr(char *dst, GridClass gridClass)
         case GridClass::VoxelVolume: return util::strcpy(dst, "VOX");
         case GridClass::IndexGrid:   return util::strcpy(dst, "INDEX");
         case GridClass::TensorGrid:  return util::strcpy(dst, "TENSOR");
+        case GridClass::VoxelBVH:    return util::strcpy(dst, "VOXBVH");
         default:                     return util::strcpy(dst, "END");
     }
 }
@@ -409,24 +412,95 @@ enum class PointType : uint32_t { Disable = 0,// no point information e.g. when 
 
 /// @brief Blind-data Classes that are currently supported by NanoVDB
 enum class GridBlindDataClass : uint32_t { Unknown = 0,
-                                           IndexArray = 1,
-                                           AttributeArray = 2,
-                                           GridName = 3,
-                                           ChannelArray = 4,
+                                           IndexArray = 1,// indices typically used for mapping into other arrays
+                                           AttributeArray = 2,// attributes typically associated with points
+                                           GridName = 3,// grid names of length longer than 256 characters
+                                           ChannelArray = 4,// channel of values typically used by index grids
                                            End = 5 };
 
 /// @brief Blind-data Semantics that are currently understood by NanoVDB
 enum class GridBlindDataSemantic : uint32_t { Unknown = 0,
                                               PointPosition = 1, // 3D coordinates in an unknown space
-                                              PointColor = 2,
-                                              PointNormal = 3,
-                                              PointRadius = 4,
-                                              PointVelocity = 5,
-                                              PointId = 6,
+                                              PointColor = 2, // color associated with point
+                                              PointNormal = 3,// normal associated with point
+                                              PointRadius = 4,// radius of point
+                                              PointVelocity = 5,// velocity associated with point
+                                              PointId = 6,// integer ID of point
                                               WorldCoords = 7, // 3D coordinates in world space, e.g. (0.056, 0.8, 1,8)
                                               GridCoords = 8, // 3D coordinates in grid space, e.g. (1.2, 4.0, 5.7), aka index-space
                                               VoxelCoords = 9, // 3D coordinates in voxel space, e.g. (0.2, 0.0, 0.7)
-                                              End = 10 };
+                                              LevelSet = 10, // narrow band level set, e.g. SDF
+                                              FogVolume = 11, // fog volume, e.g. density
+                                              Staggered = 12, // staggered MAC grid, e.g. velocity
+                                              PointOpacity = 13, // opacity associated with point
+                                              PointQuat = 14, // quaternion rotation, wxyz convention
+                                              PointScale = 15, // vec3 scale
+                                              PointSH0 = 16, // spherical harmonics, DC component
+                                              PointSHN = 17, // spherical haromnics, AC components
+                                              LineId = 18, // integer ID of line
+                                              TriangleId = 19, // integer ID of triangle
+                                              GaussianId = 20, // integer ID of Gaussian
+                                              Range = 21, // begin/end pair of indices
+                                              VoxelBVH = 22, // voxelbvh 64-bit voxel value
+                                              End = 23 };
+
+/// @brief Maps from GridBlindDataSemantic to GridClass
+/// @note Useful when converting an IndexGrid with blind data of type T into a Grid<T>
+/// @param semantics GridBlindDataSemantic
+/// @param defaultClass Default return type used for no match
+/// @return GridClass
+__hostdev__ inline GridClass toGridClass(GridBlindDataSemantic semantics,
+                                         GridClass defaultClass = GridClass::Unknown)
+{
+    switch (semantics){
+    case GridBlindDataSemantic::PointPosition:
+        return GridClass::PointData;
+    case GridBlindDataSemantic::PointColor:
+        return GridClass::PointData;
+    case GridBlindDataSemantic::PointNormal:
+        return GridClass::PointData;
+    case GridBlindDataSemantic::PointRadius:
+        return GridClass::PointData;
+    case GridBlindDataSemantic::PointVelocity:
+        return GridClass::PointData;
+    case GridBlindDataSemantic::PointId:
+        return GridClass::PointIndex;
+    case GridBlindDataSemantic::LevelSet:
+        return GridClass::LevelSet;
+    case GridBlindDataSemantic::FogVolume:
+        return GridClass::FogVolume;
+    case GridBlindDataSemantic::Staggered:
+        return GridClass::Staggered;
+    case GridBlindDataSemantic::VoxelBVH:
+        return GridClass::VoxelBVH;
+    default:
+        return defaultClass;
+    }
+}
+
+/// @brief Maps from GridClass to GridBlindDataSemantic.
+/// @note Useful when converting a Grid<T> into an IndexGrid with blind data of type T.
+/// @param gridClass GridClass
+/// @param defaultSemantic Default return type used for no match
+/// @return GridBlindDataSemantic
+__hostdev__ inline GridBlindDataSemantic toSemantic(GridClass gridClass,
+                                                    GridBlindDataSemantic defaultSemantic = GridBlindDataSemantic::Unknown)
+{
+    switch (gridClass){
+    case GridClass::PointIndex:
+        return GridBlindDataSemantic::PointId;
+    case GridClass::LevelSet:
+        return GridBlindDataSemantic::LevelSet;
+    case GridClass::FogVolume:
+        return GridBlindDataSemantic::FogVolume;
+    case GridClass::Staggered:
+        return GridBlindDataSemantic::Staggered;
+    case GridClass::VoxelBVH:
+        return GridBlindDataSemantic::VoxelBVH;
+    default:
+        return defaultSemantic;
+    }
+}
 
 // --------------------------> BuildTraits <------------------------------------
 
@@ -435,10 +509,9 @@ template<typename T>
 struct BuildTraits
 {
     // check if T is an index type
-    static constexpr bool is_index     = util::is_same<T, ValueIndex, ValueIndexMask, ValueOnIndex, ValueOnIndexMask>::value;
-    static constexpr bool is_onindex   = util::is_same<T, ValueOnIndex, ValueOnIndexMask>::value;
-    static constexpr bool is_offindex  = util::is_same<T, ValueIndex, ValueIndexMask>::value;
-    static constexpr bool is_indexmask = util::is_same<T, ValueIndexMask, ValueOnIndexMask>::value;
+    static constexpr bool is_index     = util::is_same<T, ValueIndex, ValueOnIndex>::value;
+    static constexpr bool is_onindex   = util::is_same<T, ValueOnIndex>::value;
+    static constexpr bool is_offindex  = util::is_same<T, ValueIndex>::value;
     // check if T is a compressed float type with fixed bit precision
     static constexpr bool is_FpX = util::is_same<T, Fp4, Fp8, Fp16>::value;
     // check if T is a compressed float type with fixed or variable bit precision
@@ -474,31 +547,10 @@ struct BuildToValueMap<ValueOnIndex>
 };
 
 template<>
-struct BuildToValueMap<ValueIndexMask>
-{
-    using Type = uint64_t;
-    using type = uint64_t;
-};
-
-template<>
-struct BuildToValueMap<ValueOnIndexMask>
-{
-    using Type = uint64_t;
-    using type = uint64_t;
-};
-
-template<>
 struct BuildToValueMap<ValueMask>
 {
     using Type = bool;
     using type = bool;
-};
-
-template<>
-struct BuildToValueMap<Half>
-{
-    using Type = float;
-    using type = float;
 };
 
 template<>
@@ -535,6 +587,9 @@ struct BuildToValueMap<Point>
     using Type = uint64_t;
     using type = uint64_t;
 };
+
+template<typename T>
+using BuildToValueMapT = typename BuildToValueMap<T>::type;
 
 // --------------------------> utility functions related to alignment <------------------------------------
 
@@ -597,9 +652,7 @@ __hostdev__ inline bool isInteger(GridType gridType)
 __hostdev__ inline bool isIndex(GridType gridType)
 {
     return gridType == GridType::Index ||// index both active and inactive values
-           gridType == GridType::OnIndex ||// index active values only
-           gridType == GridType::IndexMask ||// as Index, but with an additional mask
-           gridType == GridType::OnIndexMask;// as OnIndex, but with an additional mask
+           gridType == GridType::OnIndex;// index active values only
 }
 
 // --------------------------> isValue(GridType, GridClass) <------------------------------------
@@ -608,7 +661,7 @@ __hostdev__ inline bool isIndex(GridType gridType)
 __hostdev__ inline bool isValid(GridType gridType, GridClass gridClass)
 {
     if (gridClass == GridClass::LevelSet || gridClass == GridClass::FogVolume) {
-        return isFloatingPoint(gridType);
+        return isFloatingPoint(gridType) || gridType == GridType::Half;
     } else if (gridClass == GridClass::Staggered) {
         return isFloatingPointVector(gridType);
     } else if (gridClass == GridClass::PointIndex || gridClass == GridClass::PointData) {
@@ -621,7 +674,7 @@ __hostdev__ inline bool isValid(GridType gridType, GridClass gridClass)
         return gridType == GridType::RGBA8 || gridType == GridType::Float ||
                gridType == GridType::Double || gridType == GridType::Vec3f ||
                gridType == GridType::Vec3d || gridType == GridType::UInt32 ||
-               gridType == GridType::UInt8;
+               gridType == GridType::UInt8 || gridType == GridType::Half;
     }
     return gridClass < GridClass::End && gridType < GridType::End; // any valid combination
 }
@@ -771,19 +824,7 @@ struct FloatTraits<ValueIndex, 1> // size of empty class in C++ is 1 byte and no
 };
 
 template<>
-struct FloatTraits<ValueIndexMask, 1> // size of empty class in C++ is 1 byte and not 0 byte
-{
-    using FloatType = uint64_t;
-};
-
-template<>
 struct FloatTraits<ValueOnIndex, 1> // size of empty class in C++ is 1 byte and not 0 byte
-{
-    using FloatType = uint64_t;
-};
-
-template<>
-struct FloatTraits<ValueOnIndexMask, 1> // size of empty class in C++ is 1 byte and not 0 byte
 {
     using FloatType = uint64_t;
 };
@@ -830,10 +871,6 @@ __hostdev__ inline GridType toGridType()
         return GridType::Index;
     } else if constexpr(util::is_same<BuildT, ValueOnIndex>::value) {
         return GridType::OnIndex;
-    } else if constexpr(util::is_same<BuildT, ValueIndexMask>::value) {
-        return GridType::IndexMask;
-    } else if constexpr(util::is_same<BuildT, ValueOnIndexMask>::value) {
-        return GridType::OnIndexMask;
     } else if constexpr(util::is_same<BuildT, bool>::value) {
         return GridType::Boolean;
     } else if constexpr(util::is_same<BuildT, math::Rgba8>::value) {
@@ -862,10 +899,6 @@ __hostdev__ inline GridType toGridType()
     return GridType::Unknown;
 }// toGridType
 
-template<typename BuildT>
-[[deprecated("Use toGridType<T>() instead.")]]
-__hostdev__ inline GridType mapToGridType(){return toGridType<BuildT>();}
-
 // ----------------------------> mapping BuildType -> GridClass <--------------------------------------
 
 /// @brief Maps from a templated build type to a GridClass enum
@@ -882,13 +915,6 @@ __hostdev__ inline GridClass toGridClass(GridClass defaultClass = GridClass::Unk
         return GridClass::PointIndex;
     }
     return defaultClass;
-}
-
-template<typename BuildT>
-[[deprecated("Use toGridClass<T>() instead.")]]
-__hostdev__ inline GridClass mapToGridClass(GridClass defaultClass = GridClass::Unknown)
-{
-    return toGridClass<BuildT>();
 }
 
 //  ----------------------------> BitFlags <--------------------------------------
@@ -1071,7 +1097,6 @@ public:
             , mParent(parent)
         {
         }
-        Iterator&            operator=(const Iterator&) = default;
         __hostdev__ uint32_t operator*() const { return mPos; }
         __hostdev__ uint32_t pos() const { return mPos; }
         __hostdev__ operator bool() const { return mPos != Mask::SIZE; }
@@ -1099,7 +1124,6 @@ public:
             : mPos(pos)
         {
         }
-        DenseIterator&       operator=(const DenseIterator&) = default;
         __hostdev__ uint32_t operator*() const { return mPos; }
         __hostdev__ uint32_t pos() const { return mPos; }
         __hostdev__ operator bool() const { return mPos != Mask::SIZE; }
@@ -1142,11 +1166,7 @@ public:
     }
 
     /// @brief Copy constructor
-    __hostdev__ Mask(const Mask& other)
-    {
-        for (uint32_t i = 0; i < WORD_COUNT; ++i)
-            mWords[i] = other.mWords[i];
-    }
+    Mask(const Mask&) = default;
 
     /// @brief Return a pointer to the list of words of the bit mask
     __hostdev__ uint64_t*       words() { return mWords; }
@@ -1223,19 +1243,21 @@ public:
     /// @brief Set the specified bit off.
     __hostdev__ void setOff(uint32_t n) { mWords[n >> 6] &= ~(uint64_t(1) << (n & 63)); }
 
-#if defined(__CUDACC__) // the following functions only run on the GPU!
-    __device__ inline void setOnAtomic(uint32_t n)
+    __hostdev__ inline void setOnAtomic(uint32_t n)
     {
-        atomicOr(reinterpret_cast<unsigned long long int*>(this) + (n >> 6), 1ull << (n & 63));
+        util::atomicOr(mWords + (n >> 6), uint64_t(1) << (n & 63));
     }
-    __device__ inline void setOffAtomic(uint32_t n)
+    __hostdev__ inline void setOffAtomic(uint32_t n)
     {
-        atomicAnd(reinterpret_cast<unsigned long long int*>(this) + (n >> 6), ~(1ull << (n & 63)));
+        util::atomicAnd(mWords + (n >> 6), ~(uint64_t(1) << (n & 63)));
     }
-    __device__ inline void setAtomic(uint32_t n, bool on)
+    __hostdev__ inline void setAtomic(uint32_t n, bool on)
     {
         on ? this->setOnAtomic(n) : this->setOffAtomic(n);
     }
+#if defined(__CUDACC__)
+// TODO: setWordAtomic is currently disabled. Before re-enabling, audit for
+// possible migration to __hostdev__ using util::atomicOr/util::atomicAnd.
 /*
     template<typename WordT>
     __device__ inline void setWordAtomic(WordT w, uint32_t n)
@@ -1385,7 +1407,7 @@ struct Map
     double mTaperD; // 8B, placeholder for taper value
 
     /// @brief Default constructor for the identity map
-    __hostdev__ Map()
+    __hostdev__ constexpr Map()
         : mMatF{   1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f}
         , mInvMatF{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f}
         , mVecF{0.0f, 0.0f, 0.0f}
@@ -1396,7 +1418,7 @@ struct Map
         , mTaperD{1.0}
     {
     }
-    __hostdev__ Map(double s, const Vec3d& t = Vec3d(0.0, 0.0, 0.0))
+    __hostdev__ constexpr Map(double s, const Vec3d& t = Vec3d(0.0, 0.0, 0.0))
         : mMatF{float(s), 0.0f, 0.0f, 0.0f, float(s), 0.0f, 0.0f, 0.0f, float(s)}
         , mInvMatF{1.0f / float(s), 0.0f, 0.0f, 0.0f, 1.0f / float(s), 0.0f, 0.0f, 0.0f, 1.0f / float(s)}
         , mVecF{float(t[0]), float(t[1]), float(t[2])}
@@ -1428,7 +1450,7 @@ struct Map
     /// @param ijk 3D vector to be mapped - typically floating point index coordinates
     /// @return Forward mapping for affine transformation, i.e. (mat x ijk) + translation
     template<typename Vec3T>
-    __hostdev__ Vec3T applyMap(const Vec3T& ijk) const { return math::matMult(mMatD, mVecD, ijk); }
+    __hostdev__ constexpr Vec3T applyMap(const Vec3T& ijk) const { return math::matMult(mMatD, mVecD, ijk); }
 
     /// @brief Apply the forward affine transformation to a vector using 32bit floating point arithmetics.
     /// @note Typically this operation is used for the scale, rotation and translation of index -> world mapping
@@ -1436,7 +1458,7 @@ struct Map
     /// @param ijk 3D vector to be mapped - typically floating point index coordinates
     /// @return Forward mapping for affine transformation, i.e. (mat x ijk) + translation
     template<typename Vec3T>
-    __hostdev__ Vec3T applyMapF(const Vec3T& ijk) const { return math::matMult(mMatF, mVecF, ijk); }
+    __hostdev__ constexpr Vec3T applyMapF(const Vec3T& ijk) const { return math::matMult(mMatF, mVecF, ijk); }
 
     /// @brief Apply the linear forward 3x3 transformation to an input 3d vector using 64bit floating point arithmetics,
     ///        e.g. scale and rotation WITHOUT translation.
@@ -1445,7 +1467,7 @@ struct Map
     /// @param ijk 3D vector to be mapped - typically floating point index coordinates
     /// @return linear forward 3x3 mapping of the input vector
     template<typename Vec3T>
-    __hostdev__ Vec3T applyJacobian(const Vec3T& ijk) const { return math::matMult(mMatD, ijk); }
+    __hostdev__ constexpr Vec3T applyJacobian(const Vec3T& ijk) const { return math::matMult(mMatD, ijk); }
 
     /// @brief Apply the linear forward 3x3 transformation to an input 3d vector using 32bit floating point arithmetics,
     ///        e.g. scale and rotation WITHOUT translation.
@@ -1454,7 +1476,7 @@ struct Map
     /// @param ijk 3D vector to be mapped - typically floating point index coordinates
     /// @return linear forward 3x3 mapping of the input vector
     template<typename Vec3T>
-    __hostdev__ Vec3T applyJacobianF(const Vec3T& ijk) const { return math::matMult(mMatF, ijk); }
+    __hostdev__ constexpr Vec3T applyJacobianF(const Vec3T& ijk) const { return math::matMult(mMatF, ijk); }
 
     /// @brief Apply the inverse affine mapping to a vector using 64bit floating point arithmetics.
     /// @note Typically this operation is used for the world -> index mapping
@@ -1462,9 +1484,10 @@ struct Map
     /// @param xyz 3D vector to be mapped - typically floating point world coordinates
     /// @return Inverse affine mapping of the input @c xyz i.e. (xyz - translation) x mat^-1
     template<typename Vec3T>
-    __hostdev__ Vec3T applyInverseMap(const Vec3T& xyz) const
+    __hostdev__ constexpr Vec3T applyInverseMap(const Vec3T& xyz) const
     {
-        return math::matMult(mInvMatD, Vec3T(xyz[0] - mVecD[0], xyz[1] - mVecD[1], xyz[2] - mVecD[2]));
+        using ValueT = std::decay_t<decltype(xyz[0])>;
+        return math::matMult(mInvMatD, Vec3T(ValueT(xyz[0] - mVecD[0]), ValueT(xyz[1] - mVecD[1]), ValueT(xyz[2] - mVecD[2])));
     }
 
     /// @brief Apply the inverse affine mapping to a vector using 32bit floating point arithmetics.
@@ -1473,7 +1496,7 @@ struct Map
     /// @param xyz 3D vector to be mapped - typically floating point world coordinates
     /// @return Inverse affine mapping of the input @c xyz i.e. (xyz - translation) x mat^-1
     template<typename Vec3T>
-    __hostdev__ Vec3T applyInverseMapF(const Vec3T& xyz) const
+    __hostdev__ constexpr Vec3T applyInverseMapF(const Vec3T& xyz) const
     {
         return math::matMult(mInvMatF, Vec3T(xyz[0] - mVecF[0], xyz[1] - mVecF[1], xyz[2] - mVecF[2]));
     }
@@ -1482,33 +1505,33 @@ struct Map
     ///        e.g. inverse scale and inverse rotation WITHOUT translation.
     /// @note Typically this operation is used for scale and rotation from world -> index mapping
     /// @tparam Vec3T Template type of the 3D vector to be mapped
-    /// @param ijk 3D vector to be mapped - typically floating point index coordinates
+    /// @param xyz 3D vector to be mapped - typically floating point index coordinates
     /// @return linear inverse 3x3 mapping of the input vector i.e. xyz x mat^-1
     template<typename Vec3T>
-    __hostdev__ Vec3T applyInverseJacobian(const Vec3T& xyz) const { return math::matMult(mInvMatD, xyz); }
+    __hostdev__ constexpr Vec3T applyInverseJacobian(const Vec3T& xyz) const { return math::matMult(mInvMatD, xyz); }
 
     /// @brief Apply the linear inverse 3x3 transformation to an input 3d vector using 32bit floating point arithmetics,
     ///        e.g. inverse scale and inverse rotation WITHOUT translation.
     /// @note Typically this operation is used for scale and rotation from world -> index mapping
     /// @tparam Vec3T Template type of the 3D vector to be mapped
-    /// @param ijk 3D vector to be mapped - typically floating point index coordinates
+    /// @param xyz 3D vector to be mapped - typically floating point index coordinates
     /// @return linear inverse 3x3 mapping of the input vector i.e. xyz x mat^-1
     template<typename Vec3T>
-    __hostdev__ Vec3T applyInverseJacobianF(const Vec3T& xyz) const { return math::matMult(mInvMatF, xyz); }
+    __hostdev__ constexpr Vec3T applyInverseJacobianF(const Vec3T& xyz) const { return math::matMult(mInvMatF, xyz); }
 
     /// @brief Apply the transposed inverse 3x3 transformation to an input 3d vector using 64bit floating point arithmetics,
     ///        e.g. inverse scale and inverse rotation WITHOUT translation.
     /// @note Typically this operation is used for scale and rotation from world -> index mapping
     /// @tparam Vec3T Template type of the 3D vector to be mapped
-    /// @param ijk 3D vector to be mapped - typically floating point index coordinates
+    /// @param xyz 3D vector to be mapped - typically floating point index coordinates
     /// @return linear inverse 3x3 mapping of the input vector i.e. xyz x mat^-1
     template<typename Vec3T>
-    __hostdev__ Vec3T applyIJT(const Vec3T& xyz) const { return math::matMultT(mInvMatD, xyz); }
+    __hostdev__ constexpr Vec3T applyIJT(const Vec3T& xyz) const { return math::matMultT(mInvMatD, xyz); }
     template<typename Vec3T>
-    __hostdev__ Vec3T applyIJTF(const Vec3T& xyz) const { return math::matMultT(mInvMatF, xyz); }
+    __hostdev__ constexpr Vec3T applyIJTF(const Vec3T& xyz) const { return math::matMultT(mInvMatF, xyz); }
 
     /// @brief Return a voxels size in each coordinate direction, measured at the origin
-    __hostdev__ Vec3d getVoxelSize() const { return this->applyMap(Vec3d(1)) - this->applyMap(Vec3d(0)); }
+    __hostdev__ constexpr Vec3d getVoxelSize() const { return this->applyMap(Vec3d(1)) - this->applyMap(Vec3d(0)); }
 }; // Map
 
 template<typename MatT, typename Vec3T>
@@ -1636,13 +1659,14 @@ struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) GridBlindMetaData
         return mDataOffset && (mDataType == toGridType<BlindDataT>()) ? util::PtrAdd<BlindDataT>(this, mDataOffset) : nullptr;
     }
 
-    /// @brief return true if this meta data has a valid combination of semantic, class and value tags
-    /// @note this does not check if the mDataOffset has been set!
+    /// @brief return true if this meta data has a valid combination of semantic, class and value tags.
+    /// @note this does not check if the mDataOffset has been set! It is intended to catch invalid combinations
+    ///       of semantic, class and value tags.
     __hostdev__ bool isValid() const
     {
         auto check = [&]()->bool{
             switch (mDataType){
-            case GridType::Unknown: return mValueSize==1u;// i.e. we encode data as mValueCount chars
+            //case GridType::Unknown: return mValueSize==1u;// i.e. we encode data as mValueCount chars
             case GridType::Float:   return mValueSize==4u;
             case GridType::Double:  return mValueSize==8u;
             case GridType::Int16:   return mValueSize==2u;
@@ -1660,6 +1684,10 @@ struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) GridBlindMetaData
             case GridType::Vec3u16: return mValueSize==6u;
             default: return true;}// all other combinations are valid
         };
+        //if (!check()) {
+        //    char str[20];
+        //    printf("Inconsistent blind data properties: size=%u, GridType=\"%s\"\n",(uint32_t)mValueSize, toStr(str, mDataType) );
+        //}
         return nanovdb::isValid(mDataClass, mSemantic, mDataType) && check();
     }
 
@@ -1739,6 +1767,9 @@ struct NodeTrait<const GridOrTreeOrRootT, 3>
     using type = const typename GridOrTreeOrRootT::RootNodeType;
 };
 
+template<typename GridOrTreeOrRootT, int LEVEL>
+using NodeTraitT = typename NodeTrait<GridOrTreeOrRootT, LEVEL>::type;
+
 // ------------> Froward decelerations of accelerated random access methods <---------------
 
 template<typename BuildT>
@@ -1757,6 +1788,42 @@ template<typename BuildT>
 struct ProbeValue;
 template<typename BuildT>
 struct GetNodeInfo;
+
+/// @brief Result of a fused ReadAccessor::getDimAndActive traversal: the
+/// getDim(ijk, ray) step size and the policy-dependent active state of @a ijk.
+///
+/// The low 31 bits store @c dim and bit 31 stores @c active, saving one live
+/// return register versus {uint32_t, bool}. The default FloatTree's upper-node
+/// maximum is 4096. The constructor supports `return {dim, active}`; dim() and
+/// active() decode the packed value.
+struct DimAndActive
+{
+    uint32_t packed{0u};
+
+    __hostdev__ DimAndActive() : packed(0u) {}
+    __hostdev__ DimAndActive(uint32_t d, bool a)
+        : packed((d & 0x7FFFFFFFu) | (uint32_t(a) << 31))
+    {
+        NANOVDB_ASSERT(d < (uint32_t(1) << 31)); // dim must fit in 31 bits (bit 31 = active)
+    }
+
+    __hostdev__ uint32_t dim()    const { return packed & 0x7FFFFFFFu; }
+    __hostdev__ bool     active() const { return (packed >> 31) != 0u; }
+};
+
+/// @brief Policy that exactly matches separate getDim and isActive calls. A
+/// skip flag still controls @c dim but cannot stop the active-state descent:
+/// GridStats flags value range versus render delta, not activeness. This costs
+/// a full descent through skipped InternalNodes; use it when @c active is read
+/// unconditionally, such as by HDDA iterators observing upper-level activeness.
+struct ActiveExact {};
+
+/// @brief Policy that preserves getDim's skip-flag fast path. If an
+/// InternalNode short-circuits, @c active is unspecified and must be gated on
+/// @c dim. Otherwise the leaf-level active read is fused into the descent. Use
+/// for logic such as `if (hdda.dim() > 1 || !active) continue;`, where the
+/// short-circuit ensures @c active is read only after a leaf-level descent.
+struct ActiveOnLeafOnly {};
 
 // ----------------------------> CheckMode <----------------------------------
 
@@ -1816,14 +1883,6 @@ public:
         if (mode == CheckMode::Partial) mCRC32[1] = EMPTY32;
     }
 
-    /// @brief return the 64 bit checksum of this instance
-    [[deprecated("Use Checksum::data instead.")]]
-    __hostdev__ uint64_t checksum() const { return mCRC64; }
-    [[deprecated("Use Checksum::head and Ckecksum::tail instead.")]]
-    __hostdev__ uint32_t& checksum(int i) {NANOVDB_ASSERT(i==0 || i==1); return mCRC32[i]; }
-    [[deprecated("Use Checksum::head and Ckecksum::tail instead.")]]
-    __hostdev__ uint32_t checksum(int i) const {NANOVDB_ASSERT(i==0 || i==1); return mCRC32[i]; }
-
     __hostdev__ uint64_t  full() const { return mCRC64; }
     __hostdev__ uint64_t& full()       { return mCRC64; }
     __hostdev__ uint32_t  head() const { return mCRC32[0]; }
@@ -1831,9 +1890,7 @@ public:
     __hostdev__ uint32_t  tail() const { return mCRC32[1]; }
     __hostdev__ uint32_t& tail()       { return mCRC32[1]; }
 
-    /// @brief return true if the 64 bit checksum is partial, i.e. of head only
-    [[deprecated("Use Checksum::isHalf instead.")]]
-    __hostdev__ bool isPartial() const { return mCRC32[0] != EMPTY32 && mCRC32[1] == EMPTY32; }
+    /// @brief return true if the 64 bit checksum is half, i.e. of head only
     __hostdev__ bool isHalf() const { return mCRC32[0] != EMPTY32 && mCRC32[1] == EMPTY32; }
 
     /// @brief return true if the 64 bit checksum is fill, i.e. of both had and nodes
@@ -2138,7 +2195,7 @@ public:
 
     /// @brief  @brief Return the total number of values indexed by this IndexGrid
     ///
-    /// @note This method is only defined for IndexGrid = NanoGrid<ValueIndex || ValueOnIndex || ValueIndexMask || ValueOnIndexMask>
+    /// @note This method is only defined for IndexGrid = NanoGrid<ValueIndex || ValueOnIndex >
     template<typename T = BuildType>
     __hostdev__ typename util::enable_if<BuildTraits<T>::is_index, const uint64_t&>::type
     valueCount() const { return DataType::mData1; }
@@ -2233,6 +2290,7 @@ public:
     __hostdev__ bool             isPointIndex() const { return DataType::mGridClass == GridClass::PointIndex; }
     __hostdev__ bool             isGridIndex() const { return DataType::mGridClass == GridClass::IndexGrid; }
     __hostdev__ bool             isPointData() const { return DataType::mGridClass == GridClass::PointData; }
+    __hostdev__ bool             isVoxelBVH() const { return DataType::mGridClass == GridClass::VoxelBVH; }
     __hostdev__ bool             isMask() const { return DataType::mGridClass == GridClass::Topology; }
     __hostdev__ bool             isUnknown() const { return DataType::mGridClass == GridClass::Unknown; }
     __hostdev__ bool             hasMinMax() const { return DataType::mFlags.isMaskOn(GridFlags::HasMinMax); }
@@ -2275,18 +2333,6 @@ public:
 
     /// @brief Return the index of the first blind data with specified semantic if found, otherwise -1.
     __hostdev__ int findBlindDataForSemantic(GridBlindDataSemantic semantic) const;
-
-    /// @brief Returns a const pointer to the blindData at the specified linear offset.
-    ///
-    /// @warning Pointer might be NULL and the linear offset is assumed to be in the valid range
-    // this method is deprecated !!!!
-    [[deprecated("Use Grid::getBlindData<T>() instead.")]]
-    __hostdev__ const void* blindData(uint32_t n) const
-    {
-        printf("\nnanovdb::Grid::blindData is unsafe and hence deprecated! Please use nanovdb::Grid::getBlindData instead.\n\n");
-        NANOVDB_ASSERT(n < DataType::mBlindMetadataCount);
-        return this->blindMetaData(n).blindData();
-    }
 
     template <typename BlindDataT>
      __hostdev__ const BlindDataT* getBlindData(uint32_t n) const
@@ -2386,6 +2432,9 @@ struct GridTree<const GridT>
     using Type = const typename GridT::TreeType;
     using type = const typename GridT::TreeType;
 };
+
+template<typename GridT>
+using GridTreeT = typename GridTree<GridT>::type;
 
 // ----------------------------> Tree <--------------------------------------
 
@@ -2587,9 +2636,10 @@ struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) RootData
     __hostdev__ static CoordT KeyToCoord(const KeyT& key)
     {
         static constexpr uint64_t MASK = (1u << 21) - 1; // used to mask out 21 lower bits
-        return CoordT(((key >> 42) & MASK) << ChildT::TOTAL, // x are the upper 21 bits
-                      ((key >> 21) & MASK) << ChildT::TOTAL, // y are the middle 21 bits
-                      (key & MASK) << ChildT::TOTAL); // z are the lower 21 bits
+        using CoordValueT = typename CoordT::ValueType;
+        return CoordT(static_cast<CoordValueT>(((key >> 42) & MASK) << ChildT::TOTAL), // x are the upper 21 bits
+                      static_cast<CoordValueT>(((key >> 21) & MASK) << ChildT::TOTAL), // y are the middle 21 bits
+                      static_cast<CoordValueT>(( key        & MASK) << ChildT::TOTAL)); // z are the lower 21 bits
     }
 #else
     using KeyT = CoordT;
@@ -3082,6 +3132,23 @@ private:
         return ChildNodeType::dim(); // background
     }
 
+    /// @brief Returns dim and active state in one traversal, sharing cache and
+    /// terminal tile/mask reads. Root has no skip flag, so @c Policy affects
+    /// only the child descent; see ActiveExact and ActiveOnLeafOnly.
+    template<typename Policy = ActiveExact, typename RayT, typename AccT>
+    __hostdev__ DimAndActive getDimAndActiveAndCache(const CoordType& ijk, const RayT& ray, const AccT& acc) const
+    {
+        if (const Tile* tile = this->probeTile(ijk)) {
+            if (tile->isChild()) {
+                const auto* child = this->getChild(tile);
+                acc.insert(ijk, child);
+                return child->template getDimAndActiveAndCache<Policy>(ijk, ray, acc);
+            }
+            return {uint32_t(1) << ChildT::TOTAL, tile->state > 0u}; // tile value
+        }
+        return {ChildNodeType::dim(), false}; // background is never active
+    }
+
     template<typename OpT, typename AccT, typename... ArgsT>
     __hostdev__ typename OpT::Type getAndCache(const CoordType& ijk, const AccT& acc, ArgsT&&... args) const
     {
@@ -3213,10 +3280,11 @@ struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) InternalData
     __hostdev__ const StatsT& average() const { return mAverage; }
     __hostdev__ const StatsT& stdDeviation() const { return mStdDevi; }
 
-// GCC 11 (and possibly prior versions) has a regression that results in invalid
+// GCC 13 (and possibly prior versions) has a regression that results in invalid
 // warnings when -Wstringop-overflow is turned on. For details, refer to
 // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=101854
-#if defined(__GNUC__) && (__GNUC__ < 12) && !defined(__APPLE__) && !defined(__llvm__)
+// https://gcc.gnu.org/bugzilla/show_bug.cgi?id=106757
+#if defined(__GNUC__) && (__GNUC__ < 14) && !defined(__APPLE__) && !defined(__llvm__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wstringop-overflow"
 #endif
@@ -3224,7 +3292,7 @@ struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) InternalData
     __hostdev__ void setMax(const ValueT& v) { mMaximum = v; }
     __hostdev__ void setAvg(const StatsT& v) { mAverage = v; }
     __hostdev__ void setDev(const StatsT& v) { mStdDevi = v; }
-#if defined(__GNUC__) && (__GNUC__ < 12) && !defined(__APPLE__) && !defined(__llvm__)
+#if defined(__GNUC__) && (__GNUC__ < 14) && !defined(__APPLE__) && !defined(__llvm__)
 #pragma GCC diagnostic pop
 #endif
 
@@ -3281,7 +3349,6 @@ public:
             , mParent(parent)
         {
         }
-        ChildIter& operator=(const ChildIter&) = default;
         __hostdev__ NodeT& operator*() const
         {
             NANOVDB_ASSERT(*this);
@@ -3323,7 +3390,6 @@ public:
             , mParent(parent)
         {
         }
-        ValueIterator&        operator=(const ValueIterator&) = default;
         __hostdev__ ValueType operator*() const
         {
             NANOVDB_ASSERT(*this);
@@ -3362,7 +3428,6 @@ public:
             , mParent(parent)
         {
         }
-        ValueOnIterator&      operator=(const ValueOnIterator&) = default;
         __hostdev__ ValueType operator*() const
         {
             NANOVDB_ASSERT(*this);
@@ -3396,7 +3461,6 @@ public:
             , mParent(parent->data())
         {
         }
-        DenseIterator&            operator=(const DenseIterator&) = default;
         __hostdev__ const ChildT* probeChild(ValueType& value) const
         {
             NANOVDB_ASSERT(mParent && bool(*this));
@@ -3506,7 +3570,7 @@ public:
     {
         return (((ijk[0] & MASK) >> ChildT::TOTAL) << (2 * LOG2DIM)) | // note, we're using bitwise OR instead of +
                (((ijk[1] & MASK) >> ChildT::TOTAL) << (LOG2DIM)) |
-               ((ijk[2] & MASK) >> ChildT::TOTAL);
+                ((ijk[2] & MASK) >> ChildT::TOTAL);
     }
 
     /// @return the local coordinate of the n'th tile or child node
@@ -3575,6 +3639,39 @@ private:
             return child->getDimAndCache(ijk, ray, acc);
         }
         return ChildNodeType::dim(); // tile value
+    }
+
+    /// @brief Returns dim and active state in one traversal. On a skip flag,
+    /// ActiveExact resolves the true active state but returns this node's dim;
+    /// ActiveOnLeafOnly returns {dim, false} immediately. Without a skip flag
+    /// both policies are identical. See GridStats::setFlag.
+    template<typename Policy = ActiveExact, typename RayT, typename AccT>
+    __hostdev__ DimAndActive getDimAndActiveAndCache(const CoordType& ijk, const RayT& ray, const AccT& acc) const
+    {
+        //if (!ray.intersects( this->bbox() )) return {1<<TOTAL, ...};
+        // Separate paths keep `skip` out of ActiveOnLeafOnly's recursion,
+        // saving ~2 registers/thread and avoiding an occupancy cliff.
+        if constexpr (util::is_same<Policy, ActiveOnLeafOnly>::value) {
+            if (DataType::mFlags & uint32_t(1u))
+                return {this->dim(), false}; // active unspecified per policy
+            const uint32_t n = CoordToOffset(ijk);
+            if (DataType::mChildMask.isOn(n)) {
+                const ChildT* child = this->getChild(n);
+                acc.insert(ijk, child);
+                return child->template getDimAndActiveAndCache<Policy>(ijk, ray, acc);
+            }
+            return {ChildNodeType::dim(), DataType::mValueMask.isOn(n)};
+        } else {
+            const bool     skip = (DataType::mFlags & uint32_t(1u));
+            const uint32_t n    = CoordToOffset(ijk);
+            if (DataType::mChildMask.isOn(n)) {
+                const ChildT* child = this->getChild(n);
+                acc.insert(ijk, child);
+                const auto r = child->template getDimAndActiveAndCache<Policy>(ijk, ray, acc);
+                return {skip ? this->dim() : r.dim(), r.active()};
+            }
+            return {skip ? this->dim() : ChildNodeType::dim(), DataType::mValueMask.isOn(n)};
+        }
     }
 
     template<typename OpT, typename AccT, typename... ArgsT>
@@ -3876,7 +3973,7 @@ struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) LeafData<FpN, CoordT, MaskT, LOG2DI
         return 0;
     }
 
-    __hostdev__ uint8_t       bitWidth() const { return 1 << (BaseT::mFlags >> 5); } // 4,8,16,32 = 2^(2,3,4,5)
+    __hostdev__ uint8_t       bitWidth() const { return uint8_t(1 << (BaseT::mFlags >> 5)); } // 4,8,16,32 = 2^(2,3,4,5)
     __hostdev__ size_t        memUsage() const { return sizeof(*this) + this->bitWidth() * 64; }
     __hostdev__ static size_t memUsage(uint32_t bitWidth) { return 96u + bitWidth * 64; }
     __hostdev__ float         getValue(uint32_t i) const
@@ -4115,30 +4212,6 @@ struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) LeafData<ValueOnIndex, CoordT, Mask
     }
 }; // LeafData<ValueOnIndex>
 
-// --------------------------> LeafData<ValueIndexMask> <------------------------------------
-
-template<typename CoordT, template<uint32_t> class MaskT, uint32_t LOG2DIM>
-struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) LeafData<ValueIndexMask, CoordT, MaskT, LOG2DIM>
-    : public LeafData<ValueIndex, CoordT, MaskT, LOG2DIM>
-{
-    using BuildType = ValueIndexMask;
-    MaskT<LOG2DIM>              mMask;
-    __hostdev__ static uint64_t memUsage() { return sizeof(LeafData); }
-    __hostdev__ bool            isMaskOn(uint32_t offset) const { return mMask.isOn(offset); }
-    __hostdev__ void            setMask(uint32_t offset, bool v) { mMask.set(offset, v); }
-}; // LeafData<ValueIndexMask>
-
-template<typename CoordT, template<uint32_t> class MaskT, uint32_t LOG2DIM>
-struct NANOVDB_ALIGN(NANOVDB_DATA_ALIGNMENT) LeafData<ValueOnIndexMask, CoordT, MaskT, LOG2DIM>
-    : public LeafData<ValueOnIndex, CoordT, MaskT, LOG2DIM>
-{
-    using BuildType = ValueOnIndexMask;
-    MaskT<LOG2DIM>              mMask;
-    __hostdev__ static uint64_t memUsage() { return sizeof(LeafData); }
-    __hostdev__ bool            isMaskOn(uint32_t offset) const { return mMask.isOn(offset); }
-    __hostdev__ void            setMask(uint32_t offset, bool v) { mMask.set(offset, v); }
-}; // LeafData<ValueOnIndexMask>
-
 // --------------------------> LeafData<Point> <------------------------------------
 
 template<typename CoordT, template<uint32_t> class MaskT, uint32_t LOG2DIM>
@@ -4249,7 +4322,6 @@ public:
             , mParent(parent)
         {
         }
-        ValueOnIterator&      operator=(const ValueOnIterator&) = default;
         __hostdev__ ValueType operator*() const
         {
             NANOVDB_ASSERT(*this);
@@ -4282,7 +4354,6 @@ public:
             , mParent(parent)
         {
         }
-        ValueOffIterator&     operator=(const ValueOffIterator&) = default;
         __hostdev__ ValueType operator*() const
         {
             NANOVDB_ASSERT(*this);
@@ -4316,7 +4387,6 @@ public:
         {
             NANOVDB_ASSERT(parent);
         }
-        ValueIterator&        operator=(const ValueIterator&) = default;
         __hostdev__ ValueType operator*() const
         {
             NANOVDB_ASSERT(*this);
@@ -4541,6 +4611,21 @@ private:
         return ChildNodeType::dim();
     }
 
+    /// @brief Returns dim and active state in one traversal. @c Policy is
+    /// accepted for recursion but does not change leaf behavior: the skip flag
+    /// controls dim while active always comes from mValueMask. Branching here
+    /// raised parallelForKernel from 64 to 66 registers/thread and reduced
+    /// occupancy from four to three blocks/SM, negating the descent savings;
+    /// leaf skip flags are rare because upper-level flags usually short-circuit.
+    template<typename Policy = ActiveExact, typename RayT, typename AccT>
+    __hostdev__ DimAndActive getDimAndActiveAndCache(const CoordT& ijk, const RayT& /*ray*/, const AccT&) const
+    {
+        //if (!ray.intersects( this->bbox() )) return {1 << LOG2DIM, ...};
+        const uint32_t n      = CoordToOffset(ijk);
+        const uint32_t dimOut = (DataType::mFlags & uint8_t(1u)) ? this->dim() : ChildNodeType::dim();
+        return {dimOut, DataType::mValueMask.isOn(n)};
+    }
+
     template<typename OpT, typename AccT, typename... ArgsT>
     __hostdev__ auto
     //__hostdev__  decltype(OpT::get(util::declval<const LeafNode&>(), util::declval<uint32_t>(), util::declval<ArgsT>()...))
@@ -4643,6 +4728,9 @@ struct NanoNode<BuildT, 3>
     using type = NanoRoot<BuildT>;
 };
 
+template<typename BuildT, int LEVEL>
+using NanoNodeT = typename NanoNode<BuildT, LEVEL>::type;
+
 using FloatTree = NanoTree<float>;
 using Fp4Tree = NanoTree<Fp4>;
 using Fp8Tree = NanoTree<Fp8>;
@@ -4661,8 +4749,7 @@ using MaskTree = NanoTree<ValueMask>;
 using BoolTree = NanoTree<bool>;
 using IndexTree = NanoTree<ValueIndex>;
 using OnIndexTree = NanoTree<ValueOnIndex>;
-using IndexMaskTree = NanoTree<ValueIndexMask>;
-using OnIndexMaskTree = NanoTree<ValueOnIndexMask>;
+using HalfTree = NanoTree<Half>;
 
 using FloatGrid = Grid<FloatTree>;
 using Fp4Grid = Grid<Fp4Tree>;
@@ -4683,8 +4770,7 @@ using BoolGrid = Grid<BoolTree>;
 using PointGrid = Grid<Point>;
 using IndexGrid = Grid<IndexTree>;
 using OnIndexGrid = Grid<OnIndexTree>;
-using IndexMaskGrid = Grid<IndexMaskTree>;
-using OnIndexMaskGrid = Grid<OnIndexMaskTree>;
+using HalfGrid = Grid<HalfTree>;
 
 // --------------------------> callNanoGrid <------------------------------------
 
@@ -4711,7 +4797,7 @@ using OnIndexMaskGrid = Grid<OnIndexMaskTree>;
 * @endcode
 */
 
-/// @brief Use this function, which depends a pointer to GridData, to call
+/// @brief Use this function, which depends on a pointer to GridData, to call
 ///        other functions that depend on a NanoGrid of a known ValueType.
 /// @details This function allows for generic programming by converting GridData
 ///          to a NanoGrid of the type encoded in GridData::mGridType.
@@ -4742,10 +4828,6 @@ auto callNanoGrid(GridDataT *gridData, ArgsT&&... args)
             return OpT::template known<ValueIndex>(gridData, args...);
         case GridType::OnIndex:
             return OpT::template known<ValueOnIndex>(gridData, args...);
-        case GridType::IndexMask:
-            return OpT::template known<ValueIndexMask>(gridData, args...);
-        case GridType::OnIndexMask:
-            return OpT::template known<ValueOnIndexMask>(gridData, args...);
         case GridType::Boolean:
             return OpT::template known<bool>(gridData, args...);
         case GridType::RGBA8:
@@ -4764,6 +4846,8 @@ auto callNanoGrid(GridDataT *gridData, ArgsT&&... args)
             return OpT::template known<Vec4d>(gridData, args...);
         case GridType::UInt8:
             return OpT::template known<uint8_t>(gridData, args...);
+        case GridType::Half:
+            return OpT::template known<Half>(gridData, args...);
         default:
             return OpT::unknown(gridData, args...);
     }
@@ -4827,7 +4911,7 @@ public:
     }
 
     /// @brief Reset this access to its initial state, i.e. with an empty cache
-    /// @node Noop since this template specialization has no cache
+    /// @note Noop since this template specialization has no cache
     __hostdev__ void clear() {}
 
     __hostdev__ const RootT& root() const { return *mRoot; }
@@ -4851,6 +4935,15 @@ public:
     __hostdev__ uint32_t getDim(const CoordType& ijk, const RayT& ray) const
     {
         return mRoot->getDimAndCache(ijk, ray, *this);
+    }
+    /// @brief Fused getDim + isActive: one tree walk returns both the HDDA
+    /// step size and the active state of @a ijk, shaving the second descent
+    /// / cache-check / leaf ValueMask lookup. See @c ActiveExact /
+    /// @c ActiveOnLeafOnly for the @c Policy contract.
+    template<typename Policy = ActiveExact, typename RayT>
+    __hostdev__ DimAndActive getDimAndActive(const CoordType& ijk, const RayT& ray) const
+    {
+        return mRoot->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
     }
     template<typename OpT, typename... ArgsT>
     __hostdev__ auto get(const CoordType& ijk, ArgsT&&... args) const
@@ -4965,6 +5058,17 @@ public:
     {
         if (this->isCached(ijk)) return mNode->getDimAndCache(ijk, ray, *this);
         return mRoot->getDimAndCache(ijk, ray, *this);
+    }
+
+    /// @brief Fused getDim + isActive: one tree walk returns both the HDDA
+    /// step size and the active state of @a ijk, shaving the second descent
+    /// / cache-check / leaf ValueMask lookup. See @c ActiveExact /
+    /// @c ActiveOnLeafOnly for the @c Policy contract.
+    template<typename Policy = ActiveExact, typename RayT>
+    __hostdev__ DimAndActive getDimAndActive(const CoordType& ijk, const RayT& ray) const
+    {
+        if (this->isCached(ijk)) return mNode->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
+        return mRoot->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
     }
 
     template<typename OpT, typename... ArgsT>
@@ -5149,6 +5253,26 @@ public:
         return mRoot->getDimAndCache(ijk, ray, *this);
     }
 
+    /// @brief Fused getDim + isActive: one tree walk returns both the HDDA
+    /// step size and the active state of @a ijk, shaving the second descent
+    /// / cache-check / leaf ValueMask lookup. See @c ActiveExact /
+    /// @c ActiveOnLeafOnly for the @c Policy contract.
+    template<typename Policy = ActiveExact, typename RayT>
+    __hostdev__ DimAndActive getDimAndActive(const CoordType& ijk, const RayT& ray) const
+    {
+#ifdef NANOVDB_USE_SINGLE_ACCESSOR_KEY
+        const CoordValueType dirty = this->computeDirty(ijk);
+#else
+        auto&& dirty = ijk;
+#endif
+        if (this->isCached1(dirty)) {
+            return mNode1->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
+        } else if (this->isCached2(dirty)) {
+            return mNode2->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
+        }
+        return mRoot->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
+    }
+
     template<typename OpT, typename... ArgsT>
     __hostdev__ typename OpT::Type get(const CoordType& ijk, ArgsT&&... args) const
     {
@@ -5159,7 +5283,11 @@ public:
 #endif
         if constexpr(OpT::LEVEL <= LEVEL0) {
             if (this->isCached1(dirty)) return mNode1->template getAndCache<OpT>(ijk, *this, args...);
-        } else if constexpr(OpT::LEVEL <= LEVEL1) {
+        }
+#ifdef NANOVDB_USE_OLD_ACCESSOR
+        else
+#endif
+        if constexpr(OpT::LEVEL <= LEVEL1) {
             if (this->isCached2(dirty)) return mNode2->template getAndCache<OpT>(ijk, *this, args...);
         }
         return mRoot->template getAndCache<OpT>(ijk, *this, args...);
@@ -5175,7 +5303,11 @@ public:
 #endif
         if constexpr(OpT::LEVEL <= LEVEL0) {
             if (this->isCached1(dirty)) return const_cast<Node1T*>(mNode1)->template setAndCache<OpT>(ijk, *this, args...);
-        } else if constexpr(OpT::LEVEL <= LEVEL1) {
+        }
+#ifdef NANOVDB_USE_OLD_ACCESSOR
+        else
+#endif
+        if constexpr(OpT::LEVEL <= LEVEL1) {
             if (this->isCached2(dirty)) return const_cast<Node2T*>(mNode2)->template setAndCache<OpT>(ijk, *this, args...);
         }
         return const_cast<RootT*>(mRoot)->template setAndCache<OpT>(ijk, *this, args...);
@@ -5333,7 +5465,7 @@ public:
     }
 #endif
 
-    __hostdev__ ValueType getValue(const CoordType& ijk) const {return this->template get<GetValue<BuildT>>(ijk);}
+    __hostdev__ ValueType    getValue(const CoordType& ijk) const {return this->template get<GetValue<BuildT>>(ijk);}
     __hostdev__ ValueType    getValue(int i, int j, int k) const { return this->template get<GetValue<BuildT>>(CoordType(i, j, k)); }
     __hostdev__ ValueType    operator()(const CoordType& ijk) const { return this->template get<GetValue<BuildT>>(ijk); }
     __hostdev__ ValueType    operator()(int i, int j, int k) const { return this->template get<GetValue<BuildT>>(CoordType(i, j, k)); }
@@ -5352,9 +5484,17 @@ public:
 #endif
         if constexpr(OpT::LEVEL <=0) {
             if (this->isCached<LeafT>(dirty)) return ((const LeafT*)mNode[0])->template getAndCache<OpT>(ijk, *this, args...);
-        } else if constexpr(OpT::LEVEL <= 1) {
+        }
+#ifdef NANOVDB_USE_OLD_ACCESSOR
+        else
+#endif
+        if constexpr(OpT::LEVEL <= 1) {
             if (this->isCached<NodeT1>(dirty)) return ((const NodeT1*)mNode[1])->template getAndCache<OpT>(ijk, *this, args...);
-        } else if constexpr(OpT::LEVEL <= 2) {
+        }
+#ifdef NANOVDB_USE_OLD_ACCESSOR
+        else
+#endif
+        if constexpr(OpT::LEVEL <= 2) {
             if (this->isCached<NodeT2>(dirty)) return ((const NodeT2*)mNode[2])->template getAndCache<OpT>(ijk, *this, args...);
         }
         return mRoot->template getAndCache<OpT>(ijk, *this, args...);
@@ -5370,9 +5510,17 @@ public:
 #endif
         if constexpr(OpT::LEVEL <= 0) {
             if (this->isCached<LeafT>(dirty)) return ((LeafT*)mNode[0])->template setAndCache<OpT>(ijk, *this, args...);
-        } else if constexpr(OpT::LEVEL <= 1) {
+        }
+#ifdef NANOVDB_USE_OLD_ACCESSOR
+        else
+#endif
+        if constexpr(OpT::LEVEL <= 1) {
             if (this->isCached<NodeT1>(dirty)) return ((NodeT1*)mNode[1])->template setAndCache<OpT>(ijk, *this, args...);
-        } else if constexpr(OpT::LEVEL <= 2) {
+        }
+#ifdef NANOVDB_USE_OLD_ACCESSOR
+        else
+#endif
+        if constexpr(OpT::LEVEL <= 2) {
             if (this->isCached<NodeT2>(dirty)) return ((NodeT2*)mNode[2])->template setAndCache<OpT>(ijk, *this, args...);
         }
         return ((RootT*)mRoot)->template setAndCache<OpT>(ijk, *this, args...);
@@ -5394,6 +5542,28 @@ public:
             return ((NodeT2*)mNode[2])->getDimAndCache(ijk, ray, *this);
         }
         return mRoot->getDimAndCache(ijk, ray, *this);
+    }
+
+    /// @brief Fused getDim + isActive: one tree walk returns both the HDDA
+    /// step size and the active state of @a ijk, shaving the second descent
+    /// / cache-check / leaf ValueMask lookup. See @c ActiveExact /
+    /// @c ActiveOnLeafOnly for the @c Policy contract.
+    template<typename Policy = ActiveExact, typename RayT>
+    __hostdev__ DimAndActive getDimAndActive(const CoordType& ijk, const RayT& ray) const
+    {
+#ifdef NANOVDB_USE_SINGLE_ACCESSOR_KEY
+        const CoordValueType dirty = this->computeDirty(ijk);
+#else
+        auto&& dirty = ijk;
+#endif
+        if (this->isCached<LeafT>(dirty)) {
+            return ((LeafT*)mNode[0])->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
+        } else if (this->isCached<NodeT1>(dirty)) {
+            return ((NodeT1*)mNode[1])->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
+        } else if (this->isCached<NodeT2>(dirty)) {
+            return ((NodeT2*)mNode[2])->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
+        }
+        return mRoot->template getDimAndActiveAndCache<Policy>(ijk, ray, *this);
     }
 
 private:
@@ -5461,7 +5631,8 @@ class GridMetaData
     GridData  mGridData; // 672B
     TreeData  mTreeData; // 64B
     CoordBBox mIndexBBox; // 24B. AABB of active values in index space.
-    uint32_t  mRootTableSize, mPadding{0}; // 8B
+    uint32_t  mRootTableSize; // 4B
+    [[maybe_unused]] uint32_t mPadding{0}; // 4B
 
 public:
     template<typename T>
@@ -5509,6 +5680,7 @@ public:
     __hostdev__ bool             isPointIndex() const { return mGridData.mGridClass == GridClass::PointIndex; }
     __hostdev__ bool             isGridIndex() const { return mGridData.mGridClass == GridClass::IndexGrid; }
     __hostdev__ bool             isPointData() const { return mGridData.mGridClass == GridClass::PointData; }
+    __hostdev__ bool             isVoxelBVH() const { return mGridData.mGridClass == GridClass::VoxelBVH; }
     __hostdev__ bool             isMask() const { return mGridData.mGridClass == GridClass::Topology; }
     __hostdev__ bool             isUnknown() const { return mGridData.mGridClass == GridClass::Unknown; }
     __hostdev__ bool             hasMinMax() const { return mGridData.mFlags.isMaskOn(GridFlags::HasMinMax); }
@@ -5524,15 +5696,15 @@ public:
     __hostdev__ const Map&       map() const { return mGridData.mMap; }
     __hostdev__ const Vec3dBBox& worldBBox() const { return mGridData.mWorldBBox; }
     __hostdev__ const CoordBBox& indexBBox() const { return mIndexBBox; }
-    __hostdev__ Vec3d              voxelSize() const { return mGridData.mVoxelSize; }
-    __hostdev__ int                blindDataCount() const { return mGridData.mBlindMetadataCount; }
-    __hostdev__ uint64_t        activeVoxelCount() const { return mTreeData.mVoxelCount; }
-    __hostdev__ const uint32_t& activeTileCount(uint32_t level) const { return mTreeData.mTileCount[level - 1]; }
-    __hostdev__ uint32_t        nodeCount(uint32_t level) const { return mTreeData.mNodeCount[level]; }
-    __hostdev__ const Checksum& checksum() const { return mGridData.mChecksum; }
-    __hostdev__ uint32_t        rootTableSize() const { return mRootTableSize; }
-    __hostdev__ bool            isEmpty() const { return mRootTableSize == 0; }
-    __hostdev__ Version         version() const { return mGridData.mVersion; }
+    __hostdev__ Vec3d            voxelSize() const { return mGridData.mVoxelSize; }
+    __hostdev__ uint32_t         blindDataCount() const { return mGridData.mBlindMetadataCount; }
+    __hostdev__ uint64_t         activeVoxelCount() const { return mTreeData.mVoxelCount; }
+    __hostdev__ const uint32_t&  activeTileCount(uint32_t level) const { return mTreeData.mTileCount[level - 1]; }
+    __hostdev__ uint32_t         nodeCount(uint32_t level) const { return mTreeData.mNodeCount[level]; }
+    __hostdev__ const Checksum&  checksum() const { return mGridData.mChecksum; }
+    __hostdev__ uint32_t         rootTableSize() const { return mRootTableSize; }
+    __hostdev__ bool             isEmpty() const { return mRootTableSize == 0; }
+    __hostdev__ Version          version() const { return mGridData.mVersion; }
 }; // GridMetaData
 
 /// @brief Class to access points at a specific voxel location
@@ -5758,6 +5930,26 @@ public:
 
 }; // ChannelAccessor
 
+/// @brief Generic Accessor type that maps to either a ReadAccessor or ChannelAccessor
+/// @tparam BuildT Build type, e.g. float or ValueOnIndex
+/// @tparam ValueT Value type, e.g. float or Vec3f
+template <typename BuildT, typename ValueT>
+using AccType = typename util::conditional<BuildTraits<BuildT>::is_index,
+                ChannelAccessor<ValueT, BuildT>, DefaultReadAccessor<BuildT>>::type;
+
+/// @brief Generic template functions that return an Accessor to either an index grid or a regular grid
+template <typename GridT, typename ValueT>
+inline __hostdev__ auto getAccessor(const GridT &grid, ValueT *sideCar = nullptr)
+{
+    using BuildT = typename GridT::BuildType;
+    if constexpr(BuildTraits<BuildT>::is_index) {
+        return sideCar ? ChannelAccessor<ValueT, BuildT>(grid, sideCar) : ChannelAccessor<ValueT, BuildT>(grid);
+    } else {
+        static_assert(util::is_same<ValueT, typename GridT::ValueType>::value, "wrong ValueT for regular GridT");
+        return DefaultReadAccessor<BuildT>(grid);
+    }
+}
+
 #if 0
 // This MiniGridHandle class is only included as a stand-alone example. Note that aligned_alloc is a C++17 feature!
 // Normally we recommend using GridHandle defined in util/GridHandle.h but this minimal implementation could be an
@@ -5784,7 +5976,7 @@ namespace io {
 ///
 /// @note NONE is the default, ZIP is slow but compact and BLOSC offers a great balance.
 ///
-/// @throw NanoVDB optionally supports ZIP and BLOSC compression and will throw an exception
+/// @throw NanoVDB optionally supports ZIP and will throw an exception
 ///        if its support is required but missing.
 enum class Codec : uint16_t { NONE = 0,
                               ZIP = 1,
@@ -5851,7 +6043,7 @@ struct FileMetaData
     uint32_t    nodeCount[4]; //4 x 4 = 16B
     uint32_t    tileCount[3];// 3 x 4 = 12B
     Codec       codec;  // 2B
-    uint16_t    padding;// 2B, due to 8B alignment from uint64_t
+    uint16_t    blindDataCount;// 2B
     Version     version;// 4B
 }; // FileMetaData
 
@@ -5865,12 +6057,12 @@ struct FileMetaData
 // is used for tools like nanovdb_print.
 
 ///
-/// @brief This is a standalone alternative to io::writeGrid(...,Codec::NONE) defined in util/IO.h
+/// @brief This is a standalone alternative to io::writeGrid(...,Codec::NONE) defined in io/IO.h
 ///        Unlike the latter this function has no dependencies at all, not even NanoVDB.h, so it also
 ///        works if client code only includes PNanoVDB.h!
 ///
 /// @details Writes a raw NanoVDB buffer, possibly with multiple grids, to a stream WITHOUT compression.
-///          It follows all the conventions in util/IO.h so the stream can be read by all existing client
+///          It follows all the conventions in io/IO.h so the stream can be read by all existing client
 ///          code of NanoVDB.
 ///
 /// @note This method will always write uncompressed grids to the stream, i.e. Blosc or ZIP compression
@@ -5891,19 +6083,89 @@ void writeUncompressedGrid(StreamT& os, const GridData* gridData, bool raw = fal
         FileHeader head{NANOVDB_MAGIC_NUMB, gridData->mVersion, 1u, Codec::NONE};
 #endif
         const char* gridName = gridData->gridName();
-        const uint32_t nameSize = util::strlen(gridName) + 1;// include '\0'
+        const uint32_t nameSize = uint32_t(util::strlen(gridName) + 1);// include '\0'
         const TreeData* treeData = (const TreeData*)(gridData->treePtr());
+        NANOVDB_ASSERT(gridData->mBlindMetadataCount <= uint32_t( 1u << 16 ));// due to uint32_t -> uin16_t conversion
         FileMetaData meta{gridData->mGridSize, gridData->mGridSize, 0u, treeData->mVoxelCount,
                           gridData->mGridType, gridData->mGridClass, gridData->mWorldBBox,
                           treeData->bbox(), gridData->mVoxelSize, nameSize,
                           {treeData->mNodeCount[0], treeData->mNodeCount[1], treeData->mNodeCount[2], 1u},
                           {treeData->mTileCount[0], treeData->mTileCount[1], treeData->mTileCount[2]},
-                          Codec::NONE, 0u, gridData->mVersion }; // FileMetaData
+                          Codec::NONE, uint16_t(gridData->mBlindMetadataCount), gridData->mVersion }; // FileMetaData
         os.write((const char*)&head, sizeof(FileHeader)); // write header
         os.write((const char*)&meta, sizeof(FileMetaData)); // write meta data
         os.write(gridName, nameSize); // write grid name
     }
-    os.write((const char*)gridData, gridData->mGridSize);// write the grid
+    if (gridData->mGridCount!=1 || gridData->mGridIndex != 0) {
+        GridData data;
+        data = *gridData;// deep copy
+        data.mGridIndex = 0;
+        data.mGridCount = 1;
+        os.write((const char*)&data, sizeof(GridData));
+        os.write((const char*)gridData + sizeof(GridData), gridData->mGridSize - sizeof(GridData));
+    } else {
+        os.write((const char*)gridData, gridData->mGridSize);// write the grid
+    }
+}// writeUncompressedGrid
+
+/// @brief Write an IndexGrid to a stream and append blind data
+/// @tparam StreamT Type of stream to write the IndexGrid and blind data to
+/// @tparam ValueT Type of the blind data
+/// @param os  Output stream to write to
+/// @param gridData GridData containing an IndexGrid WITHOUT existing blind data
+/// @param blindData Raw point to array of blind data
+/// @param semantic GridBlindDataSemantic of the blind data
+/// @param raw If true the IndexGrid and blind data are streamed raw, i.e. without a file header.
+template<typename StreamT, typename ValueT> // StreamT class must support: "void write(const char*, size_t)"
+void writeUncompressedGrid(StreamT& os, const GridData* gridData, const ValueT *blindData,
+                           GridBlindDataSemantic semantic = GridBlindDataSemantic::Unknown, bool raw = false)
+{
+    NANOVDB_ASSERT(gridData->mMagic == NANOVDB_MAGIC_NUMB || gridData->mMagic == NANOVDB_MAGIC_GRID);
+    NANOVDB_ASSERT(gridData->mVersion.isCompatible());
+    NANOVDB_ASSERT(blindData);
+
+    char str[256];
+    if (gridData->mGridClass != GridClass::IndexGrid) {
+        fprintf(stderr, "nanovdb::writeUncompressedGrid: expected an IndexGrid but got \"%s\"\n", toStr(str, gridData->mGridClass));
+        exit(EXIT_FAILURE);
+    } else if (gridData->mBlindMetadataCount != 0u) {// to-do: allow for existing blind data in grid
+        fprintf(stderr, "nanovdb::writeUncompressedGrid: index grid already has \"%i\" blind data\n", gridData->mBlindMetadataCount);
+        exit(EXIT_FAILURE);
+    }
+    const size_t gridSize = gridData->mGridSize + sizeof(GridBlindMetaData) + gridData->mData1*sizeof(ValueT);
+    if (!raw) {// segment with a single grid:  FileHeader, FileMetaData, gridName, Grid
+#ifdef NANOVDB_USE_NEW_MAGIC_NUMBERS
+        FileHeader head{NANOVDB_MAGIC_FILE, gridData->mVersion, 1u/*grid count*/, Codec::NONE};
+#else
+        FileHeader head{NANOVDB_MAGIC_NUMB, gridData->mVersion, 1u/*grid count*/, Codec::NONE};
+#endif
+        const char* gridName = gridData->gridName();
+        const uint32_t nameSize = uint32_t(util::strlen(gridName) + 1);// include '\0'
+        const TreeData* treeData = (const TreeData*)(gridData->treePtr());
+        FileMetaData meta{gridSize, gridSize, 0u, treeData->mVoxelCount,
+                          gridData->mGridType, gridData->mGridClass, gridData->mWorldBBox,
+                          treeData->bbox(), gridData->mVoxelSize, nameSize,
+                          {treeData->mNodeCount[0], treeData->mNodeCount[1], treeData->mNodeCount[2], 1u},
+                          {treeData->mTileCount[0], treeData->mTileCount[1], treeData->mTileCount[2]},
+                          Codec::NONE, 1u, gridData->mVersion }; // FileMetaData
+        os.write((const char*)&head, sizeof(FileHeader)); // write header
+        os.write((const char*)&meta, sizeof(FileMetaData)); // write meta data
+        os.write(gridName, nameSize); // write grid name
+    }// if (!raw)
+    GridData data;
+    data = *gridData;// deep copy
+    data.mGridIndex = 0;
+    data.mGridCount = 1;
+    data.mGridSize  = gridSize;// increment by blind data + meta data
+    data.mBlindMetadataCount = 1u;
+    data.mBlindMetadataOffset = gridData->mGridSize;
+    os.write((const char*)&data, sizeof(GridData));
+    os.write((const char*)gridData + sizeof(GridData), gridData->mGridSize - sizeof(GridData));// write the IndexGrid
+    GridBlindMetaData meta(sizeof(GridBlindMetaData), gridData->mData1, sizeof(ValueT),
+                           semantic, GridBlindDataClass::ChannelArray, toGridType<ValueT>());
+    meta.setName("channel_0");
+    os.write((const char*)&meta, sizeof(GridBlindMetaData));
+    os.write((const char*)blindData, gridData->mData1*sizeof(ValueT));
 }// writeUncompressedGrid
 
 /// @brief  write multiple NanoVDB grids to a single file, without compression.
@@ -6227,15 +6489,15 @@ struct GetNodeInfo
     {
         return NodeInfo{3u, NanoUpper<BuildT>::DIM, tile.value, tile.value, static_cast<FloatType>(tile.value), 0, CoordBBox::createCube(tile.origin(), NanoUpper<BuildT>::DIM)};
     }
-    __hostdev__ static Type get(const NanoUpper<BuildT>& node, uint32_t n)
+    __hostdev__ static Type get(const NanoUpper<BuildT>& node, uint32_t)
     {
         return NodeInfo{2u, node.dim(), node.minimum(), node.maximum(), node.average(), node.stdDeviation(), node.bbox()};
     }
-    __hostdev__ static Type get(const NanoLower<BuildT>& node, uint32_t n)
+    __hostdev__ static Type get(const NanoLower<BuildT>& node, uint32_t)
     {
         return NodeInfo{1u, node.dim(), node.minimum(), node.maximum(), node.average(), node.stdDeviation(), node.bbox()};
     }
-    __hostdev__ static Type get(const NanoLeaf<BuildT>& leaf, uint32_t n)
+    __hostdev__ static Type get(const NanoLeaf<BuildT>& leaf, uint32_t)
     {
         return NodeInfo{0u, leaf.dim(), leaf.minimum(), leaf.maximum(), leaf.average(), leaf.stdDeviation(), leaf.bbox()};
     }
