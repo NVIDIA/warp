@@ -17,11 +17,16 @@ Python API
    IsoSurfaceMarchingCubes
    IsoSurfaceNets
    OBBMeasureType
+   PoissonReconstruction
+   PoissonReconstructionField
+   PoissonReconstructionField64
    SweptVolumeSignMode
    delaunay_edge_flip
    lipschitz_octree
    oriented_bounding_box
    oriented_bounding_boxes
+   poisson_reconstruct
+   poisson_reconstruction_extract_mesh
    sparse_marching_cubes
    sparse_marching_cubes_from_cells
    swept_volume_bounds
@@ -43,5 +48,6 @@ Kernel API
    intersect_tri_aabb
    intersect_tri_tri
    intersect_tri_tri_self
+   poisson_reconstruction_evaluate
    super_fibonacci
    swept_volume_sdf
