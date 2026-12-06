@@ -919,7 +919,7 @@ def test_aot_cache_skip(test, device):
 
 def test_aot_compile_time_trace_existing_dir(test, device):
     """Test that compile-time trace JSON files survive AOT export into an existing nonempty directory."""
-    if wp.context.runtime.toolkit_version < (12, 8, 0):
+    if wp_context.runtime.toolkit_version < (12, 8):
         test.skipTest("compile_time_trace requires CUDA Toolkit >= 12.8")
 
     module = warp.tests.aot.aux_test_hash_reload

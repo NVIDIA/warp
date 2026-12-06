@@ -5267,9 +5267,11 @@ class Module:
                     if not os.path.exists(trace_dst) or self.options["strip_hash"]:
                         try:
                             os.replace(trace_src, trace_dst)
-                        except OSError as e:
+                        except FileNotFoundError as e:
                             if not os.path.exists(trace_dst):
                                 log_warning(f"Exception when renaming {trace_src}: {e}")
+                        except OSError as e:
+                            log_warning(f"Exception when renaming {trace_src}: {e}")
 
             # clean up build_dir used for this process regardless
             shutil.rmtree(build_dir, ignore_errors=True)
