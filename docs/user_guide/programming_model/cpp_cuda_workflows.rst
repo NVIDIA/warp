@@ -39,6 +39,11 @@ The thread index should be computed by the caller and passed explicitly. Native
 snippets are inserted into generated C++/CUDA, so they cannot call
 :func:`wp.tid() <warp.tid>` directly.
 
+Generated modules define ``int`` and ``float`` as one-argument function-like
+macros, so function-style casts such as ``int(x)`` and ``float(x)`` work in
+snippets, but empty value-initialization such as ``int()`` or ``float()`` does
+not compile. Use ``int{}``, ``float{}``, or a literal such as ``0`` instead.
+
 .. code-block:: python
 
     import numpy as np

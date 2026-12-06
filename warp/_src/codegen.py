@@ -7668,6 +7668,12 @@ codegen_cast_macros = """
 #define int(x) cast_int(x)
 #define adj_int(x, adj_x, adj_ret) adj_cast_int(x, adj_x, adj_ret)
 
+// native snippets are emitted outside namespace wp, so the macros above must also resolve unqualified there
+using wp::cast_float;
+using wp::adj_cast_float;
+using wp::cast_int;
+using wp::adj_cast_int;
+
 """
 
 cpu_module_header = """

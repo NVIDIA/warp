@@ -132,6 +132,22 @@ def test_cpu_snippet(test, device):
     assert_np_equal(out.numpy(), np.arange(1, N + 1, 1, dtype=np.int32))
 
 
+def test_cast_function_style(test, device):
+    """Function-style ``int(x)`` and ``float(x)`` casts compile inside native snippets."""
+
+    @wp.func_native("return int(v * 2.0f) + (int)float(n);")
+    def cast_snippet(v: float, n: int) -> int: ...
+
+    @wp.kernel(module="unique")
+    def cast_kernel(out: wp.array[int]):
+        out[0] = cast_snippet(1.6, 3)
+
+    out = wp.zeros(1, dtype=int, device=device)
+    wp.launch(cast_kernel, dim=1, outputs=[out], device=device)
+
+    test.assertEqual(out.numpy()[0], 6)
+
+
 def test_custom_replay_grad(test, device):
     num_threads = 16
     counter = wp.zeros(1, dtype=wp.int32, device=device)
@@ -466,6 +482,7 @@ class TestSnippets(unittest.TestCase):
 add_function_test(TestSnippets, "test_basic", test_basic, devices=get_selected_cuda_test_devices())
 add_function_test(TestSnippets, "test_shared_memory", test_shared_memory, devices=get_selected_cuda_test_devices())
 add_function_test(TestSnippets, "test_cpu_snippet", test_cpu_snippet, devices=["cpu"])
+add_function_test(TestSnippets, "test_cast_function_style", test_cast_function_style, devices=get_test_devices())
 add_function_test(
     TestSnippets, "test_custom_replay_grad", test_custom_replay_grad, devices=get_selected_cuda_test_devices()
 )
