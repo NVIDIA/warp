@@ -3,6 +3,8 @@
 
 #include "warp.h"
 
+#include "apic.h"
+#include "apic_internal.h"
 #include "bvh.h"
 #include "cuda_util.h"
 #include "error.h"
@@ -423,8 +425,15 @@ static bool mesh_refit_device(wp::Mesh& m, wp::Mesh* mesh_device, bool update_po
 int wp_mesh_refit_device(uint64_t id)
 {
     wp::Mesh m;
-    if (mesh_get_descriptor(id, m))
+    if (mesh_get_descriptor(id, m)) {
+        {
+            ContextGuard guard(m.context);
+            if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM)) {
+                apic_record_mesh_refit(state, id);
+            }
+        }
         return mesh_refit_device(m, reinterpret_cast<wp::Mesh*>(id), /*update_points=*/false);
+    }
 
     wp::set_error_string("Warp error: invalid mesh id");
     return 0;
@@ -439,6 +448,16 @@ int wp_mesh_set_points_device(uint64_t id, wp::array_t<wp::vec3> points)
                 "Warp error: new points input for wp_mesh_set_points_device does not match the original points shape"
             );
             return 0;
+        }
+
+        {
+            ContextGuard guard(m.context);
+            if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM)) {
+                apic_record_mesh_set_array(
+                    state, APIC_OP_MESH_SET_POINTS, id, points.data, points.grad, points.shape[0], points.strides[0],
+                    points.flags
+                );
+            }
         }
 
         m.points = points;
@@ -466,9 +485,16 @@ void wp_mesh_set_velocities_device(uint64_t id, wp::array_t<wp::vec3> velocities
             return;
         }
 
+        ContextGuard guard(m.context);
+        if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM)) {
+            apic_record_mesh_set_array(
+                state, APIC_OP_MESH_SET_VELOCITIES, id, velocities.data, velocities.grad, velocities.shape[0],
+                velocities.strides[0], velocities.flags
+            );
+        }
+
         m.velocities = velocities;
 
-        ContextGuard guard(m.context);
         wp::Mesh* mesh_device = (wp::Mesh*)id;
         wp_memcpy_h2d(WP_CURRENT_CONTEXT, &mesh_device->velocities, &m.velocities, sizeof(m.velocities));
         mesh_set_descriptor(id, m);
