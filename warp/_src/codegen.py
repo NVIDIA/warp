@@ -77,6 +77,16 @@ def _escape_line_directive_filename(filename: str) -> str:
     return "".join(escaped)
 
 
+@functools.cache
+def _format_line_directive(filename: str, lineno: int) -> str:
+    """Return the ``#line`` directive of line ``lineno`` of ``filename``.
+
+    Cached so that the statements generated from one source line share one string.
+    """
+
+    return f'#line {lineno} "{_escape_line_directive_filename(filename)}"'
+
+
 def get_node_name_safe(node):
     """Safely get a string representation of an AST node for error messages.
 
@@ -2734,9 +2744,7 @@ class Adjoint:
         if relative_lineno is not None and lineinfo_enabled and adj.builder_options.get("line_directives", True):
             is_comment = statement.strip().startswith("//")
             if not is_comment:
-                line = relative_lineno + adj.fun_lineno
-                escaped_path = _escape_line_directive_filename(adj.filename)
-                return f'#line {line} "{escaped_path}"'
+                return _format_line_directive(adj.filename, relative_lineno + adj.fun_lineno)
         return None
 
     def add_forward(adj, statement: str, replay: str | None = None, skip_replay: builtins.bool = False) -> None:
