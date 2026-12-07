@@ -9,6 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 import warp as wp
+import warp.sparse
 from warp.tests.unittest_utils import *
 
 
@@ -1065,6 +1066,77 @@ class TestTape(unittest.TestCase):
             with wp.Tape():
                 with wp.Tape():
                     pass
+
+    def test_tape_record_cmd_not_recorded(self):
+        """Creating a command records nothing on the tape, also when its size is zero."""
+        x = wp.array([1.0, 2.0], dtype=float, requires_grad=True, device="cpu")
+        y = wp.zeros_like(x, requires_grad=True)
+        empty = wp.empty(0, dtype=float, requires_grad=True, device="cpu")
+
+        with wp.Tape() as tape:
+            cmd = wp.launch(mul_constant, dim=x.shape, inputs=[x], outputs=[y], device="cpu", record_cmd=True)
+            wp.launch(mul_constant, dim=0, inputs=[empty], outputs=[empty], device="cpu", record_cmd=True)
+        self.assertEqual(tape.launches, [])
+
+        cmd.launch()
+        assert_np_equal(y.numpy(), np.array([2.0, 4.0]))
+
+    def test_tape_record_func_records(self):
+        x = wp.zeros(2, dtype=float, requires_grad=True, device="cpu")
+        calls = []
+
+        def backward(*args):
+            calls.append(args)
+
+        tape = wp.Tape()
+        tape.record_func(backward, arrays=(x,))
+        (func,) = tape.launches
+        self.assertIs(func, backward)
+        self.assertIs(tape.gradients[x], x.grad)
+
+        tape.backward()
+        self.assertEqual(calls, [()])
+
+        # an invalid array is rejected without recording the function or any of its arrays
+        valid_array = wp.zeros(2, dtype=float, requires_grad=True, device="cpu")
+        no_grad_array = wp.zeros(2, dtype=float, device="cpu")
+        with self.assertRaisesRegex(RuntimeError, "missing a gradient array"):
+            tape.record_func(backward, arrays=[valid_array, no_grad_array])
+        self.assertEqual(tape.launches, [backward])
+        self.assertEqual(list(tape.gradients), [x])
+
+        # a zero-size array has a gradient array, even though it is empty
+        empty = wp.zeros(0, dtype=float, requires_grad=True, device="cpu")
+        tape.record_func(backward, arrays=[empty])
+        self.assertEqual(len(tape.launches), 2)
+        self.assertIs(tape.gradients[empty], empty.grad)
+
+    def test_tape_zero_size_array_gradients(self):
+        """Zero-size arrays with gradients are tracked like other arrays."""
+        x = wp.zeros(0, dtype=float, requires_grad=True, device="cpu")
+        y = wp.zeros(0, dtype=float, requires_grad=True, device="cpu")
+
+        with wp.Tape() as tape:
+            wp.launch(mul_constant, dim=0, inputs=[x], outputs=[y], device="cpu")
+        tape.backward(grads={y: y.grad})
+        self.assertIs(tape.gradients[x], x.grad)
+        self.assertIs(tape.gradients[y], y.grad)
+
+        # sparse matrices start with zero-size value arrays
+        A = warp.sparse.bsr_zeros(3, 3, block_type=float, device="cpu")
+        A.values.requires_grad = True
+        u = wp.ones(3, dtype=float, requires_grad=True, device="cpu")
+        v = wp.zeros(3, dtype=float, requires_grad=True, device="cpu")
+        with wp.Tape() as tape:
+            warp.sparse.bsr_mv(A, u, v)
+        assert_np_equal(v.numpy(), np.zeros(3))
+        self.assertIs(tape.gradients[A.values], A.values.grad)
+
+        tape.backward(grads={v: wp.ones_like(v)})
+        self.assertEqual(A.values.grad.size, 0)
+        assert_np_equal(u.grad.numpy(), np.zeros(3))
+        # the sparse adjoint ran: with beta=0, it consumes the incoming gradient of v
+        assert_np_equal(v.grad.numpy(), np.zeros(3))
 
     def test_tape_scope_end_without_matching_begin(self):
         tape = wp.Tape()

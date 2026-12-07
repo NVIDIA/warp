@@ -215,15 +215,17 @@ class Tape:
             backward (Callable): A callable Python object (can be any function) that will be executed in the backward pass.
             arrays (list): A list of arrays that are used by the backward function. The tape keeps track of these to be able to zero their gradients in Tape.zero()
         """
-        self.launches.append(backward)
-
+        arrays = list(arrays)
         for a in arrays:
-            if isinstance(a, wp.array) and a.grad:
-                self.gradients[a] = a.grad
-            else:
+            if not (isinstance(a, wp.array) and a.grad is not None):
                 raise RuntimeError(
                     f"Array {a} is not of type wp.array or is missing a gradient array. Set array parameter requires_grad=True during instantiation."
                 )
+
+        self.launches.append(backward)
+
+        for a in arrays:
+            self.gradients[a] = a.grad
 
     def record_scope_begin(self, scope_name, metadata=None):
         """
@@ -299,7 +301,7 @@ class Tape:
             # then no gradient needed (we only return gradients through Warp arrays and structs)
             return None
 
-        elif wp._src.types.is_array(a) and a.grad:
+        elif wp._src.types.is_array(a) and a.grad is not None:
             # keep track of all gradients used by the tape (for zeroing)
             # ignore the scalar loss since we don't want to clear its grad
             self.gradients[a] = a.grad
@@ -312,7 +314,7 @@ class Tape:
                     continue
                 if wp._src.types.matches_array_class(a._cls.vars[name].type, wp.array):
                     arr = getattr(a, name)
-                    if arr.grad:
+                    if arr.grad is not None:
                         grad = self.gradients[arr] = arr.grad
                     else:
                         grad = None
