@@ -79,6 +79,8 @@ WP_API void wp_free_pinned(void* ptr);
 WP_API void wp_free_device(void* context, void* ptr);  // uses cudaFreeAsync() if supported, cudaFree() otherwise
 WP_API void wp_free_device_default(void* context, void* ptr);  // uses cudaFree()
 WP_API void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret = nullptr);  // uses cudaFreeAsync()
+WP_API bool wp_free_device_on_stream(void* context, void* ptr, void* stream);  // frees scratch ordered on stream
+WP_API bool wp_free_device_after_events(void* context, void* ptr, void** events, int num_events);
 
 WP_API bool wp_memcpy_h2h(void* dest, void* src, size_t n);
 WP_API bool wp_memcpy_h2d(void* context, void* dest, void* src, size_t n, void* stream = WP_CURRENT_STREAM);
@@ -594,6 +596,9 @@ WP_API void wp_deterministic_counter_writeback_device(
 WP_API void wp_deterministic_counter_validate_replay_device(
     uint64_t expected_counts, uint64_t replay_counts, int count, uint64_t error, int debug
 );
+WP_API bool wp_deterministic_accum_finalize_device(
+    uint64_t limbs, uint64_t flags, int num_scalars, int num_limbs, uint64_t dest_array, int scalar_type, void* stream
+);
 
 WP_API void wp_bsr_matrix_from_triplets_host(
     int block_size,
@@ -788,7 +793,7 @@ WP_API int wp_cuda_stream_get_priority(void* stream);
 WP_API void* wp_cuda_event_create(void* context, unsigned flags);
 WP_API void wp_cuda_event_destroy(void* event);
 WP_API int wp_cuda_event_query(void* event);
-WP_API void wp_cuda_event_record(void* event, void* stream, bool external = false);
+WP_API bool wp_cuda_event_record(void* event, void* stream, bool external = false);
 WP_API bool wp_cuda_event_synchronize(void* event);
 WP_API float wp_cuda_event_elapsed_time(void* start_event, void* end_event);
 

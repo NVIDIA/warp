@@ -629,6 +629,11 @@ def test_strided_1d_view_atomic_add(test, device):
     with test.assertRaisesRegex(wp.WarpDeterminismError, "negative-stride"):
         wp.launch(scatter_add_kernel, dim=n, inputs=[data, dest], outputs=[reversed_view], device=device)
 
+    # Kernels store byte strides as signed 32-bit values, so a larger stride is rejected before launch.
+    wide_view = wp.array(ptr=base.ptr, shape=(2,), strides=(1 << 31,), dtype=base.dtype, device=device)
+    with test.assertRaisesRegex(wp.WarpDeterminismError, "byte stride larger than"):
+        wp.launch(scatter_add_kernel, dim=n, inputs=[data, dest], outputs=[wide_view], device=device)
+
 
 def test_zero_stride_view_atomic_add(test, device):
     """Verify that atomic add through a zero-stride view reduces to the one physical slot."""

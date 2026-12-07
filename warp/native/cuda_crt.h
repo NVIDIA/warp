@@ -1374,6 +1374,18 @@ __device_forceinline__ unsigned long long atomicMax(unsigned long long* const ad
     return __ullAtomicMax(address, val);
 }
 
+__device_forceinline__ int atomicOr(int* const address, const int val) { return __iAtomicOr(address, val); }
+
+__device_forceinline__ unsigned int atomicOr(unsigned int* const address, const unsigned int val)
+{
+    return __uAtomicOr(address, val);
+}
+
+__device_forceinline__ unsigned long long atomicOr(unsigned long long* const address, const unsigned long long val)
+{
+    return __ullAtomicOr(address, val);
+}
+
 // Warp-synchronous intrinsics (using PTX inline assembly for _sync variants)
 __device_forceinline__ void __syncwarp(unsigned int mask = 0xFFFFFFFF)
 {

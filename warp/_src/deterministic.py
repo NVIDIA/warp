@@ -3,15 +3,21 @@
 
 """Deterministic execution mode helpers for Warp codegen and launch.
 
-This module implements the scatter-sort-reduce and two-pass strategies for
-making atomic operations produce bit-exact reproducible results.
+This module implements the scatter-sort-reduce, exact superaccumulator, and
+two-pass strategies for making atomic operations produce bit-exact reproducible
+results.
 
 Two forms of atomic usage are supported:
 
-Scatter/reduce atomics (return value unused):
+Scatter/reduce and exact-accumulation atomics (return value unused):
     ``wp.atomic_add(arr, idx, value)`` or ``arr[idx] += value``
-    Strategy: scatter records to a temporary buffer during kernel execution,
-    then sort by ``(dest_index, thread_id)`` and reduce in fixed order.
+    Strategy: in ``RUN_TO_RUN`` and ``GPU_TO_GPU`` modes, scatter records to a
+    temporary buffer during kernel execution, then sort by
+    ``(dest_index, thread_id)`` and reduce in fixed order. In ``EXACT_ACCUM``
+    mode, supported floating-point additions accumulate directly into a
+    scale-free multi-limb ``int64`` superaccumulator that is finalized to a
+    single-rounded IEEE 754 result after the kernel; other operations fall back
+    to ``GPU_TO_GPU`` scatter-sort-reduce.
 
 Consumed-return counter atomics (return value used):
     ``slot = wp.atomic_add(counter, index, value)``
@@ -29,6 +35,8 @@ import ctypes
 import itertools
 import math
 import re
+import threading
+import weakref
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -183,6 +191,34 @@ def _det_dest_size_elements(arr) -> int:
     return int(max_offset_bytes // element_size) + 1
 
 
+def _det_dest_size_scalars(arr, scalar_dtype, components: int, target_label: str = "") -> int:
+    """Upper bound on scalar-slot offsets reachable from ``arr.ptr`` for any stride layout.
+
+    Each element starts at ``byte_offset // sizeof(scalar)`` and spans
+    ``components`` contiguous scalars, so padded composite views (for example,
+    a ``wp.vec3`` array with a 16-byte stride) address their exact scalar slots
+    while leaving padding slots untouched.
+    """
+    if arr.ndim == 0 or arr.size == 0:
+        return 0
+
+    scalar_size = type_size_in_bytes(scalar_dtype)
+    max_offset_bytes = 0
+    for k in range(arr.ndim):
+        stride = arr.strides[k]
+        if stride % scalar_size != 0:
+            raise WarpDeterminismError(
+                f"Deterministic mode cannot use EXACT_ACCUM for array {target_label!r}. "
+                f"Cause: dimension {k} has byte stride {stride}, which is not a multiple of the "
+                f"scalar size ({scalar_size} bytes). Fix: pass a scalar-aligned view or use another "
+                "deterministic mode.",
+            )
+        if stride > 0:
+            max_offset_bytes += (arr.shape[k] - 1) * stride
+
+    return int(max_offset_bytes // scalar_size) + components
+
+
 def _det_array_byte_bounds(arr) -> tuple[int, int] | None:
     """Return a conservative storage interval for a possibly strided array."""
     if arr is None or not getattr(arr, "ptr", None) or not getattr(arr, "size", 0):
@@ -219,11 +255,41 @@ def unsupported_consumed_counter_backward_error(kernel_key: str | None = None) -
 DETERMINISTIC_NOT_GUARANTEED = DeterministicMode.NOT_GUARANTEED
 DETERMINISTIC_RUN_TO_RUN = DeterministicMode.RUN_TO_RUN
 DETERMINISTIC_GPU_TO_GPU = DeterministicMode.GPU_TO_GPU
+DETERMINISTIC_EXACT_ACCUM = DeterministicMode.EXACT_ACCUM
+
+# Superaccumulator flag bits and limb counts per scalar element (must match deterministic.h and deterministic.cu).
+DETERMINISTIC_ACCUM_FLAG_POS_INF = 1
+DETERMINISTIC_ACCUM_FLAG_NEG_INF = 2
+DETERMINISTIC_ACCUM_FLAG_NAN = 4
+DETERMINISTIC_ACCUM_FLAG_OVERFLOW = 8
+DETERMINISTIC_ACCUM_FLAG_LIMB_BASE = 4
+DETERMINISTIC_ACCUM_LIMBS_F32 = 9
+DETERMINISTIC_ACCUM_LIMBS_F16 = 2
 
 DETERMINISTIC_FAMILY_ADD = "add"
 DETERMINISTIC_FAMILY_MIN = "min"
 DETERMINISTIC_FAMILY_MAX = "max"
 DETERMINISTIC_FAMILY_COUNTER = "counter"
+
+
+def _accum_num_limbs_for_scalar_dtype(scalar_dtype) -> int | None:
+    """Return the superaccumulator limb count for ``scalar_dtype``, or ``None`` if unsupported."""
+    import warp  # noqa: PLC0415
+
+    if scalar_dtype in (warp.float32, warp.bfloat16):
+        return DETERMINISTIC_ACCUM_LIMBS_F32
+    if scalar_dtype == warp.float16:
+        return DETERMINISTIC_ACCUM_LIMBS_F16
+    return None
+
+
+def _target_uses_accum(determinism_mode: DeterministicMode, reduce_op: int, scalar_dtype) -> bool:
+    """Return whether ``(determinism_mode, reduce_op, scalar_dtype)`` uses the exact superaccumulator."""
+    return (
+        determinism_mode == DeterministicMode.EXACT_ACCUM
+        and reduce_op == REDUCE_OP_ADD
+        and _accum_num_limbs_for_scalar_dtype(scalar_dtype) is not None
+    )
 
 
 def reduce_op_to_family(reduce_op: int) -> str:
@@ -265,7 +331,9 @@ def target_label(array_var_label: str, attr_path=()) -> str:
 
 
 def scatter_cpp_type(target: ScatterTarget) -> str:
-    """Return the C++ helper type for a scatter target."""
+    """Return the C++ helper type for a scatter or superaccumulator target."""
+    if target.use_accum:
+        return "wp::det_accum_buf_t"
     return f"wp::det_scatter_buf_t<{target.value_ctype}>"
 
 
@@ -289,9 +357,10 @@ class ScatterTarget:
     """Canonical scatter/reduce target identity for one module build.
 
     A target is the destination array, or struct-field array, whose atomics are
-    scattered and later reduced. The registry owns the stable helper name.
-    ``adjoint`` marks reductions into the argument's adjoint buffer during a
-    generated backward pass.
+    scattered and later reduced (or accumulated directly into a scale-free
+    integer superaccumulator when ``use_accum`` is set). The registry owns the
+    stable helper name. ``adjoint`` marks reductions into the argument's adjoint
+    buffer during a generated backward pass.
     """
 
     array_var_label: str
@@ -307,6 +376,7 @@ class ScatterTarget:
     use_forward: bool = True
     use_backward: bool = False
     has_component_slot_scatter: bool = False
+    use_accum: bool = False
 
     @property
     def target_label(self) -> str:
@@ -525,7 +595,11 @@ class DeterministicCodegen:
             return
 
         custom_grad_det_meta = getattr(func.custom_grad_func.adj, "det_meta", None)
-        if not hasattr(func.custom_grad_func.adj, "return_var") or custom_grad_det_meta is None:
+        if (
+            not hasattr(func.custom_grad_func.adj, "return_var")
+            or custom_grad_det_meta is None
+            or custom_grad_det_meta.determinism_mode != self.adj.det_meta.determinism_mode
+        ):
             func.custom_grad_func.build(None, self.adj.builder_options)
         custom_grad_det_meta = getattr(func.custom_grad_func.adj, "det_meta", None)
         if custom_grad_det_meta is None:
@@ -800,14 +874,13 @@ class DeterministicCodegen:
         if target_expr is None:
             return fallback_call
 
+        divisor_ctype = Var.dtype_to_ctype(target.scalar_dtype) if target.use_accum else target.value_ctype
         flat_idx_expr = _deterministic_flat_index_expr(
-            self.adj, target_expr, idx_loaded_list, "address", target.value_ctype
+            self.adj, target_expr, idx_loaded_list, "address", divisor_ctype, wide=target.use_accum
         )
         adj_output = output_list[0].emit_adj()
-        return (
-            f"WP_DET_SCATTER_OR_FALLBACK(det_ctx, {target.helper_name}, "
-            f"{flat_idx_expr}, {adj_output}, {fallback_call});"
-        )
+        macro = "WP_DET_ACCUM_OR_FALLBACK" if target.use_accum else "WP_DET_SCATTER_OR_FALLBACK"
+        return f"{macro}(det_ctx, {target.helper_name}, {flat_idx_expr}, {adj_output}, {fallback_call});"
 
     def emit_adjoint_slot_scatter(
         self,
@@ -902,8 +975,14 @@ class DeterministicCodegen:
 
         loaded_indices = [self.adj.load(index) for index in view_indices]
         loaded_indices.extend(self.adj.load(index) for index in slot_indices)
+        divisor_ctype = Var.dtype_to_ctype(scatter_target.scalar_dtype) if scatter_target.use_accum else value_ctype
         flat_index_expr = _deterministic_flat_index_expr(
-            self.adj, target_array_expr, loaded_indices, f"array_atomic_{operation}_slot", value_ctype
+            self.adj,
+            target_array_expr,
+            loaded_indices,
+            f"array_atomic_{operation}_slot",
+            divisor_ctype,
+            wide=scatter_target.use_accum,
         )
 
         # Pack the slot update into a zero-initialized aggregate so the normal
@@ -914,8 +993,9 @@ class DeterministicCodegen:
             update_expression = f"-({update_expression})"
         self.adj.add_forward(f"{scatter_value.emit()} = {value_ctype}{{}};")
         self.adj.add_forward(f"{scatter_value.emit()}{slot_access} = {update_expression};")
+        macro = "WP_DET_ACCUM_OR_FALLBACK" if scatter_target.use_accum else "WP_DET_SCATTER_OR_FALLBACK"
         self.adj.add_forward(
-            f"WP_DET_SCATTER_OR_FALLBACK(det_ctx, {scatter_target.helper_name}, {flat_index_expr}, "
+            f"{macro}(det_ctx, {scatter_target.helper_name}, {flat_index_expr}, "
             f"{scatter_value.emit()}, {fallback_statement});",
             replay="// deterministic scatter replay (skipped)",
         )
@@ -948,7 +1028,7 @@ class DeterministicCodegen:
             det_args.append(f"wp::det_counter_buf_t {names['buf']}")
         for target in self.adj.det_meta.scatter_targets:
             names = kernel_raw_scatter_param_names(target)
-            det_args.append(f"wp::det_scatter_buf_t<{target.value_ctype}> {names['buf']}")
+            det_args.append(f"{scatter_cpp_type(target)} {names['buf']}")
         return det_args
 
     def kernel_locals(self, device):
@@ -986,9 +1066,12 @@ class DeterministicCodegen:
                     f"wp::det_counter_buf_t {target.helper_name}{{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, wp::array_t<int>{{}}, 0}};"
                 )
             for target in self.adj.det_meta.scatter_targets:
-                decls.append(
-                    f"wp::det_scatter_buf_t<{target.value_ctype}> {target.helper_name}{{nullptr, nullptr, nullptr, 0}};"
-                )
+                if target.use_accum:
+                    decls.append(f"wp::det_accum_buf_t {target.helper_name}{{nullptr, nullptr, 0}};")
+                else:
+                    decls.append(
+                        f"wp::det_scatter_buf_t<{target.value_ctype}> {target.helper_name}{{nullptr, nullptr, nullptr, 0}};"
+                    )
         return "".join(f"    {line}\n" for line in decls)
 
     def needs_store_guard(self) -> bool:
@@ -1177,6 +1260,7 @@ def get_or_create_scatter_target(
     else:
         index = registry._next_target_index
         registry._next_target_index += 1
+        use_accum = _target_uses_accum(meta.determinism_mode, reduce_op, scalar_dtype)
         target = ScatterTarget(
             array_var_label=array_var_label,
             helper_name=scatter_helper_name(helper_label, index),
@@ -1191,6 +1275,7 @@ def get_or_create_scatter_target(
             use_forward=bool(use_forward),
             use_backward=bool(use_backward),
             has_component_slot_scatter=bool(has_component_slot_scatter),
+            use_accum=use_accum,
         )
         registry.scatter_targets.append(target)
         registry._scatter_targets_by_array[key] = target
@@ -1242,6 +1327,9 @@ def get_or_create_counter_target(
 
 
 DETERMINISTIC_SCATTER_MAX_CAPACITY = (1 << 31) - 1
+
+# Largest byte stride that the kernel array descriptor (``array_t``) can represent.
+DETERMINISTIC_MAX_ARRAY_STRIDE = (1 << 31) - 1
 
 
 class _ScalarTypeIds:
@@ -1693,14 +1781,18 @@ def emit_deterministic_atomic(adj, func, bound_args, return_type, output, output
             f"compiling wp.{func.key}() for array {target_root_label!r}", "Warp could not generate the target address"
         )
 
-    flat_idx_expr = _deterministic_flat_index_expr(adj, target_expr, idx_loaded_list, func.key, target.value_ctype)
+    divisor_ctype = scalar_ctype if target.use_accum else target.value_ctype
+    flat_idx_expr = _deterministic_flat_index_expr(
+        adj, target_expr, idx_loaded_list, func.key, divisor_ctype, wide=target.use_accum
+    )
 
     val_expr = val_loaded.emit()
     if func.key == "atomic_sub":
         val_expr = f"(-{val_expr})"
 
+    macro = "WP_DET_ACCUM_OR_FALLBACK" if target.use_accum else "WP_DET_SCATTER_OR_FALLBACK"
     adj.add_forward(
-        f"WP_DET_SCATTER_OR_FALLBACK(det_ctx, {helper_name}, {flat_idx_expr}, {val_expr}, {fallback_call});",
+        f"{macro}(det_ctx, {helper_name}, {flat_idx_expr}, {val_expr}, {fallback_call});",
         replay="// deterministic scatter replay (skipped)",
     )
     if output is not None:
@@ -1841,8 +1933,8 @@ def _add_deterministic_array_store(adj, target, indices, rhs):
             adj.add_reverse(f"{store_func.namespace}adj_{func_name}({arg_str});")
 
 
-def _deterministic_flat_index_expr(adj, target_expr, idx_loaded_list, func_key, value_ctype):
-    """Element offset from ``ptr`` via ``strides``, so non-contiguous views work."""
+def _deterministic_flat_index_expr(adj, target_expr, idx_loaded_list, func_key, divisor_ctype, *, wide: bool = False):
+    """Element or scalar offset from ``ptr`` via ``strides``, widened to 64-bit before multiplying."""
     del adj
 
     ndim = len(idx_loaded_list)
@@ -1854,11 +1946,14 @@ def _deterministic_flat_index_expr(adj, target_expr, idx_loaded_list, func_key, 
         )
 
     terms = " + ".join(
-        f"((var_{idx_loaded_list[k]} < 0) ? (var_{idx_loaded_list[k]} + {target_expr}.shape[{k}]) : "
-        f"var_{idx_loaded_list[k]}) * {target_expr}.strides[{k}]"
+        f"(static_cast<wp::int64>((var_{idx_loaded_list[k]} < 0) ? (var_{idx_loaded_list[k]} + {target_expr}.shape[{k}]) : "
+        f"var_{idx_loaded_list[k]}) * static_cast<wp::int64>({target_expr}.strides[{k}]))"
         for k in range(ndim)
     )
-    return f"(({terms}) / static_cast<int>(sizeof({value_ctype})))"
+    wide_expr = f"(({terms}) / static_cast<wp::int64>(sizeof({divisor_ctype})))"
+    if wide:
+        return wide_expr
+    return f"static_cast<int>({wide_expr})"
 
 
 def _deterministic_bound_target(bound_var, extra_attr_path=()):
@@ -2057,6 +2152,562 @@ class CounterBuffer:
     records_per_thread: int
 
 
+@dataclass
+class AccumBuffer:
+    """Temporary superaccumulator arrays for one exact-accumulation target."""
+
+    limbs: Any
+    flags: Any
+    num_scalars: int
+    num_limbs: int
+
+
+# Maximum total device bytes retained per Stream object in the superaccumulator
+# free-list pool (counting retained pooled bytes only; no eviction policy).
+# Entries exceeding this cap are dropped after enqueuing finalization and
+# returned to the CUDA allocator immediately.
+_DET_ACCUM_POOL_MAX_BYTES = 256 * 1024 * 1024
+_det_accum_pool_lock = threading.RLock()
+_det_pending_frees: list[tuple[Any, Any, list[Any]]] = []
+
+
+class _CudaEventHandle:
+    """Refcounted non-timing CUevent wrapper for stream-ordered deterministic scratch teardown."""
+
+    __slots__ = ("context", "handle")
+
+    def __init__(self, context, handle):
+        self.context = context
+        self.handle = handle
+
+    def __del__(self):
+        handle = self.handle
+        if not handle:
+            return
+        self.handle = None
+        try:
+            from warp._src.context import runtime  # noqa: PLC0415
+
+            if runtime is not None and getattr(runtime, "core", None) is not None:
+                runtime.core.wp_cuda_event_destroy(handle)
+        except (TypeError, AttributeError, ImportError):
+            pass
+
+
+def _accum_pool_entry_bytes(limbs, flags) -> int:
+    """Return the device byte footprint of one pooled ``(limbs, flags)`` pair."""
+    return int(limbs.size) * 8 + int(flags.size) * 4
+
+
+def _acquire_accum_pool_entry(stream, needed_limbs: int, needed_flags: int):
+    """Atomically pop the smallest pooled ``(limbs, flags)`` pair on ``stream`` that fits."""
+    if stream is None:
+        return None
+    with _det_accum_pool_lock:
+        pool = getattr(stream, "_det_accum_pool", None)
+        if not pool:
+            return None
+        best_idx = -1
+        best_bytes = -1
+        for i, (limbs, flags) in enumerate(pool):
+            if limbs.size >= needed_limbs and flags.size >= needed_flags:
+                entry_bytes = _accum_pool_entry_bytes(limbs, flags)
+                if best_idx < 0 or entry_bytes < best_bytes:
+                    best_idx = i
+                    best_bytes = entry_bytes
+        if best_idx >= 0:
+            return pool.pop(best_idx)
+        return None
+
+
+def _free_mempool_after_events(runtime, device, arr, event_handles) -> bool:
+    """Free a ``CudaMempoolAllocator`` array ordered after ``event_handles``."""
+    raw_handles = [ev.handle for ev in event_handles if ev is not None and ev.handle]
+    if not raw_handles:
+        return False
+    c_events = (ctypes.c_void_p * len(raw_handles))(*raw_handles)
+    with device.context_guard:
+        freed = bool(runtime.core.wp_free_device_after_events(device.context, arr.ptr, c_events, len(raw_handles)))
+    if freed:
+        arr.deleter = None
+        arr.ptr = None
+    return freed
+
+
+def _events_all_complete(runtime, event_handles) -> bool:
+    """Return True if every CUDA event handle has completed on the device."""
+    for ev in event_handles:
+        if ev is None or not ev.handle:
+            continue
+        # CUDA_SUCCESS == 0; CUDA_ERROR_NOT_READY == 600.
+        if runtime.core.wp_cuda_event_query(ev.handle) != 0:
+            return False
+    return True
+
+
+def _retry_pending_frees(synchronized_device=None) -> None:
+    """Retry deferred deterministic scratch frees.
+
+    An entry is released once its event-ordered native free succeeds or its
+    completion events have finished. ``synchronized_device`` names a device
+    whose outstanding work has just been synchronized outside graph capture;
+    that completes every entry on the device, including entries that have no
+    completion event.
+    """
+    from warp._src.context import CudaMempoolAllocator, runtime  # noqa: PLC0415
+
+    if runtime is None or getattr(runtime, "core", None) is None:
+        return
+
+    with _det_accum_pool_lock:
+        if not _det_pending_frees:
+            return
+        pending = list(_det_pending_frees)
+        _det_pending_frees.clear()
+
+    still_pending = []
+    for device, arr, event_handles in pending:
+        if arr is None or not getattr(arr, "ptr", None) or getattr(arr, "deleter", None) is None:
+            continue
+        if synchronized_device is not None and device is synchronized_device:
+            # No work that uses this scratch is still running, so dropping the
+            # reference lets the allocator release it.
+            continue
+        is_cuda = device is not None and getattr(device, "is_cuda", False)
+        if (
+            is_cuda
+            and isinstance(getattr(arr, "_allocator", None), CudaMempoolAllocator)
+            and event_handles
+            and _free_mempool_after_events(runtime, device, arr, event_handles)
+        ):
+            continue
+        if event_handles and _events_all_complete(runtime, event_handles) and is_cuda and not runtime.captures:
+            continue
+        still_pending.append((device, arr, event_handles))
+
+    if still_pending:
+        with _det_accum_pool_lock:
+            _det_pending_frees.extend(still_pending)
+
+
+def _discard_accum_entries(device, stream, entries, *, ready_events=None) -> None:
+    """Free discarded deterministic scratch without racing an active non-blocking stream."""
+    if not entries:
+        return
+
+    from warp._src.context import CaptureMode, CudaMempoolAllocator, runtime  # noqa: PLC0415
+
+    if runtime is None or getattr(runtime, "core", None) is None:
+        return
+
+    cuda_stream = getattr(stream, "cuda_stream", None) if stream is not None else None
+    if device is None and stream is not None:
+        device = getattr(stream, "device", None)
+
+    events = [ev for ev in (ready_events or ()) if ev is not None and ev.handle]
+    is_cuda = device is not None and getattr(device, "is_cuda", False)
+
+    stream_capturing = False
+    if cuda_stream and is_cuda and int(cuda_stream) != 1:
+        with device.context_guard:
+            stream_capturing = bool(runtime.core.wp_cuda_stream_is_capturing(cuda_stream))
+
+    if not stream_capturing:
+        _retry_pending_frees()
+
+    needs_wait = False
+    deferred_drop = []
+    for limbs, flags in entries:
+        for arr in (limbs, flags):
+            if arr is None or not getattr(arr, "ptr", None):
+                continue
+            if (
+                is_cuda
+                and isinstance(getattr(arr, "_allocator", None), CudaMempoolAllocator)
+                and getattr(arr, "deleter", None) is not None
+            ):
+                if cuda_stream and not stream_capturing:
+                    with device.context_guard:
+                        freed = bool(runtime.core.wp_free_device_on_stream(device.context, arr.ptr, cuda_stream))
+                    if freed:
+                        arr.deleter = None
+                        arr.ptr = None
+                        continue
+                if events and _free_mempool_after_events(runtime, device, arr, events):
+                    continue
+                # Native stream-ordered / event-ordered free was rejected or unavailable;
+                # preserve arr.ptr and arr.deleter so cleanup can be retried rather than leaked.
+                needs_wait = True
+                deferred_drop.append(arr)
+            elif (cuda_stream or events) and getattr(arr, "deleter", None) is not None:
+                needs_wait = True
+                deferred_drop.append(arr)
+
+    if not deferred_drop:
+        return
+
+    if needs_wait:
+        if stream_capturing or not cuda_stream:
+            can_drop_now = False
+            if events and not stream_capturing and not runtime.captures:
+                prev_mode = runtime.core.wp_cuda_thread_exchange_capture_mode(int(CaptureMode.RELAXED))
+                try:
+                    synced = True
+                    with device.context_guard:
+                        for ev in events:
+                            if not runtime.core.wp_cuda_event_synchronize(ev.handle):
+                                synced = False
+                                break
+                    can_drop_now = synced
+                finally:
+                    if prev_mode >= 0:
+                        runtime.core.wp_cuda_thread_exchange_capture_mode(prev_mode)
+            if not can_drop_now:
+                with _det_accum_pool_lock:
+                    for arr in deferred_drop:
+                        _det_pending_frees.append((device, arr, list(events)))
+                return
+        else:
+            with device.context_guard:
+                synced = bool(runtime.core.wp_cuda_stream_synchronize(cuda_stream))
+            if not synced:
+                with _det_accum_pool_lock:
+                    for arr in deferred_drop:
+                        _det_pending_frees.append((device, arr, list(events)))
+                return
+    deferred_drop.clear()
+
+
+def _release_scratch_after_device_sync(device, entries) -> None:
+    """Release scratch whose in-flight consumers cannot be ordered by a stream or an event.
+
+    Synchronizes the device when no graph capture is active; otherwise the
+    arrays stay in ``_det_pending_frees`` until the device is next synchronized.
+    """
+    from warp._src.context import runtime  # noqa: PLC0415
+
+    arrays = [
+        arr
+        for entry in entries
+        for arr in entry
+        if arr is not None and getattr(arr, "ptr", None) and getattr(arr, "deleter", None) is not None
+    ]
+    if not arrays or runtime is None or getattr(runtime, "core", None) is None:
+        return
+
+    if not runtime.captures and not device.is_capturing and runtime.core.wp_cuda_context_synchronize(device.context):
+        return
+
+    with _det_accum_pool_lock:
+        _det_pending_frees.extend((device, arr, []) for arr in arrays)
+
+
+def _drain_accum_pool(device, stream) -> None:
+    """Drain and free all pooled superaccumulator buffers ordered on ``stream`` during stream teardown."""
+    if stream is None:
+        return
+    with _det_accum_pool_lock:
+        pool = getattr(stream, "_det_accum_pool", None)
+        ready_event = getattr(stream, "_det_accum_ready_event", None)
+        if hasattr(stream, "_det_accum_ready_event"):
+            stream._det_accum_ready_event = None
+        if not pool:
+            return
+        entries = list(pool)
+        pool.clear()
+    ready_events = [ready_event] if ready_event is not None else None
+    _discard_accum_entries(device, stream, entries, ready_events=ready_events)
+
+
+def _iter_deterministic_arrays(refs):
+    """Yield every device array retained directly or inside scatter/counter containers."""
+    for item in refs:
+        if item is None:
+            continue
+        if isinstance(item, CounterBuffer):
+            for arr in (
+                item.keys,
+                item.values,
+                item.destinations,
+                item.prefixes,
+                item.record_slots,
+                item.phase0_cursors,
+                item.phase1_cursors,
+                item.count,
+            ):
+                if arr is not None:
+                    yield arr
+        elif isinstance(item, tuple):
+            for elem in item:
+                if getattr(elem, "ptr", None):
+                    yield elem
+        elif getattr(item, "ptr", None):
+            yield item
+
+
+def _record_graph_replay_stream(graph, stream) -> None:
+    """Record the replay stream and a completion event for deterministic graph scratch teardown."""
+    from warp._src.context import runtime  # noqa: PLC0415
+
+    if runtime is None or getattr(runtime, "core", None) is None:
+        return
+
+    # ``cuda_stream`` is ``None`` for the CUDA legacy default stream (``device.null_stream``).
+    # It is a replay stream like any other and is tracked under key 0.
+    cuda_stream = getattr(stream, "cuda_stream", None)
+    stream_key = int(cuda_stream) if cuda_stream else 0
+    prev_ref = graph._deterministic_replay_streams.get(stream_key)
+    if prev_ref is not None and prev_ref() is not stream:
+        old_ev = graph._deterministic_replay_events.pop(stream_key, None)
+        if old_ev is not None and old_ev.handle:
+            graph._deterministic_retired_replay_events.append(old_ev)
+        # Prune already-completed retired events to keep bookkeeping bounded.
+        graph._deterministic_retired_replay_events = [
+            retired
+            for retired in graph._deterministic_retired_replay_events
+            if retired.handle and runtime.core.wp_cuda_event_query(retired.handle) != 0
+        ]
+
+    graph._deterministic_replay_streams[stream_key] = weakref.ref(stream)
+    ev = graph._deterministic_replay_events.get(stream_key)
+    if ev is None or not ev.handle:
+        raw_ev = runtime.core.wp_cuda_event_create(graph.device.context, 0x2)  # CU_EVENT_DISABLE_TIMING
+        ev = _CudaEventHandle(graph.device.context, raw_ev) if raw_ev else None
+    recorded = False
+    if ev is not None:
+        with graph.device.context_guard:
+            recorded = bool(runtime.core.wp_cuda_event_record(ev.handle, cuda_stream, False))
+    if recorded:
+        graph._deterministic_replay_events[stream_key] = ev
+    else:
+        # This replay has no completion event, so teardown cannot order a free after it.
+        graph._deterministic_replay_untracked = True
+
+
+def _release_graph_deterministic_buffers(graph) -> None:
+    """Release deterministic scratch retained on ``graph`` ordered after its recorded replays."""
+    refs = getattr(graph, "_deterministic_buffer_refs", None)
+    if not refs:
+        return
+
+    replay_streams = getattr(graph, "_deterministic_replay_streams", None) or {}
+    replay_events_map = getattr(graph, "_deterministic_replay_events", None) or {}
+    retired_events = getattr(graph, "_deterministic_retired_replay_events", None) or []
+    all_events = [ev for ev in (*replay_events_map.values(), *retired_events) if ev is not None and ev.handle]
+
+    if not replay_streams and not all_events:
+        # Never launched via wp.capture_launch (e.g. unlaunched or external=True graph).
+        refs.clear()
+        return
+
+    entries = [(arr, None) for arr in _iter_deterministic_arrays(refs)]
+    refs.clear()
+
+    # A non-empty event list does not prove that every replay is covered: each
+    # replay stream needs its own recorded completion event.
+    replays_covered = not getattr(graph, "_deterministic_replay_untracked", False) and all(
+        getattr(replay_events_map.get(stream_key), "handle", None) for stream_key in replay_streams
+    )
+
+    live_stream = None
+    if len(replay_streams) == 1 and not retired_events:
+        stream_ref = next(iter(replay_streams.values()))
+        candidate = stream_ref()
+        if candidate is not None and getattr(candidate, "cuda_stream", None):
+            live_stream = candidate
+
+    if entries:
+        if not replays_covered:
+            _release_scratch_after_device_sync(graph.device, entries)
+        elif live_stream is not None and len(all_events) <= 1:
+            _discard_accum_entries(graph.device, live_stream, entries, ready_events=all_events)
+        else:
+            _discard_accum_entries(graph.device, None, entries, ready_events=all_events)
+
+    replay_streams.clear()
+    replay_events_map.clear()
+    retired_events.clear()
+
+
+def _release_accum_pool_entries(stream, entries, device=None) -> None:
+    """Return clean ``(limbs, flags)`` pairs to ``stream``'s pool within ``_DET_ACCUM_POOL_MAX_BYTES``."""
+    if stream is None or not entries:
+        return
+    from warp._src.context import runtime  # noqa: PLC0415
+
+    dev = device if device is not None else getattr(stream, "device", None)
+    cuda_stream = getattr(stream, "cuda_stream", None)
+    discarded = []
+    with _det_accum_pool_lock:
+        pool = getattr(stream, "_det_accum_pool", None)
+        if pool is None:
+            pool = []
+            stream._det_accum_pool = pool
+        retained_bytes = sum(_accum_pool_entry_bytes(limbs, flags) for limbs, flags in pool)
+        retained_any = False
+        for limbs, flags in entries:
+            entry_bytes = _accum_pool_entry_bytes(limbs, flags)
+            if retained_bytes + entry_bytes <= _DET_ACCUM_POOL_MAX_BYTES:
+                pool.append((limbs, flags))
+                retained_bytes += entry_bytes
+                retained_any = True
+            else:
+                discarded.append((limbs, flags))
+        if (
+            retained_any
+            and cuda_stream
+            and dev is not None
+            and getattr(dev, "is_cuda", False)
+            and runtime is not None
+            and getattr(runtime, "core", None) is not None
+        ):
+            ev = getattr(stream, "_det_accum_ready_event", None)
+            if ev is None or not ev.handle:
+                raw_ev = runtime.core.wp_cuda_event_create(dev.context, 0x2)  # CU_EVENT_DISABLE_TIMING
+                ev = _CudaEventHandle(dev.context, raw_ev) if raw_ev else None
+            recorded = False
+            if ev is not None:
+                with dev.context_guard:
+                    recorded = bool(runtime.core.wp_cuda_event_record(ev.handle, cuda_stream, False))
+            # An event that was not recorded says nothing about the finalizer just enqueued,
+            # so teardown must not use it to order a free.
+            stream._det_accum_ready_event = ev if recorded else None
+    if discarded:
+        _discard_accum_entries(dev, stream, discarded)
+    else:
+        _retry_pending_frees()
+
+
+def allocate_accum_buffers(accum_targets, dest_arrays, device, stream, stream_is_capturing=False):
+    """Acquire pre-zeroed scale-free superaccumulator buffers for each target.
+
+    ``deterministic_accum_finalize_kernel`` clears every touched limb and flag
+    entry in place, so buffers remain zeroed after each launch or graph replay:
+
+    - During CUDA graph capture, fresh zeroed buffers are allocated once on the
+      non-capturing allocation stream and retained by the graph, so no memset
+      nodes are recorded in the captured graph.
+    - During eager execution, buffers are popped from ``stream._det_accum_pool``
+      before launch (choosing the smallest pooled pair that fits) and returned
+      only after enqueuing finalization without error and while total retained
+      pooled bytes on ``stream`` stay within ``_DET_ACCUM_POOL_MAX_BYTES``.
+      Entries exceeding the pool cap are freed ordered on ``stream``.
+
+    Returns ``(buffers, acquired_entries)`` where ``acquired_entries`` lists the
+    eager ``(limbs, flags)`` pairs owned by this launch for post-finalize return.
+    """
+    import warp  # noqa: PLC0415
+
+    use_pool = not stream_is_capturing and stream is not None
+    buffers: list[AccumBuffer | None] = []
+    acquired: list[tuple[Any, Any]] = []
+    try:
+        for target, dest_arr in zip(accum_targets, dest_arrays, strict=True):
+            if dest_arr is None:
+                buffers.append(None)
+                continue
+
+            components = getattr(target.value_dtype, "_length_", 1)
+            num_scalars = _det_dest_size_scalars(
+                dest_arr, target.scalar_dtype, components, target_label=target.target_label
+            )
+            if num_scalars <= 0:
+                buffers.append(None)
+                continue
+
+            if num_scalars > DETERMINISTIC_SCATTER_MAX_CAPACITY:
+                raise WarpDeterminismError(
+                    f"Deterministic mode cannot allocate superaccumulator storage for array {target.target_label!r}. "
+                    f"Cause: this output needs {num_scalars} scalar accumulators, but Warp supports at most "
+                    f"{DETERMINISTIC_SCATTER_MAX_CAPACITY}. Fix: reduce the output array size or use another "
+                    "deterministic mode.",
+                )
+
+            num_limbs = _accum_num_limbs_for_scalar_dtype(target.scalar_dtype)
+            if num_limbs is None:
+                raise _internal_error(
+                    "allocating deterministic superaccumulator storage",
+                    f"array {target.target_label!r} uses unsupported scalar type {target.scalar_dtype!r}",
+                )
+
+            needed_limbs = num_scalars * num_limbs
+            needed_flags = num_scalars
+            pooled = _acquire_accum_pool_entry(stream, needed_limbs, needed_flags) if use_pool else None
+            if pooled is not None:
+                limbs, flags = pooled
+            elif use_pool:
+                partial_limbs = None
+                partial_flags = None
+                try:
+                    with warp.ScopedStream(stream, sync_enter=False):
+                        # 2D SoA shape keeps each axis within Warp's signed 32-bit shape limit.
+                        # Track each partial allocation immediately so any failure frees it
+                        # stream-ordered after its queued memset rather than on the legacy stream.
+                        partial_limbs = warp.empty(shape=(num_limbs, num_scalars), dtype=warp.uint64, device=device)
+                        partial_limbs.zero_()
+                        partial_flags = warp.empty(shape=(num_scalars,), dtype=warp.uint32, device=device)
+                        partial_flags.zero_()
+                    limbs = partial_limbs
+                    flags = partial_flags
+                    partial_limbs = None
+                    partial_flags = None
+                except BaseException:
+                    if partial_limbs is not None or partial_flags is not None:
+                        _discard_accum_entries(device, stream, [(partial_limbs, partial_flags)])
+                    raise
+            else:
+                # Inside det_buffer_allocation_scope for graph capture: allocates and
+                # zeroes once on the dedicated allocation stream before capture resumes.
+                limbs = warp.zeros(shape=(num_limbs, num_scalars), dtype=warp.uint64, device=device)
+                flags = warp.zeros(shape=(num_scalars,), dtype=warp.uint32, device=device)
+
+            if use_pool:
+                acquired.append((limbs, flags))
+
+            buffers.append(
+                AccumBuffer(
+                    limbs=limbs,
+                    flags=flags,
+                    num_scalars=num_scalars,
+                    num_limbs=num_limbs,
+                )
+            )
+    except BaseException:
+        # Allocation failed before any kernel launched, so completed pairs are still clean.
+        if acquired:
+            _release_accum_pool_entries(stream, acquired, device=device)
+        raise
+
+    return buffers, acquired
+
+
+def run_accum_finalize(runtime, accum_targets, accum_buffers, dest_arrays, stream=None):
+    """Finalize exact multi-limb superaccumulators into their destination arrays."""
+    cuda_stream = stream.cuda_stream if stream is not None else None
+    for target, accum_buf, dest_arr in zip(accum_targets, accum_buffers, dest_arrays, strict=True):
+        if accum_buf is None or dest_arr is None or accum_buf.num_scalars <= 0:
+            continue
+
+        try:
+            scalar_type_id = warp_scalar_type_to_id(target.scalar_dtype)
+        except ValueError as e:
+            raise _internal_error(
+                "finalizing deterministic superaccumulator updates",
+                f"array {target.target_label!r} uses unsupported scalar type {target.scalar_dtype!r}",
+            ) from e
+
+        if not runtime.core.wp_deterministic_accum_finalize_device(
+            accum_buf.limbs.ptr,
+            accum_buf.flags.ptr,
+            accum_buf.num_scalars,
+            accum_buf.num_limbs,
+            dest_arr.ptr,
+            scalar_type_id,
+            cuda_stream,
+        ):
+            raise RuntimeError(f"Failed to finalize deterministic superaccumulator for array {target.target_label!r}.")
+
+
 def allocate_scatter_buffers(scatter_targets, meta, dim_size, device, max_records=0, initialize_unused=False):
     """Allocate buffers for atomics reduced after the kernel finishes.
 
@@ -2211,7 +2862,12 @@ def run_sort_reduce(
     import warp  # noqa: PLC0415
 
     workspaces = []
-    determinism_mode_id = int(determinism_mode)
+    # EXACT_ACCUM fallback targets (float64, min/max) use GPU_TO_GPU semantics
+    # so mixed kernels preserve cross-architecture determinism.
+    effective_mode = (
+        DeterministicMode.GPU_TO_GPU if determinism_mode == DeterministicMode.EXACT_ACCUM else determinism_mode
+    )
+    determinism_mode_id = int(effective_mode)
 
     for i, target in enumerate(scatter_targets):
         keys, values, _counter, capacity = scatter_buffers[i]
@@ -2570,18 +3226,21 @@ def launch_deterministic(
     adjoint=False,
     module_exec=None,
 ):
-    """Orchestrate a deterministic kernel launch with scatter-sort-reduce and/or two-pass execution.
+    """Orchestrate a deterministic kernel launch with scatter-sort-reduce, superaccumulator, and/or two-pass execution.
 
     This is called from launch() when deterministic mode is active and the
     kernel has atomic operations that require deterministic treatment.
-    Scatter/reduce atomics use one kernel pass plus sort-reduce; consumed-return
-    counter atomics add a counting pass.
+    Scatter/reduce atomics use one kernel pass plus sort-reduce; ``EXACT_ACCUM``
+    floating-point additions accumulate directly into multi-limb integer
+    superaccumulators finalized after the kernel; consumed-return counter atomics
+    add a counting pass.
     """
     import warp  # noqa: PLC0415
     from warp._src import context as warp_context  # noqa: PLC0415
     from warp._src.context import (  # noqa: PLC0415
         _build_cuda_kernel_params,
         _raise_cuda_launch_error,
+        det_accum_buf_t,
         det_counter_buf_t,
         det_scatter_buf_t,
     )
@@ -2661,16 +3320,21 @@ def launch_deterministic(
 
         return resolved
 
-    def target_has_resolvable_destination(target):
+    def resolve_nonempty_det_target_array(target):
         array = resolve_det_target_array(target)
         if array is None:
-            return False
+            return None
         if not hasattr(array, "ptr"):
             raise _internal_error(
                 f"launching deterministic kernel {kernel.key!r}",
                 f"{target.target_label!r} resolved to {type(array).__name__}, not a Warp array",
             )
-        return getattr(array, "ptr", None) is not None and getattr(array, "size", 0) > 0
+        if getattr(array, "ptr", None) is None or getattr(array, "size", 0) <= 0:
+            return None
+        return array
+
+    def target_has_resolvable_destination(target):
+        return resolve_nonempty_det_target_array(target) is not None
 
     # Distinct argument labels can alias the same storage at launch time. A
     # primal store may execute in replay or clear its adjoint, while an explicit
@@ -2720,6 +3384,9 @@ def launch_deterministic(
             continue
         active_scatter_targets.append(target)
 
+    active_accum_targets = [target for target in active_scatter_targets if target.use_accum]
+    active_sort_scatter_targets = [target for target in active_scatter_targets if not target.use_accum]
+
     active_counter_targets = []
     for target in det_meta.counter_targets:
         if not (target.use_backward if adjoint else target.use_forward):
@@ -2728,15 +3395,26 @@ def launch_deterministic(
 
     for target in (*active_scatter_targets, *active_counter_targets):
         destination = resolve_det_target_array(target)
-        if destination is not None and any(stride < 0 for stride in destination.strides):
+        if destination is None:
+            continue
+        if any(stride < 0 for stride in destination.strides):
             raise WarpDeterminismError(
                 f"Deterministic mode cannot run kernel {kernel.key!r}. Cause: array {target.target_label!r} "
                 "receives deferred atomic updates through a negative-stride view. Fix: pass a view with "
                 "non-negative strides, or disable deterministic mode for this kernel."
             )
+        if any(stride > DETERMINISTIC_MAX_ARRAY_STRIDE for stride in destination.strides):
+            # The kernel would read a truncated stride and index the wrong elements,
+            # while the host sizes temporary storage from the real one.
+            raise WarpDeterminismError(
+                f"Deterministic mode cannot run kernel {kernel.key!r}. Cause: array {target.target_label!r} "
+                "receives deferred atomic updates through a view with a byte stride larger than "
+                f"{DETERMINISTIC_MAX_ARRAY_STRIDE}, which kernels cannot represent. Fix: pass a view with smaller "
+                "strides, or disable deterministic mode for this kernel."
+            )
 
     dim_size = bounds.size
-    if active_scatter_targets and dim_size > (1 << 32):
+    if active_sort_scatter_targets and dim_size > (1 << 32):
         raise WarpDeterminismError(
             f"Deterministic mode cannot run kernel {kernel.key!r} with {dim_size} threads. Cause: deterministic "
             "accumulation supports at most 2^32 threads in one launch. Fix: split the work into smaller launches.",
@@ -2751,11 +3429,21 @@ def launch_deterministic(
     determinism_mode = det_meta.determinism_mode
     max_records = det_meta.max_records
     det_debug = int(warp.config.deterministic_debug)
-    stream_is_capturing = len(runtime.captures) > 0 and runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
+    cuda_stream_capturing = bool(runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream))
     capture_graph = None
-    if stream_is_capturing:
+    if cuda_stream_capturing and len(runtime.captures) > 0:
         capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
         capture_graph = runtime.captures.get(capture_id)
+    stream_is_capturing = capture_graph is not None
+    has_active_det_targets = bool(active_accum_targets or active_sort_scatter_targets or active_counter_targets)
+    if cuda_stream_capturing and not stream_is_capturing and has_active_det_targets:
+        raise WarpDeterminismError(
+            f"Deterministic mode cannot run kernel {kernel.key!r} during an untracked external CUDA graph capture. "
+            "Cause: the CUDA stream is capturing a graph that Warp is not tracking, so Warp cannot safely retain "
+            "temporary deterministic buffers or avoid reusing eager stream-pool buffers inside the graph. Fix: wrap "
+            "the external capture (for example, torch.cuda.graph) with wp.capture_begin(external=True) / "
+            "wp.capture_end() or wp.ScopedCapture(external=True).",
+        )
 
     if not adjoint:
         # Backward reductions are ordered against stores above. Gradient-only
@@ -2780,298 +3468,370 @@ def launch_deterministic(
                     access_arrays.append((access_target, access_array, operation))
         _validate_deterministic_target_access_aliases(kernel.key, target_arrays, access_arrays)
 
+    accum_dest_arrays = [resolve_nonempty_det_target_array(accum_target) for accum_target in active_accum_targets]
+
     # Allocate buffers. During graph capture, allocations are redirected to a
     # dedicated non-capturing stream (see det_buffer_allocation_scope) so the
     # captured graph contains no allocation nodes. This keeps deterministic
     # kernels legal inside conditional body graphs (wp.capture_while /
     # wp.capture_if), where CUDA forbids memory allocation. Buffer lifetime is
     # tied to the graph via _deterministic_buffer_refs below.
-    with det_buffer_allocation_scope(device, stream_is_capturing):
-        scatter_bufs = (
-            allocate_scatter_buffers(
-                active_scatter_targets,
-                det_meta,
-                dim_size,
-                device,
-                max_records=max_records,
-                initialize_unused=stream_is_capturing,
-            )
-            if active_scatter_targets
-            else []
-        )
-        counter_bufs = (
-            allocate_counter_buffers(
-                active_counter_targets,
-                det_meta,
-                dim_size,
-                device,
-                max_records=max_records,
-                initialize_unused=stream_is_capturing,
-            )
-            if active_counter_targets
-            else []
-        )
-        # This legacy overflow buffer is the shared status word for capacity overflow
-        # and counter replay divergence, avoiding another launch parameter.
-        overflow_buf = warp.zeros(shape=(1,), dtype=warp.int32, device=device) if scatter_bufs or counter_bufs else None
-
-    if stream_is_capturing:
-        # Allocation-time initialization ran on the non-capturing allocation
-        # stream and is not part of the graph. Record explicit resets on the
-        # capturing stream so every graph replay starts from clean buffers.
-        # (The two-pass counter path below performs its own captured resets.)
-        with warp.ScopedStream(stream, sync_enter=False):
-            for scatter_buf in scatter_bufs:
-                keys, values, counter, _capacity = scatter_buf
-                keys.fill_(-1)
-                values.zero_()
-                counter.zero_()
-            if overflow_buf is not None:
-                overflow_buf.zero_()
-
-    scatter_bufs_by_target = dict(zip(active_scatter_targets, scatter_bufs, strict=True))
-    counter_bufs_by_target = dict(zip(active_counter_targets, counter_bufs, strict=True))
-    sort_reduce_workspaces = []
-    counter_scan_workspaces = []
-    counter_state_buffers = []
-    counter_arr_by_target = {}
-
-    # Build the extra deterministic parameters (must match codegen_kernel order).
-    def build_det_params(phase, use_scatter):
-        det_params = [
-            ctypes.c_int(phase),
-            ctypes.c_int(det_debug),
-            ctypes.c_void_p(overflow_buf.ptr if overflow_buf is not None else 0),
-        ]
-        for ct in det_meta.counter_targets:
-            counter_buf = counter_bufs_by_target.get(ct)
-            counter_arr = counter_arr_by_target.get(ct)
-            target_desc = counter_arr.__ctype__() if counter_arr is not None else array_t()
-            target_size = _det_dest_size_elements(counter_arr) if counter_arr is not None else 0
-            if counter_buf is None:
-                det_params.append(det_counter_buf_t(0, 0, 0, 0, 0, 0, 0, 0, 0, target_desc, target_size))
-                continue
-
-            cursors = counter_buf.phase0_cursors if phase == 0 else counter_buf.phase1_cursors
-            det_params.append(
-                det_counter_buf_t(
-                    counter_buf.keys.ptr,
-                    counter_buf.values.ptr,
-                    counter_buf.destinations.ptr,
-                    counter_buf.prefixes.ptr,
-                    counter_buf.record_slots.ptr,
-                    cursors.ptr,
-                    counter_buf.count.ptr,
-                    counter_buf.capacity,
-                    counter_buf.records_per_thread,
-                    target_desc,
-                    target_size,
+    acquired_accum_entries = []
+    accum_dirty = False
+    captured_postpass_pending = False
+    try:
+        with det_buffer_allocation_scope(device, stream_is_capturing):
+            scatter_bufs = (
+                allocate_scatter_buffers(
+                    active_sort_scatter_targets,
+                    det_meta,
+                    dim_size,
+                    device,
+                    max_records=max_records,
+                    initialize_unused=stream_is_capturing,
                 )
+                if active_sort_scatter_targets
+                else []
             )
-        for st in det_meta.scatter_targets:
-            scatter_buf = scatter_bufs_by_target.get(st)
-            if use_scatter and scatter_buf is not None:
-                keys, values, counter, capacity = scatter_buf
-                det_params.append(det_scatter_buf_t(keys.ptr, values.ptr, counter.ptr, capacity))
-            else:
-                # Null scatter buffers (phase 0 doesn't scatter).
-                det_params.append(det_scatter_buf_t(0, 0, 0, 0))
-        return det_params
-
-    warp_context._validate_cluster_launch(hooks.cluster_dim, bounds.size, block_dim, max_blocks)
-
-    def do_cuda_launch(hook, params_list):
-        if (
-            module_exec is not None
-            and len(runtime.captures) > 0
-            and runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
-        ):
-            capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
-            graph = runtime.captures.get(capture_id)
-            if graph is not None:
-                graph._retain_module_exec(module_exec)
-
-        if runtime.core.wp_cuda_launch_kernel(
-            device.context,
-            hook,
-            bounds.size,
-            max_blocks,
-            block_dim,
-            int(kernel.grid_stride),
-            hooks.cluster_dim,
-            shared_memory_bytes,
-            _build_cuda_kernel_params(params_list),
-            stream.cuda_stream,
-            None,
-        ):
-            _raise_cuda_launch_error(kernel, device, hooks, adjoint)
-
-    if active_counter_targets:
-        # === Two-pass execution ===
-
-        counter_arrays = []
-        for ct in active_counter_targets:
-            counter_arr = resolve_det_target_array(ct)
-            if counter_arr is None:
-                counter_arrays.append(None)
-                continue
-            if not hasattr(counter_arr, "ptr"):
-                raise _internal_error(
-                    f"launching deterministic kernel {kernel.key!r}",
-                    f"{ct.target_label!r} resolved to {type(counter_arr).__name__}, not a Warp array",
+            counter_bufs = (
+                allocate_counter_buffers(
+                    active_counter_targets,
+                    det_meta,
+                    dim_size,
+                    device,
+                    max_records=max_records,
+                    initialize_unused=stream_is_capturing,
                 )
-            if getattr(counter_arr, "ptr", None) is None or getattr(counter_arr, "size", 0) <= 0:
-                counter_arrays.append(None)
-                continue
-            counter_arrays.append(counter_arr)
-
-        for ct, counter_arr in zip(active_counter_targets, counter_arrays, strict=True):
-            counter_arr_by_target[ct] = counter_arr
-
-        with warp.ScopedStream(stream, sync_enter=False):
-            for counter_buf in counter_bufs:
-                counter_buf.count.zero_()
-                counter_buf.phase0_cursors.zero_()
-                counter_buf.phase1_cursors.zero_()
-                counter_buf.record_slots.fill_(-1)
-                if stream_is_capturing:
-                    counter_buf.keys.fill_(-1)
-                    counter_buf.values.zero_()
-
-        # Phase 0: counting pass (side effects suppressed, scatter disabled).
-        det_params_p0 = build_det_params(phase=0, use_scatter=False)
-        # Append det params after all user args (matches codegen_kernel order:
-        # dim, user_args..., det_params...).
-        params_p0 = [*user_params, *det_params_p0]
-        do_cuda_launch(launch_hook, params_p0)
-
-        with warp.ScopedStream(stream, sync_enter=False):
-            counter_state_buffers = allocate_counter_state_buffers(
-                runtime, counter_arrays, device, stream, stream_is_capturing=stream_is_capturing
+                if active_counter_targets
+                else []
+            )
+            # This legacy overflow buffer is the shared status word for capacity overflow
+            # and counter replay divergence, avoiding another launch parameter.
+            overflow_buf = (
+                warp.zeros(shape=(1,), dtype=warp.int32, device=device) if scatter_bufs or counter_bufs else None
+            )
+            accum_bufs, acquired_accum_entries = (
+                allocate_accum_buffers(
+                    active_accum_targets,
+                    accum_dest_arrays,
+                    device,
+                    stream,
+                    stream_is_capturing=stream_is_capturing,
+                )
+                if active_accum_targets
+                else ([], [])
             )
 
-        # Sort counter records by destination and deterministic record order,
-        # then compute the exclusive prefix each atomic should return.
-        counter_record_counts = []
-        for i, counter_arr in enumerate(counter_arrays):
-            ct = active_counter_targets[i]
-            if counter_arr is None:
-                if not stream_is_capturing:
-                    emitted_count = int(counter_bufs[i].count.numpy()[0])
-                    if emitted_count != 0:
-                        raise _internal_error(
-                            f"running deterministic kernel {kernel.key!r}",
-                            f"array {ct.target_label!r} was unavailable after the kernel recorded {emitted_count} "
-                            "atomic_add() calls",
-                        )
-                counter_record_counts.append(0)
-                continue
-            if stream_is_capturing:
-                record_count = get_counter_record_count(counter_bufs[i], stream_is_capturing=True)
-            else:
-                counter_buf = counter_bufs[i]
-                emitted_count = int(counter_buf.count.numpy()[0])
-                if emitted_count < 0 or emitted_count > counter_buf.capacity:
-                    raise WarpDeterminismError(
-                        f"Deterministic mode cannot run kernel {kernel.key!r}. Cause: array {ct.target_label!r} "
-                        f"recorded {emitted_count} atomic_add() calls, but temporary storage has room for "
-                        f"{counter_buf.capacity}. Fix: set deterministic_max_records to a safe upper bound for the "
-                        "number of calls each thread can make, or reduce that number.",
+        if capture_graph is not None:
+            # Retain captured scratch buffers before recording any reset or kernel
+            # node that references their device pointers.
+            capture_graph._deterministic_buffer_refs.extend(
+                buffer
+                for buffer in (
+                    *scatter_bufs,
+                    *(
+                        array
+                        for accum_buf in accum_bufs
+                        if accum_buf is not None
+                        for array in (accum_buf.limbs, accum_buf.flags)
+                    ),
+                    *counter_bufs,
+                    overflow_buf,
+                )
+                if buffer is not None
+            )
+
+        if stream_is_capturing and (scatter_bufs or overflow_buf is not None):
+            # Allocation-time initialization ran on the non-capturing allocation
+            # stream and is not part of the graph. Record explicit resets on the
+            # capturing stream so every graph replay starts from clean buffers.
+            # (Superaccumulator buffers self-clear in place during finalize; the
+            # two-pass counter path below performs its own captured resets.)
+            with warp.ScopedStream(stream, sync_enter=False):
+                for scatter_buf in scatter_bufs:
+                    keys, values, counter, _capacity = scatter_buf
+                    keys.fill_(-1)
+                    values.zero_()
+                    counter.zero_()
+                if overflow_buf is not None:
+                    overflow_buf.zero_()
+
+        scatter_bufs_by_target = dict(zip(active_sort_scatter_targets, scatter_bufs, strict=True))
+        accum_bufs_by_target = dict(zip(active_accum_targets, accum_bufs, strict=True))
+        counter_bufs_by_target = dict(zip(active_counter_targets, counter_bufs, strict=True))
+        counter_arr_by_target = {}
+
+        # Build the extra deterministic parameters (must match codegen_kernel order).
+        def build_det_params(phase, use_scatter):
+            det_params = [
+                ctypes.c_int(phase),
+                ctypes.c_int(det_debug),
+                ctypes.c_void_p(overflow_buf.ptr if overflow_buf is not None else 0),
+            ]
+            for ct in det_meta.counter_targets:
+                counter_buf = counter_bufs_by_target.get(ct)
+                counter_arr = counter_arr_by_target.get(ct)
+                target_desc = counter_arr.__ctype__() if counter_arr is not None else array_t()
+                target_size = _det_dest_size_elements(counter_arr) if counter_arr is not None else 0
+                if counter_buf is None:
+                    det_params.append(det_counter_buf_t(0, 0, 0, 0, 0, 0, 0, 0, 0, target_desc, target_size))
+                    continue
+
+                cursors = counter_buf.phase0_cursors if phase == 0 else counter_buf.phase1_cursors
+                det_params.append(
+                    det_counter_buf_t(
+                        counter_buf.keys.ptr,
+                        counter_buf.values.ptr,
+                        counter_buf.destinations.ptr,
+                        counter_buf.prefixes.ptr,
+                        counter_buf.record_slots.ptr,
+                        cursors.ptr,
+                        counter_buf.count.ptr,
+                        counter_buf.capacity,
+                        counter_buf.records_per_thread,
+                        target_desc,
+                        target_size,
                     )
-                record_count = emitted_count
-            counter_record_counts.append(record_count)
-
-        if overflow_buf is not None and not stream_is_capturing and int(overflow_buf.numpy()[0]) != 0:
-            raise WarpDeterminismError(
-                f"Deterministic mode cannot run kernel {kernel.key!r}. Cause: at least one thread made more "
-                "atomic_add() calls than the temporary per-thread limit. Fix: set deterministic_max_records to a "
-                "safe upper bound for the number of calls each thread can make, or reduce that number.",
-            )
-
-        with warp.ScopedStream(stream, sync_enter=False):
-            counter_scan_workspaces = run_counter_scan(
-                runtime,
-                counter_bufs,
-                counter_arrays,
-                counter_state_buffers,
-                device,
-                record_counts=counter_record_counts,
-                stream_is_capturing=stream_is_capturing,
-            )
-
-        # Phase 1: execution pass with deterministic slots.
-        det_params_p1 = build_det_params(phase=1, use_scatter=True)
-        params_p1 = [*user_params, *det_params_p1]
-        do_cuda_launch(launch_hook, params_p1)
-
-        with warp.ScopedStream(stream, sync_enter=False):
-            run_counter_replay_validation(runtime, counter_bufs, dim_size, overflow_buf, det_debug)
-            run_counter_writeback(
-                runtime,
-                counter_bufs,
-                counter_arrays,
-                counter_state_buffers,
-                record_counts=counter_record_counts,
-            )
-
-    else:
-        # === Single-pass (scatter only, or inactive deterministic params only) ===
-        det_params = build_det_params(phase=1, use_scatter=True)
-        params_all = [*user_params, *det_params]
-        do_cuda_launch(launch_hook, params_all)
-
-    # Post-kernel: reduce scatter records in a fixed order.
-    if active_scatter_targets:
-        # Identify the destination arrays from fwd_args.
-        scatter_targets = []
-        scatter_buffers = []
-        dest_arrays = []
-        record_counts = []
-        for scatter_target, scatter_buffer in zip(active_scatter_targets, scatter_bufs, strict=True):
-            dest_array = resolve_det_target_array(scatter_target)
-            if dest_array is None:
-                continue
-            if not hasattr(dest_array, "ptr"):
-                raise _internal_error(
-                    f"launching deterministic kernel {kernel.key!r}",
-                    f"{scatter_target.target_label!r} resolved to {type(dest_array).__name__}, not a Warp array",
                 )
-            if getattr(dest_array, "ptr", None) is None or getattr(dest_array, "size", 0) <= 0:
-                continue
-            scatter_targets.append(scatter_target)
-            scatter_buffers.append(scatter_buffer)
-            dest_arrays.append(dest_array)
-            record_counts.append(get_scatter_record_count(scatter_buffer, stream_is_capturing=stream_is_capturing))
+            for st in det_meta.scatter_targets:
+                if st.use_accum:
+                    accum_buf = accum_bufs_by_target.get(st)
+                    if use_scatter and accum_buf is not None:
+                        det_params.append(
+                            det_accum_buf_t(
+                                accum_buf.limbs.ptr,
+                                accum_buf.flags.ptr,
+                                accum_buf.num_scalars,
+                            )
+                        )
+                    else:
+                        det_params.append(det_accum_buf_t(0, 0, 0))
+                else:
+                    scatter_buf = scatter_bufs_by_target.get(st)
+                    if use_scatter and scatter_buf is not None:
+                        keys, values, counter, capacity = scatter_buf
+                        det_params.append(det_scatter_buf_t(keys.ptr, values.ptr, counter.ptr, capacity))
+                    else:
+                        # Null scatter buffers (phase 0 doesn't scatter).
+                        det_params.append(det_scatter_buf_t(0, 0, 0, 0))
+            return det_params
 
-        with warp.ScopedStream(stream, sync_enter=False):
-            sort_reduce_workspaces = run_sort_reduce(
-                runtime,
-                scatter_targets,
-                scatter_buffers,
-                dest_arrays,
-                device,
-                determinism_mode,
-                record_counts=record_counts,
-                stream_is_capturing=stream_is_capturing,
+        warp_context._validate_cluster_launch(hooks.cluster_dim, bounds.size, block_dim, max_blocks)
+
+        def do_cuda_launch(hook, params_list, uses_accum=False):
+            nonlocal accum_dirty, captured_postpass_pending
+            if (
+                module_exec is not None
+                and len(runtime.captures) > 0
+                and runtime.core.wp_cuda_stream_is_capturing(stream.cuda_stream)
+            ):
+                capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
+                graph = runtime.captures.get(capture_id)
+                if graph is not None:
+                    graph._retain_module_exec(module_exec)
+
+            cuda_params = _build_cuda_kernel_params(params_list)
+            if uses_accum and acquired_accum_entries:
+                accum_dirty = True
+            if capture_graph is not None and (
+                (uses_accum and (active_accum_targets or active_sort_scatter_targets)) or active_counter_targets
+            ):
+                captured_postpass_pending = True
+            if runtime.core.wp_cuda_launch_kernel(
+                device.context,
+                hook,
+                bounds.size,
+                max_blocks,
+                block_dim,
+                int(kernel.grid_stride),
+                hooks.cluster_dim,
+                shared_memory_bytes,
+                cuda_params,
+                stream.cuda_stream,
+                None,
+            ):
+                _raise_cuda_launch_error(kernel, device, hooks, adjoint)
+
+        if active_counter_targets:
+            # === Two-pass execution ===
+
+            counter_arrays = [resolve_nonempty_det_target_array(ct) for ct in active_counter_targets]
+
+            for ct, counter_arr in zip(active_counter_targets, counter_arrays, strict=True):
+                counter_arr_by_target[ct] = counter_arr
+
+            with warp.ScopedStream(stream, sync_enter=False):
+                for counter_buf in counter_bufs:
+                    counter_buf.count.zero_()
+                    counter_buf.phase0_cursors.zero_()
+                    counter_buf.phase1_cursors.zero_()
+                    counter_buf.record_slots.fill_(-1)
+                    if stream_is_capturing:
+                        counter_buf.keys.fill_(-1)
+                        counter_buf.values.zero_()
+
+            # Phase 0: counting pass (side effects suppressed, scatter disabled).
+            det_params_p0 = build_det_params(phase=0, use_scatter=False)
+            # Append det params after all user args (matches codegen_kernel order:
+            # dim, user_args..., det_params...).
+            params_p0 = [*user_params, *det_params_p0]
+            do_cuda_launch(launch_hook, params_p0)
+
+            with warp.ScopedStream(stream, sync_enter=False):
+                counter_state_buffers = allocate_counter_state_buffers(
+                    runtime, counter_arrays, device, stream, stream_is_capturing=stream_is_capturing
+                )
+            if capture_graph is not None:
+                capture_graph._deterministic_buffer_refs.extend(
+                    array for state_buffer in counter_state_buffers for array in state_buffer[:2] if array is not None
+                )
+
+            # Sort counter records by destination and deterministic record order,
+            # then compute the exclusive prefix each atomic should return.
+            counter_record_counts = []
+            for i, counter_arr in enumerate(counter_arrays):
+                ct = active_counter_targets[i]
+                if counter_arr is None:
+                    if not stream_is_capturing:
+                        emitted_count = int(counter_bufs[i].count.numpy()[0])
+                        if emitted_count != 0:
+                            raise _internal_error(
+                                f"running deterministic kernel {kernel.key!r}",
+                                f"array {ct.target_label!r} was unavailable after the kernel recorded {emitted_count} "
+                                "atomic_add() calls",
+                            )
+                    counter_record_counts.append(0)
+                    continue
+                if stream_is_capturing:
+                    record_count = get_counter_record_count(counter_bufs[i], stream_is_capturing=True)
+                else:
+                    counter_buf = counter_bufs[i]
+                    emitted_count = int(counter_buf.count.numpy()[0])
+                    if emitted_count < 0 or emitted_count > counter_buf.capacity:
+                        raise WarpDeterminismError(
+                            f"Deterministic mode cannot run kernel {kernel.key!r}. Cause: array {ct.target_label!r} "
+                            f"recorded {emitted_count} atomic_add() calls, but temporary storage has room for "
+                            f"{counter_buf.capacity}. Fix: set deterministic_max_records to a safe upper bound for the "
+                            "number of calls each thread can make, or reduce that number.",
+                        )
+                    record_count = emitted_count
+                counter_record_counts.append(record_count)
+
+            if overflow_buf is not None and not stream_is_capturing and int(overflow_buf.numpy()[0]) != 0:
+                raise WarpDeterminismError(
+                    f"Deterministic mode cannot run kernel {kernel.key!r}. Cause: at least one thread made more "
+                    "atomic_add() calls than the temporary per-thread limit. Fix: set deterministic_max_records to a "
+                    "safe upper bound for the number of calls each thread can make, or reduce that number.",
+                )
+
+            with warp.ScopedStream(stream, sync_enter=False):
+                counter_scan_workspaces = run_counter_scan(
+                    runtime,
+                    counter_bufs,
+                    counter_arrays,
+                    counter_state_buffers,
+                    device,
+                    record_counts=counter_record_counts,
+                    stream_is_capturing=stream_is_capturing,
+                )
+            if capture_graph is not None:
+                capture_graph._deterministic_buffer_refs.extend(ws for ws in counter_scan_workspaces if ws is not None)
+
+            # Phase 1: execution pass with deterministic slots.
+            det_params_p1 = build_det_params(phase=1, use_scatter=True)
+            params_p1 = [*user_params, *det_params_p1]
+            do_cuda_launch(launch_hook, params_p1, uses_accum=True)
+
+            with warp.ScopedStream(stream, sync_enter=False):
+                run_counter_replay_validation(runtime, counter_bufs, dim_size, overflow_buf, det_debug)
+                run_counter_writeback(
+                    runtime,
+                    counter_bufs,
+                    counter_arrays,
+                    counter_state_buffers,
+                    record_counts=counter_record_counts,
+                )
+
+        else:
+            # === Single-pass (scatter only, or inactive deterministic params only) ===
+            det_params = build_det_params(phase=1, use_scatter=True)
+            params_all = [*user_params, *det_params]
+            do_cuda_launch(launch_hook, params_all, uses_accum=True)
+
+        # Post-kernel: finalize superaccumulators and/or reduce scatter records.
+        if active_accum_targets:
+            if stream.cuda_stream:
+                with device.context_guard:
+                    run_accum_finalize(
+                        runtime,
+                        active_accum_targets,
+                        accum_bufs,
+                        accum_dest_arrays,
+                        stream=stream,
+                    )
+            else:
+                with warp.ScopedStream(stream, sync_enter=False):
+                    run_accum_finalize(
+                        runtime,
+                        active_accum_targets,
+                        accum_bufs,
+                        accum_dest_arrays,
+                        stream=stream,
+                    )
+
+        if active_sort_scatter_targets:
+            # Identify the destination arrays from fwd_args.
+            scatter_targets = []
+            scatter_buffers = []
+            dest_arrays = []
+            record_counts = []
+            for scatter_target, scatter_buffer in zip(active_sort_scatter_targets, scatter_bufs, strict=True):
+                dest_array = resolve_nonempty_det_target_array(scatter_target)
+                if dest_array is None:
+                    continue
+                scatter_targets.append(scatter_target)
+                scatter_buffers.append(scatter_buffer)
+                dest_arrays.append(dest_array)
+                record_counts.append(get_scatter_record_count(scatter_buffer, stream_is_capturing=stream_is_capturing))
+
+            with warp.ScopedStream(stream, sync_enter=False):
+                sort_reduce_workspaces = run_sort_reduce(
+                    runtime,
+                    scatter_targets,
+                    scatter_buffers,
+                    dest_arrays,
+                    device,
+                    determinism_mode,
+                    record_counts=record_counts,
+                    stream_is_capturing=stream_is_capturing,
+                )
+            if capture_graph is not None:
+                capture_graph._deterministic_buffer_refs.extend(ws for ws in sort_reduce_workspaces if ws is not None)
+
+        captured_postpass_pending = False
+        runtime.verify_cuda_device(device)
+    except BaseException:
+        if capture_graph is not None and captured_postpass_pending:
+            capture_graph._deterministic_capture_error = (
+                f"Deterministic CUDA graph capture for kernel {kernel.key!r} was interrupted before "
+                "post-kernel finalization could be recorded. Fix: discard this capture and retry without "
+                "interrupting the launch."
             )
+        if acquired_accum_entries:
+            if not accum_dirty:
+                # Failed before launching any kernel that writes to the
+                # superaccumulator buffers, so the popped entries are still clean.
+                _release_accum_pool_entries(stream, acquired_accum_entries, device=device)
+            else:
+                # Any interruption or error after launch may leave limbs or flags
+                # non-zero; free dirty buffers ordered on the launch stream.
+                _discard_accum_entries(device, stream, acquired_accum_entries)
+            acquired_accum_entries.clear()
+        raise
 
-    if capture_graph is not None:
-        # Captured graphs replay after this function returns, so keep temporary
-        # deterministic buffers alive for the lifetime of the graph object.
-        capture_graph._deterministic_buffer_refs.extend(
-            buffer
-            for buffer in (
-                *scatter_bufs,
-                *counter_bufs,
-                overflow_buf,
-                *sort_reduce_workspaces,
-                *counter_scan_workspaces,
-                *(array for state_buffer in counter_state_buffers for array in state_buffer[:2] if array is not None),
-            )
-            if buffer is not None
-        )
-
-    runtime.verify_cuda_device(device)
+    if acquired_accum_entries:
+        _release_accum_pool_entries(stream, acquired_accum_entries, device=device)
+        acquired_accum_entries.clear()
 
     error_code = int(overflow_buf.numpy()[0]) if overflow_buf is not None and not stream_is_capturing else 0
     if error_code == DETERMINISTIC_ERROR_COUNTER_REPLAY_DIVERGENCE:

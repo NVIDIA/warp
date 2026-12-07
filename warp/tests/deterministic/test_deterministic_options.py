@@ -172,6 +172,7 @@ def test_deterministic_mode_validation(test, device):
     test.assertEqual(wp_deterministic.DETERMINISTIC_NOT_GUARANTEED, wp.DeterministicMode.NOT_GUARANTEED)
     test.assertEqual(wp_deterministic.DETERMINISTIC_RUN_TO_RUN, wp.DeterministicMode.RUN_TO_RUN)
     test.assertEqual(wp_deterministic.DETERMINISTIC_GPU_TO_GPU, wp.DeterministicMode.GPU_TO_GPU)
+    test.assertEqual(wp_deterministic.DETERMINISTIC_EXACT_ACCUM, wp.DeterministicMode.EXACT_ACCUM)
 
     @wp.kernel(module="unique", module_options={"deterministic": wp.DeterministicMode.RUN_TO_RUN})
     def _enum_mode_kernel(output: wp.array[wp.float32]):
@@ -180,10 +181,20 @@ def test_deterministic_mode_validation(test, device):
     options = _enum_mode_kernel.module.resolve_options(wp.config)
     test.assertEqual(options["deterministic"], wp.DeterministicMode.RUN_TO_RUN)
 
+    @wp.kernel(module="unique", module_options={"deterministic": wp.DeterministicMode.EXACT_ACCUM})
+    def _exact_accum_mode_kernel(output: wp.array[wp.float32]):
+        output[0] = 1.0
+
+    exact_options = _exact_accum_mode_kernel.module.resolve_options(wp.config)
+    test.assertEqual(exact_options["deterministic"], wp.DeterministicMode.EXACT_ACCUM)
+
     old_det = wp.config.deterministic
     try:
         wp.config.deterministic = wp.DeterministicMode.GPU_TO_GPU
         test.assertEqual(wp.config.deterministic, wp.DeterministicMode.GPU_TO_GPU)
+
+        wp.config.deterministic = wp.DeterministicMode.EXACT_ACCUM
+        test.assertEqual(wp.config.deterministic, wp.DeterministicMode.EXACT_ACCUM)
 
         with test.assertRaisesRegex(ValueError, "DeterministicMode"):
             wp.config.deterministic = "run_to_run"
@@ -206,10 +217,12 @@ def test_deterministic_mode_validation(test, device):
 
 
 def test_deterministic_enum_parity(test, device):
-    """Keep Python deterministic constants aligned with the native enums."""
+    """Keep Python deterministic constants aligned with the native enums and headers."""
     del device
 
-    native_source = (Path(wp.__file__).resolve().parent / "native" / "deterministic.cu").read_text()
+    native_dir = Path(wp.__file__).resolve().parent / "native"
+    native_source = (native_dir / "deterministic.cu").read_text()
+    header_source = (native_dir / "deterministic.h").read_text()
 
     def parse_enum(enum_name):
         match = re.search(rf"enum {enum_name} \{{(.*?)\n\}};", native_source, re.DOTALL)
@@ -224,6 +237,12 @@ def test_deterministic_enum_parity(test, device):
             name, value = (part.strip() for part in entry.split("=", 1))
             if name.isidentifier() and value.isdecimal():
                 entries[name] = int(value)
+        return entries
+
+    def parse_constexpr_ints(source, prefix):
+        entries = {}
+        for match in re.finditer(rf"constexpr\s+[\w\s]+\s+({prefix}\w+)\s*=\s*(\d+)u?\s*;", source):
+            entries[match.group(1)] = int(match.group(2))
         return entries
 
     native_reduce_ops = parse_enum("ReduceOp")
@@ -244,6 +263,7 @@ def test_deterministic_enum_parity(test, device):
             "DETERMINISTIC_NOT_GUARANTEED": int(wp_deterministic.DETERMINISTIC_NOT_GUARANTEED),
             "DETERMINISTIC_RUN_TO_RUN": int(wp_deterministic.DETERMINISTIC_RUN_TO_RUN),
             "DETERMINISTIC_GPU_TO_GPU": int(wp_deterministic.DETERMINISTIC_GPU_TO_GPU),
+            "DETERMINISTIC_EXACT_ACCUM": int(wp_deterministic.DETERMINISTIC_EXACT_ACCUM),
         },
     )
     test.assertEqual(
@@ -260,20 +280,42 @@ def test_deterministic_enum_parity(test, device):
         },
     )
 
+    header_accum_flags = parse_constexpr_ints(header_source, "ACCUM_FLAG_")
+    cu_accum_flags = parse_constexpr_ints(native_source, "ACCUM_FLAG_")
+    expected_accum_flags = {
+        "ACCUM_FLAG_POS_INF": wp_deterministic.DETERMINISTIC_ACCUM_FLAG_POS_INF,
+        "ACCUM_FLAG_NEG_INF": wp_deterministic.DETERMINISTIC_ACCUM_FLAG_NEG_INF,
+        "ACCUM_FLAG_NAN": wp_deterministic.DETERMINISTIC_ACCUM_FLAG_NAN,
+        "ACCUM_FLAG_OVERFLOW": wp_deterministic.DETERMINISTIC_ACCUM_FLAG_OVERFLOW,
+        "ACCUM_FLAG_LIMB_BASE": wp_deterministic.DETERMINISTIC_ACCUM_FLAG_LIMB_BASE,
+    }
+    test.assertEqual(header_accum_flags, expected_accum_flags)
+    test.assertEqual(cu_accum_flags, expected_accum_flags)
+
+    header_accum_limbs = parse_constexpr_ints(header_source, "ACCUM_LIMBS_")
+    cu_accum_limbs = parse_constexpr_ints(native_source, "ACCUM_LIMBS_")
+    expected_accum_limbs = {
+        "ACCUM_LIMBS_F32": wp_deterministic.DETERMINISTIC_ACCUM_LIMBS_F32,
+        "ACCUM_LIMBS_F16": wp_deterministic.DETERMINISTIC_ACCUM_LIMBS_F16,
+    }
+    test.assertEqual(header_accum_limbs, expected_accum_limbs)
+    test.assertEqual(cu_accum_limbs, expected_accum_limbs)
+
 
 def test_run_sort_reduce_uses_emitted_record_count(test, device):
-    """Verify the postpass uses emitted records instead of full scatter capacity."""
+    """Verify the postpass uses emitted records and routes EXACT_ACCUM fallbacks to GPU_TO_GPU."""
     del device
 
     class FakeCore:
         def __init__(self):
             self.workspace_counts = []
             self.device_counts = []
+            self.workspace_levels = []
+            self.device_levels = []
 
-        def wp_deterministic_sort_reduce_workspace_size(
-            self, count, _op, _scalar_type, _components, _determinism_level
-        ):
+        def wp_deterministic_sort_reduce_workspace_size(self, count, _op, _scalar_type, _components, determinism_level):
             self.workspace_counts.append(count)
+            self.workspace_levels.append(determinism_level)
             return 1
 
         def wp_deterministic_sort_reduce_device(
@@ -286,11 +328,12 @@ def test_run_sort_reduce_uses_emitted_record_count(test, device):
             _op,
             _scalar_type,
             _components,
-            _determinism_level,
+            determinism_level,
             _workspace,
             _workspace_size,
         ):
             self.device_counts.append(count)
+            self.device_levels.append(determinism_level)
 
     class FakeRuntime:
         def __init__(self):
@@ -322,10 +365,27 @@ def test_run_sort_reduce_uses_emitted_record_count(test, device):
         wp_deterministic.DETERMINISTIC_RUN_TO_RUN,
         record_counts=[record_count],
     )
+    wp_deterministic.run_sort_reduce(
+        runtime,
+        [target],
+        [(keys, values, counter, 1024)],
+        [dest],
+        device,
+        wp_deterministic.DETERMINISTIC_EXACT_ACCUM,
+        record_counts=[record_count],
+    )
 
     test.assertEqual(record_count, 3)
-    test.assertEqual(runtime.core.workspace_counts, [3])
-    test.assertEqual(runtime.core.device_counts, [3])
+    test.assertEqual(runtime.core.workspace_counts, [3, 3])
+    test.assertEqual(runtime.core.device_counts, [3, 3])
+    test.assertEqual(
+        runtime.core.workspace_levels,
+        [int(wp.DeterministicMode.RUN_TO_RUN), int(wp.DeterministicMode.GPU_TO_GPU)],
+    )
+    test.assertEqual(
+        runtime.core.device_levels,
+        [int(wp.DeterministicMode.RUN_TO_RUN), int(wp.DeterministicMode.GPU_TO_GPU)],
+    )
     test.assertEqual(len(workspaces), 1)
 
 

@@ -167,6 +167,16 @@ class det_scatter_buf_t(ctypes.Structure):
     ]
 
 
+class det_accum_buf_t(ctypes.Structure):
+    """Native superaccumulator buffer layout for exact float accumulation."""
+
+    _fields_ = [
+        ("limbs", ctypes.c_void_p),
+        ("flags", ctypes.c_void_p),
+        ("num_scalars", ctypes.c_int32),
+    ]
+
+
 class det_counter_buf_t(ctypes.Structure):
     """Native counter buffer layout, including replay-validation state."""
 
@@ -5956,12 +5966,16 @@ class Stream:
             return
 
         try:
+            if getattr(self, "_det_accum_pool", None) or getattr(self, "_det_accum_ready_event", None) is not None:
+                from warp._src.deterministic import _drain_accum_pool  # noqa: PLC0415
+
+                _drain_accum_pool(self.device, self)
             if self.owner:
                 runtime.core.wp_cuda_stream_destroy(self.device.context, self.cuda_stream)
             else:
                 runtime.core.wp_cuda_stream_unregister(self.device.context, self.cuda_stream)
-        except (TypeError, AttributeError):
-            # Suppress TypeError and AttributeError when callables become None during shutdown
+        except (TypeError, AttributeError, ImportError):
+            # Suppress errors when modules or callables become None during shutdown
             pass
 
     def __cuda_stream__(self):
@@ -6692,6 +6706,11 @@ class Graph:
         self.capture_id = capture_id
         self.module_execs: set[ModuleExec] = set()
         self._deterministic_buffer_refs: list[Any] = []
+        self._deterministic_capture_error: str | None = None
+        self._deterministic_replay_streams: dict[int, weakref.ref[Stream]] = {}
+        self._deterministic_replay_events: dict[int, Any] = {}
+        self._deterministic_retired_replay_events: list[Any] = []
+        self._deterministic_replay_untracked = False
         self.graph_exec: ctypes.c_void_p | None = None
         self.graph: ctypes.c_void_p | None = None
 
@@ -6749,8 +6768,12 @@ class Graph:
                 runtime.core.wp_cuda_graph_destroy(self.device.context, self.graph)
                 if hasattr(self, "graph_exec") and self.graph_exec is not None:
                     runtime.core.wp_cuda_graph_exec_destroy(self.device.context, self.graph_exec)
-        except (TypeError, AttributeError):
-            # Suppress TypeError and AttributeError when callables become None during shutdown
+            if getattr(self, "_deterministic_buffer_refs", None):
+                from warp._src.deterministic import _release_graph_deterministic_buffers  # noqa: PLC0415
+
+                _release_graph_deterministic_buffers(self)
+        except (TypeError, AttributeError, ImportError):
+            # Suppress errors when modules or callables become None during shutdown
             pass
 
     # retain executable CUDA modules used by this graph, which prevents them from being unloaded
@@ -7053,6 +7076,15 @@ class Runtime:
             self.core.wp_free_device_default.restype = None
             self.core.wp_free_device_async.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
             self.core.wp_free_device_async.restype = None
+            self.core.wp_free_device_on_stream.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+            self.core.wp_free_device_on_stream.restype = ctypes.c_bool
+            self.core.wp_free_device_after_events.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_int,
+            ]
+            self.core.wp_free_device_after_events.restype = ctypes.c_bool
 
             self.core.wp_alloc_tracker_enable.argtypes = [ctypes.c_int]
             self.core.wp_alloc_tracker_enable.restype = None
@@ -7768,6 +7800,16 @@ class Runtime:
                 ctypes.c_int,
             ]
             self.core.wp_deterministic_counter_validate_replay_device.restype = None
+            self.core.wp_deterministic_accum_finalize_device.argtypes = [
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint64,
+                ctypes.c_int,
+                ctypes.c_void_p,
+            ]
+            self.core.wp_deterministic_accum_finalize_device.restype = ctypes.c_bool
 
             self.core.wp_bvh_create_host.restype = ctypes.c_uint64
             self.core.wp_bvh_create_host.argtypes = [
@@ -8452,7 +8494,7 @@ class Runtime:
             self.core.wp_cuda_event_query.argtypes = [ctypes.c_void_p]
             self.core.wp_cuda_event_query.restype = ctypes.c_int
             self.core.wp_cuda_event_record.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
-            self.core.wp_cuda_event_record.restype = None
+            self.core.wp_cuda_event_record.restype = ctypes.c_bool
             self.core.wp_cuda_event_synchronize.argtypes = [ctypes.c_void_p]
             self.core.wp_cuda_event_synchronize.restype = ctypes.c_bool
             self.core.wp_cuda_event_elapsed_time.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -12845,6 +12887,18 @@ def get_suggested_block_size(kernel, device: DeviceLike = None) -> tuple[int, in
     return (block_size.value, min_grid_size.value)
 
 
+def _retry_deterministic_scratch_frees(synchronized_device: Device | None = None):
+    """Release deterministic scratch whose frees were deferred until the work using it completes.
+
+    Args:
+        synchronized_device: A device whose outstanding work has just been synchronized.
+    """
+    from warp._src import deterministic  # noqa: PLC0415
+
+    if deterministic._det_pending_frees:
+        deterministic._retry_pending_frees(synchronized_device)
+
+
 def synchronize():
     """Manually synchronize the calling CPU thread with any outstanding CUDA work on all devices
 
@@ -12870,8 +12924,10 @@ def synchronize():
                     if device.is_capturing:
                         raise RuntimeError(f"Cannot synchronize device {device} while graph capture is active")
 
-                    # read the error string before synchronizing the next device replaces it
-                    if not runtime.core.wp_cuda_context_synchronize(device.context) and error is None:
+                    if runtime.core.wp_cuda_context_synchronize(device.context):
+                        _retry_deterministic_scratch_frees(device)
+                    elif error is None:
+                        # read the error string before synchronizing the next device replaces it
                         error = f"Failed to synchronize device {device}: {runtime.get_error_string()}"
         finally:
             # restore the original context to avoid side effects
@@ -12903,6 +12959,8 @@ def synchronize_device(device: DeviceLike = None):
         if not runtime.core.wp_cuda_context_synchronize(device.context):
             raise RuntimeError(f"Failed to synchronize device {device}: {runtime.get_error_string()}")
 
+        _retry_deterministic_scratch_frees(device)
+
 
 def synchronize_stream(stream_or_device: Stream | DeviceLike = None):
     """Synchronize the calling CPU thread with any outstanding CUDA work on the specified stream.
@@ -12929,6 +12987,8 @@ def synchronize_stream(stream_or_device: Stream | DeviceLike = None):
             raise RuntimeError("Cannot synchronize stream while graph capture is active")
         if not runtime.core.wp_cuda_stream_synchronize(stream.cuda_stream):
             raise RuntimeError(f"Failed to synchronize stream on device {stream.device}: {runtime.get_error_string()}")
+
+        _retry_deterministic_scratch_frees()
 
 
 def cuda_profiler_start(device: DeviceLike = None):
@@ -13590,7 +13650,7 @@ def set_module_options(options: dict[str, Any], module: Any = None):
     * **mode**: The compilation mode to use, can be ``"debug"`` or ``"release"``, defaults to the value of ``warp.config.mode``.
     * **optimization_level**: Compiler optimization level (0-3). When ``None``, falls back to ``warp.config.optimization_level``; if that is also ``None``, uses target-specific defaults (``-O2`` for CPU, ``-O3`` for CUDA).
     * **cpu_compiler_flags**: CPU compiler flags (see ``warp.config.cpu_compiler_flags``), defaults to the global config value when ``None``.
-    * **deterministic**: Determinism guarantee for supported atomic operations. Accepted values are ``warp.DeterministicMode.NOT_GUARANTEED``, ``warp.DeterministicMode.RUN_TO_RUN``, and ``warp.DeterministicMode.GPU_TO_GPU``. Defaults to the value of ``warp.config.deterministic`` when the module is created.
+    * **deterministic**: Determinism guarantee for supported atomic operations. Accepted values are ``warp.DeterministicMode.NOT_GUARANTEED``, ``warp.DeterministicMode.RUN_TO_RUN``, ``warp.DeterministicMode.GPU_TO_GPU``, and ``warp.DeterministicMode.EXACT_ACCUM``. Defaults to the value of ``warp.config.deterministic`` when the module is created.
     * **deterministic_max_records**: Per-target, per-thread upper bound for deterministic scatter records. Defaults to ``0``, which means use the code-generated lower bound only. This is useful when dynamic loops or repeated visits to the same atomic site can emit more records than static analysis can prove.
     * **block_dim**: The default number of threads to assign to each block, defaults to ``256``.
     * **compile_time_trace**: Enable compile-time tracing, defaults to the value of ``warp.config.compile_time_trace``.
@@ -13903,6 +13963,19 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
         graph.graph = None
         # A concrete error should've already been reported, so we don't need to go into details here
         raise RuntimeError(f"CUDA graph capture failed. {runtime.get_error_string()}")
+
+    # Scratch frees deferred while this capture was active can be retried now.
+    _retry_deterministic_scratch_frees()
+
+    if graph._deterministic_capture_error is not None:
+        from warp._src.deterministic import WarpDeterminismError  # noqa: PLC0415
+
+        if g.value:
+            with device.context_guard:
+                runtime.core.wp_cuda_graph_destroy(device.context, g)
+            graph._deterministic_buffer_refs.clear()
+        graph.graph = None
+        raise WarpDeterminismError(graph._deterministic_capture_error)
 
     # set the graph executable
     graph.graph = g
@@ -14694,6 +14767,11 @@ def capture_launch(graph: Graph, stream: Stream | None = None):
 
     if not runtime.core.wp_cuda_graph_launch(graph.graph_exec, stream.cuda_stream):
         raise RuntimeError(f"Graph launch error: {runtime.get_error_string()}")
+
+    if graph._deterministic_buffer_refs:
+        from warp._src.deterministic import _record_graph_replay_stream  # noqa: PLC0415
+
+        _record_graph_replay_stream(graph, stream)
 
 
 # Preprocessor directive that ModuleBuilder emits into generated CUDA source
