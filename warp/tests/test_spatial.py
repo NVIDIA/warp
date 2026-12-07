@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import ctypes
 import re
 import unittest
 
@@ -2928,6 +2929,119 @@ class TestSpatial(unittest.TestCase):
                 self.assertRaisesRegex(TypeError, r"^got an unexpected keyword argument 'pos'$"),
             ):
                 transform_type(*components, pos=(8.0, 9.0, 10.0))
+
+    def test_transform_constructor_python_scope_components(self):
+        """Verify that Python-scope transforms read their ``p`` and ``q`` components from every kind of sequence."""
+        components = [1.5, -2.0, 0.25, 0.0, 0.5, 0.0, 1.0]
+        for transform_type in (wp.transformh, wp.transformf, wp.transformd):
+            type_name = transform_type.__name__
+            scalar_name = transform_type._wp_scalar_type_.__name__
+
+            with self.subTest(type=type_name, p="list", q="list"):
+                self.assertEqual(
+                    [float(x) for x in transform_type([1.5, -2.0, 0.25], [0.0, 0.5, 0.0, 1.0])], components
+                )
+
+            with self.subTest(type=type_name, p="vec3f", q="quatf"):
+                value = transform_type(wp.vec3f(1.5, -2.0, 0.25), wp.quatf(0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], components)
+
+            with self.subTest(type=type_name, p="vec3d", q="quatd"):
+                value = transform_type(wp.vec3d(1.5, -2.0, 0.25), wp.quatd(0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], components)
+
+            with self.subTest(type=type_name, p="vec3h", q="quath"):
+                value = transform_type(wp.vec3h(1.5, -2.0, 0.25), wp.quath(0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], components)
+
+            with self.subTest(type=type_name, p="vec3f", q="tuple"):
+                value = transform_type(wp.vec3f(1.5, -2.0, 0.25), (0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], components)
+
+            with self.subTest(type=type_name, p="tuple", q="vec4f"):
+                value = transform_type((1.5, -2.0, 0.25), wp.vec4f(0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], components)
+
+            with self.subTest(type=type_name, p="vec3i", q="tuple"):
+                value = transform_type(wp.vec3i(1, -2, 3), (0, 0, 0, 1))
+                self.assertEqual([float(x) for x in value], [1.0, -2.0, 3.0, 0.0, 0.0, 0.0, 1.0])
+
+            with self.subTest(type=type_name, p="float32 array", q="float32 array"):
+                value = transform_type(
+                    np.array((1.5, -2.0, 0.25), dtype=np.float32), np.array((0.0, 0.5, 0.0, 1.0), dtype=np.float32)
+                )
+                self.assertEqual([float(x) for x in value], components)
+
+            with self.subTest(type=type_name, p="float64 array", q="int64 array"):
+                value = transform_type(np.array((1.5, -2.0, 0.25)), np.array((0, 0, 0, 1)))
+                self.assertEqual([float(x) for x in value], [1.5, -2.0, 0.25, 0.0, 0.0, 0.0, 1.0])
+
+            with self.subTest(type=type_name, p="strided array", q="tuple"):
+                value = transform_type(np.array((1.5, 9.0, -2.0, 9.0, 0.25, 9.0))[::2], (0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], components)
+
+            with self.subTest(type=type_name, p="bool array", q="tuple"):
+                value = transform_type(np.array((True, False, True)), (0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], [1.0, 0.0, 1.0, 0.0, 0.5, 0.0, 1.0])
+
+            with self.subTest(type=type_name, p="range", q="tuple"):
+                value = transform_type(range(3), (0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], [0.0, 1.0, 2.0, 0.0, 0.5, 0.0, 1.0])
+
+            with self.subTest(type=type_name, form="p keyword", p="vec3f"):
+                value = transform_type(p=wp.vec3f(1.5, -2.0, 0.25))
+                self.assertEqual([float(x) for x in value], [1.5, -2.0, 0.25, 0.0, 0.0, 0.0, 1.0])
+
+            with self.subTest(type=type_name, form="q keyword", q="quatf"):
+                value = transform_type(q=wp.quatf(0.0, 0.5, 0.0, 1.0))
+                self.assertEqual([float(x) for x in value], [0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 1.0])
+
+            with self.subTest(type=type_name, form="p positional and q keyword"):
+                value = transform_type(wp.vec3f(1.5, -2.0, 0.25), q=[0.0, 0.5, 0.0, 1.0])
+                self.assertEqual([float(x) for x in value], components)
+
+            # Components of the wrong length or type must be reported, as for the other sequences.
+            with self.subTest(type=type_name, error="short p"), self.assertRaises(ValueError):
+                transform_type((1.5, -2.0), (0.0, 0.5, 0.0, 1.0))
+
+            with self.subTest(type=type_name, error="long q"), self.assertRaises(ValueError):
+                transform_type(wp.vec3f(1.5, -2.0, 0.25), wp.vec3f(0.0, 0.5, 0.0))
+
+            with (
+                self.subTest(type=type_name, error="invalid p component"),
+                self.assertRaisesRegex(
+                    TypeError,
+                    re.escape(
+                        f"Expected to assign a slice from a sequence of `{scalar_name}` values but got `str` instead"
+                    ),
+                ),
+            ):
+                transform_type((1.5, "a", 0.25), (0.0, 0.5, 0.0, 1.0))
+
+            with (
+                self.subTest(type=type_name, error="invalid q component"),
+                self.assertRaisesRegex(
+                    TypeError,
+                    re.escape(
+                        f"Expected to assign a slice from a sequence of `{scalar_name}` values but got `str` instead"
+                    ),
+                ),
+            ):
+                transform_type(wp.vec3f(1.5, -2.0, 0.25), (0.0, "a", 0.0, 1.0))
+
+    def test_transform_constructor_python_scope_copy_keeps_nan_payload(self):
+        """Verify that copying a transform keeps the bits of its NaNs."""
+        src = wp.transformf()
+        # A signaling NaN, which a conversion through a Python float turns into a quiet NaN.
+        ctypes.memmove(ctypes.addressof(src), ctypes.byref(ctypes.c_uint32(0x7F800001)), 4)
+        src_bytes = ctypes.string_at(ctypes.addressof(src), ctypes.sizeof(src))
+
+        copy = wp.transformf(src)
+        self.assertEqual(ctypes.string_at(ctypes.addressof(copy), ctypes.sizeof(copy)), src_bytes)
+
+        # Same scalar type, but the generic class that `wp.transformf` derives from.
+        copy = wp.types.transformation(dtype=wp.float32)(src)
+        self.assertEqual(ctypes.string_at(ctypes.addressof(copy), ctypes.sizeof(copy)), src_bytes)
 
     def test_transform_constructor_invalid_kernel_arity(self):
         """Verify that unsupported argument counts must be reported, not reach an internal error."""

@@ -823,6 +823,162 @@ def _is_bit_converted_float(dtype):
     return dtype is float16 or dtype is bfloat16
 
 
+# Vector and matrix constructors call these directly: `super()` allocates a
+# proxy on every call, and a module global is cheaper to look up than an
+# attribute of another module.
+_array_setitem = ctypes.Array.__setitem__
+_array_getitem = ctypes.Array.__getitem__
+_chain_rows = itertools.chain.from_iterable
+_ndarray = np.ndarray
+
+if sys.version_info >= (3, 12):
+    # Unlike `memoryview()`, this also reads the storage of float16 and
+    # bfloat16 values as-is: they override `__buffer__()`.
+    _array_buffer = ctypes.Array.__buffer__
+else:
+
+    def _array_buffer(value, flags):
+        return memoryview(value)
+
+
+# Native functions that convert the bits stored by float16 and bfloat16 back to
+# a float, by scalar type. See `_resolve_bits_exporter()`.
+_bits_exporters = {}
+
+
+def _resolve_bits_importer(dtype):
+    """Return the native function that converts a value to the bits that float16 or bfloat16 stores.
+
+    The native library isn't loaded yet when the built-in types are created, so their constructors call this on
+    first use. See ``import_bits()`` in ``vector()``.
+    """
+    core = warp._src.context.runtime.core
+    return core.wp_float_to_half_bits if dtype is float16 else core.wp_float_to_bfloat16_bits
+
+
+def _resolve_bits_exporter(dtype):
+    """Return the native function that converts the bits that float16 or bfloat16 stores back to a float."""
+    core = warp._src.context.runtime.core
+    exporter = core.wp_half_bits_to_float if dtype is float16 else core.wp_bfloat16_bits_to_float
+    _bits_exporters[dtype] = exporter
+    return exporter
+
+
+def _composite_storage_np_dtype(dtype, ctype):
+    """Return the NumPy dtype whose bytes match the storage of a vector or matrix type, or ``None``."""
+    if dtype is float16:
+        return np.dtype(np.float16)
+
+    # A NumPy bool can be any nonzero byte. See `copies_bytes` in `vector()`.
+    if dtype is bool or dtype is bfloat16 or dtype in (Scalar, Float, Int):
+        return None
+
+    return np.dtype(ctype)
+
+
+# Maps every nonzero byte to 1, the only byte that kernels read as a true bool.
+_BOOL_BYTES = bytes((0,) + (1,) * 255)
+
+
+def _store_numpy_values(value, arg, dtype, storage_np_dtype, import_bits, all_components):
+    """Store the items of a NumPy array in a vector or matrix that has as many components.
+
+    Returns ``False`` for the arrays whose items need to be unpacked one at a time instead.
+    """
+    arg_dtype = arg.dtype
+    if arg_dtype is storage_np_dtype:
+        # The array's bytes are already in the storage's format. A subclass that
+        # stores other ctypes values turns this off, see `__init_subclass__()`
+        # in `vector()`.
+        _array_buffer(value, 0).cast("B")[:] = arg.tobytes()
+        return True
+
+    if arg_dtype.kind in "fiu" or (arg_dtype.kind == "b" and dtype is bool):
+        # `tolist()` gives the values that unpacking the array's scalars
+        # converts to. Float and integer arrays only, and bool arrays for a bool
+        # type: integer types reject NumPy booleans, but would accept the Python
+        # ones.
+        try:
+            values = arg.tolist() if arg.ndim == 1 else arg.ravel().tolist()
+            if import_bits is not None:
+                values = tuple(map(import_bits, values))
+            _array_setitem(value, all_components, values)
+            return True
+        except Exception:
+            # Unpacking raises the error to report.
+            pass
+
+    return False
+
+
+def _store_composite_values(value, arg, arg_type, arg_hint, dtype, bool_bytes, import_bits, all_components, converts):
+    """Store the components of a vector, matrix, quaternion, or transformation in a value of the same shape.
+
+    Returns ``False`` for the values whose components need to be unpacked one at a time instead, which includes
+    every value that needs converting when ``converts`` is false.
+    """
+    arg_dtype = arg_type._wp_scalar_type_
+    if arg_dtype is dtype:
+        value_type = type(value)
+        if arg_hint is value_type._wp_generic_type_hint_:
+            # Another class with the same type parameters, such as
+            # `wp.types.vector(3, float)` for `wp.vec3f`: copy its bytes.
+            if dtype is not bool:
+                # A subclass that stores other ctypes values is converted below.
+                if arg_type._type_ is value_type._type_:
+                    _array_buffer(value, 0).cast("B")[:] = _array_buffer(arg, 0).cast("B")
+                    return True
+            elif bool_bytes is not None and arg_type._type_ is ctypes.c_bool:
+                # A bool can be stored as any nonzero byte, but kernels only
+                # read 1 as true.
+                _array_buffer(value, 0).cast("B")[:] = _array_buffer(arg, 0).tobytes().translate(bool_bytes)
+                return True
+
+    if converts:
+        # Another kind or scalar type: convert the stored values, which
+        # unpacking them would give too. Scalar types that are equal under two
+        # names, such as `wp.handle` and `wp.uint64`, convert to the same bytes.
+        try:
+            values = _array_getitem(arg, all_components)
+            if arg_type._wp_is_bit_converted_:
+                values = tuple(map(_bits_exporters.get(arg_dtype) or _resolve_bits_exporter(arg_dtype), values))
+            if import_bits is not None:
+                values = tuple(map(import_bits, values))
+            _array_setitem(value, all_components, values)
+            return True
+        except Exception:
+            # Unpacking raises the error to report.
+            pass
+
+    return False
+
+
+def _read_components(value, length):
+    """Return the ``length`` components of ``value`` as Python scalars.
+
+    Returns ``None`` for the values whose components need to be unpacked one at a time instead.
+    """
+    value_type = type(value)
+    if value_type is tuple or value_type is list:
+        return value if len(value) == length else None
+
+    if value_type is _ndarray:
+        # Float and integer arrays only: see the vector constructor.
+        if value.shape == (length,) and value.dtype.kind in "fiu":
+            return value.tolist()
+
+        return None
+
+    if (
+        getattr(value_type, "_wp_generic_type_hint_", None) is not None
+        and getattr(value_type, "_shape_", None) == (length,)
+        and not value_type._wp_is_bit_converted_
+    ):
+        return _array_getitem(value, slice(0, length))
+
+    return None
+
+
 def _decode_bit_converted_floats(bits: np.ndarray, scalar_type: type) -> np.ndarray:
     """Return the values of float16 or bfloat16 bits as a NumPy array."""
     if scalar_type is float16:
@@ -1230,6 +1386,21 @@ def vector(length, dtype):
     # names `Adjoint.vector_component_index` accepts inside a kernel.
     component_indices = {} if length is Any else {c: i for i, c in enumerate("xyzw"[:length])}
 
+    # `__init__()` reads these, and the constants defined after the class, as
+    # closure variables, which are cheaper than attribute lookups on `self`.
+    is_bit_converted = _is_bit_converted_float(dtype)
+    # The native function that converts a value to the bits that float16 or
+    # bfloat16 stores, or `None` for the other scalar types.
+    import_bits = None
+    if is_bit_converted:
+
+        def import_bits(value):
+            # The native library isn't loaded yet when the built-in types are
+            # created, so the first call replaces this with its function.
+            nonlocal import_bits
+            import_bits = _resolve_bits_importer(dtype)
+            return import_bits(value)
+
     class vec_t(ctypes.Array):
         # ctypes.Array data for length, shape and c type:
         _length_ = 0 if length is Any else length
@@ -1251,6 +1422,18 @@ def vector(length, dtype):
         _wp_generic_type_str_ = "vec_t"
         _wp_generic_type_hint_ = Vector
         _wp_constructor_ = "vector"
+
+        def __init_subclass__(cls, **kwargs):
+            nonlocal storage_np_dtype, bool_bytes
+            super().__init_subclass__(**kwargs)
+            if cls._type_ is not vec_t._type_:
+                # A subclass that stores other ctypes values, such as doubles
+                # in a float32 vector, can't take the bytes of a NumPy array,
+                # nor a bool's bytes mapped to 0 and 1. It's rare enough to turn
+                # these byte copies off for every class with these type
+                # parameters, which keeps a check per call out of `__init__()`.
+                storage_np_dtype = None
+                bool_bytes = None
 
         # special handling for float16/bfloat16 type: in this case, data is stored
         # as uint16 but it's actually 16-bit floating-point
@@ -1283,29 +1466,91 @@ def vector(length, dtype):
                 __array__ = _read_bfloat16_composite_array
 
         def __init__(self, *args):
+            # Each branch writes the storage in as few calls as it can. The
+            # checks on exact types are shortcuts: they only pick out inputs
+            # that the checks after them would handle the same way.
             num_args = len(args)
             if num_args == 0:
-                super().__init__()
-            elif num_args == 1:
-                if type_generic_equal(args[0], self):
-                    # copy constructor.
-                    for i in range(self._shape_[0]):
-                        super().__setitem__(i, vec_t.scalar_import(args[0][i]))
-                elif hasattr(args[0], "__len__"):
-                    # try to copy from expanded sequence, e.g. (1, 2, 3)
-                    self.__init__(*args[0])
+                # `__new__()` already zeroed the storage.
+                return
+
+            if num_args == 1:
+                arg = args[0]
+                arg_type = type(arg)
+                if arg_type is type(self):
+                    if copies_bytes:
+                        # Copy constructor: both have the same storage layout.
+                        _array_buffer(self, 0).cast("B")[:] = _array_buffer(arg, 0).cast("B")
+                        return
+
+                    if bool_bytes is not None:
+                        # The same for a bool, storing each true value as 1.
+                        _array_buffer(self, 0).cast("B")[:] = _array_buffer(arg, 0).tobytes().translate(bool_bytes)
+                        return
+
+                if arg_type is float or arg_type is int:
+                    # Set all elements to the same value.
+                    if is_bit_converted:
+                        arg = import_bits(arg)
+                    _array_setitem(self, all_components, (arg,) * n_components)
+                    return
+
+                if arg_type is tuple or arg_type is list:
+                    num_args = len(arg)
+                    if num_args == n_components > 1:
+                        # Sequence of scalars, e.g. (1, 2, 3).
+                        if is_bit_converted:
+                            arg = tuple(map(import_bits, arg))
+                        _array_setitem(self, all_components, arg)
+                        return
+
+                    if num_args == 1:
+                        self.__init__(*arg)
+                        return
+
+                    # Any other length is handled below, as if the items had
+                    # been given as separate arguments.
+                    args = arg
+                elif arg_type is _ndarray:
+                    if arg.shape == storage_shape and _store_numpy_values(
+                        self, arg, dtype, storage_np_dtype, import_bits, all_components
+                    ):
+                        return
+
+                    self.__init__(*arg)
+                    return
                 else:
-                    # set all elements to the same value
-                    value = vec_t.scalar_import(args[0])
-                    for i in range(self._length_):
-                        super().__setitem__(i, value)
-            elif num_args == self._length_:
-                # set all scalar elements
-                for i in range(self._length_):
-                    super().__setitem__(i, vec_t.scalar_import(args[i]))
-            else:
+                    arg_hint = getattr(arg_type, "_wp_generic_type_hint_", None)
+                    if (
+                        arg_hint is not None
+                        and getattr(arg_type, "_shape_", None) == storage_shape
+                        and _store_composite_values(
+                            self, arg, arg_type, arg_hint, dtype, bool_bytes, import_bits, all_components, True
+                        )
+                    ):
+                        # A vector, quaternion, or transformation with as many
+                        # components.
+                        return
+
+                    if hasattr(arg, "__len__"):
+                        # try to copy from expanded sequence, e.g. (1, 2, 3)
+                        self.__init__(*arg)
+                    else:
+                        # Set all elements to the same value.
+                        if is_bit_converted:
+                            arg = import_bits(arg)
+                        _array_setitem(self, all_components, (arg,) * n_components)
+                    return
+
+            if num_args == n_components:
+                # Set all scalar elements.
+                if is_bit_converted:
+                    args = tuple(map(import_bits, args))
+                _array_setitem(self, all_components, args)
+            elif num_args != 0:
+                # An empty sequence leaves the storage zeroed.
                 raise ValueError(
-                    f"Invalid number of arguments in vector constructor, expected {self._length_} elements, got {num_args}"
+                    f"Invalid number of arguments in vector constructor, expected {n_components} elements, got {num_args}"
                 )
 
         def __getitem__(self, key):
@@ -1465,6 +1710,16 @@ def vector(length, dtype):
             else:
                 raise RuntimeError("NULL pointer exception")
 
+    n_components = vec_t._length_
+    all_components = slice(0, n_components)
+    storage_shape = vec_t._shape_
+    storage_np_dtype = _composite_storage_np_dtype(dtype, vec_t._type_)
+    # Whether a value's bytes can be copied as they are. A bool can be stored as
+    # any nonzero byte, such as by NumPy, but kernels only read 1 as true.
+    copies_bytes = dtype is not bool
+    # The table that maps a bool's bytes to 0 and 1 when copying them.
+    bool_bytes = _BOOL_BYTES if dtype is bool else None
+
     return vec_t
 
 
@@ -1484,6 +1739,21 @@ def matrix(shape, dtype):
         dtype = float32
     elif dtype is builtins.bool:
         dtype = bool
+
+    # `__init__()` reads these, and the constants defined after the class, as
+    # closure variables, which are cheaper than attribute lookups on `self`.
+    is_bit_converted = _is_bit_converted_float(dtype)
+    # The native function that converts a value to the bits that float16 or
+    # bfloat16 stores, or `None` for the other scalar types.
+    import_bits = None
+    if is_bit_converted:
+
+        def import_bits(value):
+            # The native library isn't loaded yet when the built-in types are
+            # created, so the first call replaces this with its function.
+            nonlocal import_bits
+            import_bits = _resolve_bits_importer(dtype)
+            return import_bits(value)
 
     class mat_t(ctypes.Array):
         _length_ = 0 if shape[0] is Any or shape[1] is Any else shape[0] * shape[1]
@@ -1506,6 +1776,14 @@ def matrix(shape, dtype):
         _wp_generic_type_str_ = "mat_t"
         _wp_generic_type_hint_ = Matrix
         _wp_constructor_ = "matrix"
+
+        def __init_subclass__(cls, **kwargs):
+            nonlocal storage_np_dtype, bool_bytes
+            super().__init_subclass__(**kwargs)
+            if cls._type_ is not mat_t._type_:
+                # See `vector()`.
+                storage_np_dtype = None
+                bool_bytes = None
 
         _wp_row_type_ = vector(0 if shape[1] is Any else shape[1], dtype)
         _wp_col_type_ = vector(0 if shape[0] is Any else shape[0], dtype)
@@ -1541,46 +1819,150 @@ def matrix(shape, dtype):
                 __array__ = _read_bfloat16_composite_array
 
         def __init__(self, *args):
+            # Each branch writes the storage in as few calls as it can. The
+            # checks on exact types are shortcuts: they only pick out inputs
+            # that the checks after them would handle the same way.
             num_args = len(args)
             if num_args == 0:
-                super().__init__()
-            elif num_args == 1:
-                if type_generic_equal(args[0], self):
-                    # copy constructor.
-                    for i in range(self._shape_[0]):
-                        offset = i * self._shape_[1]
-                        for j in range(self._shape_[1]):
-                            super().__setitem__(offset + j, mat_t.scalar_import(args[0][i, j]))
-                elif hasattr(args[0], "__len__"):
-                    # try to copy from expanded sequence, e.g. [[1, 0], [0, 1]]
-                    self.__init__(*args[0])
+                # `__new__()` already zeroed the storage.
+                return
+
+            if num_args == 1:
+                arg = args[0]
+                arg_type = type(arg)
+                if arg_type is type(self):
+                    if copies_bytes:
+                        # Copy constructor: both have the same storage layout.
+                        _array_buffer(self, 0).cast("B")[:] = _array_buffer(arg, 0).cast("B")
+                        return
+
+                    if bool_bytes is not None:
+                        # The same for a bool, storing each true value as 1.
+                        _array_buffer(self, 0).cast("B")[:] = _array_buffer(arg, 0).tobytes().translate(bool_bytes)
+                        return
+
+                if arg_type is float or arg_type is int:
+                    # Set all elements to the same value.
+                    if is_bit_converted:
+                        arg = import_bits(arg)
+                    _array_setitem(self, all_components, (arg,) * n_components)
+                    return
+
+                if arg_type is tuple or arg_type is list:
+                    num_args = len(arg)
+                    if num_args == n_components > 1:
+                        # Flat sequence of scalars, e.g. [1, 0, 0, 1].
+                        if is_bit_converted:
+                            arg = tuple(map(import_bits, arg))
+                        _array_setitem(self, all_components, arg)
+                        return
+
+                    if num_args == 1:
+                        self.__init__(*arg)
+                        return
+
+                    # Any other length is handled below, as if the items had
+                    # been given as separate arguments.
+                    args = arg
+                elif arg_type is _ndarray:
+                    arg_shape = arg.shape
+                    if (
+                        (rows_convert_alike and arg_shape == storage_shape) or arg_shape == flat_shape
+                    ) and _store_numpy_values(self, arg, dtype, storage_np_dtype, import_bits, all_components):
+                        return
+
+                    self.__init__(*arg)
+                    return
                 else:
-                    # set all elements to the same value
-                    value = mat_t.scalar_import(args[0])
-                    for i in range(self._length_):
-                        super().__setitem__(i, value)
-            elif num_args == self._length_:
-                # set all scalar elements
-                for i in range(self._length_):
-                    super().__setitem__(i, mat_t.scalar_import(args[i]))
-            elif num_args == self._shape_[0]:
-                if any(type_is_vector(x) for x in args):
-                    # row vectors
-                    raise TypeError(
-                        "Passing vectors to `wp.matrix()` isn't supported, use `wp.matrix_from_rows()` or `wp.matrix_from_cols()` instead."
-                    )
+                    arg_hint = getattr(arg_type, "_wp_generic_type_hint_", None)
+                    if arg_hint is not None:
+                        # A vector, matrix, quaternion, or transformation.
+                        if getattr(arg_type, "_shape_", None) == storage_shape and _store_composite_values(
+                            self,
+                            arg,
+                            arg_type,
+                            arg_hint,
+                            dtype,
+                            bool_bytes,
+                            import_bits,
+                            all_components,
+                            rows_convert_alike,
+                        ):
+                            return
+
+                        self_type = type(self)
+                        if arg_hint is self_type._wp_generic_type_hint_ and type_generic_equal(arg, self):
+                            # Same type parameters under another name, such as
+                            # `wp.handle` and `wp.uint64`, in a single column
+                            # of several rows, which isn't converted above.
+                            if copies_bytes and arg_type._type_ is self_type._type_:
+                                _array_buffer(self, 0).cast("B")[:] = _array_buffer(arg, 0).cast("B")
+                            else:
+                                # A bool, or a subclass that stores other ctypes
+                                # values.
+                                _array_setitem(self, all_components, _array_getitem(arg, all_components))
+                            return
+
+                    if hasattr(arg, "__len__"):
+                        # try to copy from expanded sequence, e.g. [[1, 0], [0, 1]]
+                        self.__init__(*arg)
+                    else:
+                        # Set all elements to the same value.
+                        if is_bit_converted:
+                            arg = import_bits(arg)
+                        _array_setitem(self, all_components, (arg,) * n_components)
+                    return
+
+            if num_args == n_components:
+                # Set all scalar elements.
+                if is_bit_converted:
+                    args = tuple(map(import_bits, args))
+                _array_setitem(self, all_components, args)
+            elif num_args == n_rows:
+                for row in args:
+                    row_type = type(row)
+                    if (row_type is not tuple and row_type is not list) or len(row) != n_cols:
+                        break
+                else:
+                    # Rows of scalars: set all the elements at once.
+                    values = _chain_rows(args)
+                    if is_bit_converted:
+                        values = map(import_bits, values)
+                    _array_setitem(self, all_components, tuple(values))
+                    return
+
+                for row in args:
+                    if type_is_vector(row):
+                        # row vectors
+                        raise TypeError(
+                            "Passing vectors to `wp.matrix()` isn't supported, use `wp.matrix_from_rows()` or `wp.matrix_from_cols()` instead."
+                        )
 
                 for i, row in enumerate(args):
-                    if not hasattr(row, "__len__") or len(row) != self._shape_[1]:
+                    if not hasattr(row, "__len__") or len(row) != n_cols:
                         raise TypeError(
-                            f"Invalid argument in matrix constructor, expected row of length {self._shape_[1]}, got {row}"
+                            f"Invalid argument in matrix constructor, expected row of length {n_cols}, got {row}"
                         )
-                    offset = i * self._shape_[1]
-                    for j in range(self._shape_[1]):
-                        super().__setitem__(offset + j, mat_t.scalar_import(row[j]))
-            else:
+                    offset = i * n_cols
+                    if is_bit_converted:
+                        # Only after the length check, which works before
+                        # `wp.init()`.
+                        for j in range(n_cols):
+                            _array_setitem(self, offset + j, import_bits(row[j]))
+                        continue
+                    try:
+                        _array_setitem(self, slice(offset, offset + n_cols), row)
+                    except (TypeError, ValueError):
+                        # ctypes doesn't take every indexable object as a sequence,
+                        # such as a `dict` or a Torch tensor. Read `row[j]` instead,
+                        # which also raises the same error as before for an invalid
+                        # component.
+                        for j in range(n_cols):
+                            _array_setitem(self, offset + j, row[j])
+            elif num_args != 0:
+                # An empty sequence leaves the storage zeroed.
                 raise ValueError(
-                    f"Invalid number of arguments in matrix constructor, expected {self._length_} elements, got {num_args}"
+                    f"Invalid number of arguments in matrix constructor, expected {n_components} elements, got {num_args}"
                 )
 
         def __len__(self):
@@ -1966,6 +2348,20 @@ def matrix(shape, dtype):
             else:
                 raise RuntimeError("NULL pointer exception")
 
+    n_components = mat_t._length_
+    n_rows, n_cols = mat_t._shape_
+    all_components = slice(0, n_components)
+    storage_shape = mat_t._shape_
+    flat_shape = (n_components,)
+    # Whether unpacking a matrix or a 2D array of this shape gives rows that
+    # convert like its components. A single column of several rows doesn't: each
+    # row then stands for one component.
+    rows_convert_alike = n_cols > 1 or n_rows == 1
+    storage_np_dtype = _composite_storage_np_dtype(dtype, mat_t._type_)
+    # See `vector()`.
+    copies_bytes = dtype is not bool
+    bool_bytes = _BOOL_BYTES if dtype is bool else None
+
     return mat_t
 
 
@@ -2114,18 +2510,29 @@ class quatd(quaternion(dtype=float64)):
 def transformation(dtype=Any):
     """Create a rigid-body transformation type with the given data type."""
 
-    class transform_t(vector(length=7, dtype=dtype)):
+    base_type = vector(length=7, dtype=dtype)
+    # `__init__()` reads these as closure variables, which are cheaper than
+    # attribute lookups on `self` and than `super()`.
+    base_init = base_type.__init__
+    all_components = slice(0, 7)
+    default_p = (0.0, 0.0, 0.0)
+    default_q = (0.0, 0.0, 0.0, 1.0)
+    # Whether the storage takes Python floats as-is, which the shortcuts of
+    # `__init__()` rely on.
+    stores_floats = base_type._type_ in (ctypes.c_float, ctypes.c_double) and not base_type._wp_is_bit_converted_
+
+    class transform_t(base_type):
         _wp_init_from_components_sig_ = inspect.Signature(
             (
                 inspect.Parameter(
                     "p",
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    default=(0.0, 0.0, 0.0),
+                    default=default_p,
                 ),
                 inspect.Parameter(
                     "q",
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    default=(0.0, 0.0, 0.0, 1.0),
+                    default=default_q,
                 ),
             ),
         )
@@ -2138,49 +2545,58 @@ def transformation(dtype=Any):
         def __init__(self, *args, **kwargs):
             arg_len = len(args)
             if kwargs:
-                # Only the keyword forms need the original "from components"
-                # signature to be resolved, which is also what reports
-                # unexpected keyword arguments.
-                if arg_len > 2:
-                    # Binding everything at once would report the positional
-                    # count first and hide an unexpected keyword behind it, so
-                    # the keywords are checked on their own.
-                    self._wp_init_from_components_sig_.bind_partial(**kwargs)
-                bound_args = self._wp_init_from_components_sig_.bind(*args, **kwargs)
-                bound_args.apply_defaults()
-                p, q = bound_args.args
-            elif arg_len > 2:
-                # Fallback to the vector's constructor.
-                super().__init__(*args)
-                return
+                num_kwargs = len(kwargs)
+                if arg_len == 0 and num_kwargs == ("p" in kwargs) + ("q" in kwargs):
+                    p = kwargs.get("p", default_p)
+                    q = kwargs.get("q", default_q)
+                elif arg_len == 1 and num_kwargs == 1 and "q" in kwargs:
+                    p = args[0]
+                    q = kwargs["q"]
+                else:
+                    # Anything else is invalid, or too unusual for a shortcut.
+                    # Resolving the original "from components" signature
+                    # handles both, and reports unexpected keyword arguments.
+                    if arg_len > 2:
+                        # Binding everything at once would report the positional
+                        # count first and hide an unexpected keyword behind it, so
+                        # the keywords are checked on their own.
+                        self._wp_init_from_components_sig_.bind_partial(**kwargs)
+                    bound_args = self._wp_init_from_components_sig_.bind(*args, **kwargs)
+                    bound_args.apply_defaults()
+                    p, q = bound_args.args
+            elif arg_len == 2:
+                # For backward compatibility, the two positional arguments
+                # initialize the `p` and `q` components separately.
+                p, q = args
             elif arg_len == 0:
                 # Initialize to the identity.
-                super().__init__()
-                self[6] = 1.0
+                if stores_floats:
+                    _array_setitem(self, 6, 1.0)
+                else:
+                    self[6] = 1.0
                 return
             elif arg_len == 1:
                 value = args[0]
+                if type(value) is type(self):
+                    # Copy constructor: identical types on both sides, so the
+                    # storage can be copied as-is.
+                    _array_buffer(self, 0).cast("B")[:] = _array_buffer(value, 0).cast("B")
+                    return
                 if is_float(value) or is_int(value):
                     # Initialize from a single scalar.
-                    super().__init__(value)
+                    base_init(self, value)
                     return
                 if getattr(value, "_wp_generic_type_str_", None) == self._wp_generic_type_str_:
-                    # Copy constructor.
-                    if type(value) is type(self):
-                        # Identical types on both sides, so the storage can be
-                        # copied as-is.
-                        ctypes.memmove(self, value, ctypes.sizeof(self))
-                    else:
-                        # Anything else, such as another dtype, goes through the
-                        # vector's constructor to convert each component.
-                        super().__init__(*value)
+                    # Copy constructor from another transformation type, such
+                    # as another dtype: the vector's constructor converts it.
+                    base_init(self, value)
                     return
                 if not hasattr(value, "__len__"):
                     # Fallback to the vector's constructor to fill all the
                     # components with a single value, like the other vector
                     # types do.
                     try:
-                        super().__init__(value)
+                        base_init(self, value)
                     except (TypeError, ctypes.ArgumentError):
                         raise TypeError(
                             "Invalid argument in transformation constructor: "
@@ -2189,18 +2605,34 @@ def transformation(dtype=Any):
                     return
 
                 # A lone sequence initializes `p`, leaving `q` to its default.
-                p, q = value, self._wp_init_from_components_sig_.parameters["q"].default
+                p, q = value, default_q
             else:
-                # For backward compatibility, the two positional arguments
-                # initialize the `p` and `q` components separately.
-                p, q = args
+                # Fallback to the vector's constructor.
+                if arg_len == 7 and stores_floats:
+                    _array_setitem(self, all_components, args)
+                else:
+                    base_init(self, *args)
+                return
+
+            if stores_floats:
+                # Write both components at once when their values can be read
+                # without unpacking them.
+                p_values = _read_components(p, 3)
+                if p_values is not None:
+                    q_values = _read_components(q, 4)
+                    if q_values is not None:
+                        try:
+                            _array_setitem(self, all_components, (*p_values, *q_values))
+                            return
+                        except Exception:
+                            # The assignments below raise the error to report.
+                            pass
 
             # Even if the arguments match the original "from components"
             # signature, we still need to make sure that they represent
             # sequences that can be unpacked.
             if hasattr(p, "__len__") and hasattr(q, "__len__"):
                 # Initialize from the `p` and `q` components.
-                super().__init__()
                 self[0:3] = p
                 self[3:7] = q
                 return
