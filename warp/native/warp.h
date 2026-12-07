@@ -810,6 +810,8 @@ WP_API bool
 wp_cuda_graph_set_condition(void* context, void* stream, int arch, bool use_ptx, int* condition, uint64_t handle);
 WP_API bool wp_cuda_graph_pause_capture(void* context, void* stream, void** graph_ret);
 WP_API bool wp_cuda_graph_resume_capture(void* context, void* stream, void* graph);
+WP_API bool wp_cuda_graph_begin_body_capture(void* context, void* parent_stream, void* body_stream, void* body_graph);
+WP_API bool wp_cuda_graph_end_body_capture(void* context, void* body_stream);
 WP_API bool wp_cuda_graph_insert_child_graph(void* context, void* stream, void* child_graph);
 WP_API bool wp_cuda_graph_check_conditional_body(void* body_graph);
 

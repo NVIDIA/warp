@@ -395,6 +395,13 @@ struct CaptureInfo {
     std::atomic<bool> conditional_alloc_failed { false };
     cudaStreamCaptureMode mode = cudaStreamCaptureModeThreadLocal;  // mode used to open the capture (for pause/resume)
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)
+    // Streams capturing a conditional body graph for this capture while its streams keep capturing the parent graph
+    std::vector<CUstream> body_streams;
+    // Capture id of the graph each body stream's conditional node was issued into, in the order of body_streams
+    std::vector<uint64_t> body_parent_capture_ids;
+    // Thread capture modes saved while a body capture is paused. The parent capture stays open during the
+    // pause, so the thread is switched to relaxed mode to allow the work a pause is meant for.
+    std::vector<cudaStreamCaptureMode> paused_body_modes;
 };
 
 struct StreamInfo {

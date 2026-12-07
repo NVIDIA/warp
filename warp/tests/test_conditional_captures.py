@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -1037,6 +1038,818 @@ def test_free_during_body_capture(test, device):
             test.assertEqual(clone.shape, (4, 8))
 
 
+@wp.kernel
+def write_value_kernel(values: wp.array[wp.int32], index: int, value: int):
+    values[index] = value
+
+
+@wp.kernel
+def add_value_and_stop_kernel(
+    values: wp.array[wp.int32], source: int, destination: int, amount: int, condition: wp.array[wp.int32]
+):
+    values[destination] = values[source] + amount
+    condition[0] = 0
+
+
+@wp.kernel
+def count_down_kernel(counter: wp.array[wp.int32], condition: wp.array[wp.int32]):
+    counter[0] = counter[0] - 1
+    if counter[0] <= 0:
+        condition[0] = 0
+
+
+@wp.kernel
+def add_value_kernel(values: wp.array[wp.int32], source: int, destination: int, amount: int):
+    values[destination] = values[source] + amount
+
+
+@wp.kernel
+def sum_values_kernel(values: wp.array[wp.int32], first: int, last: int, destination: int):
+    total = int(0)
+    for i in range(first, last):
+        total += values[i]
+    values[destination] = total
+
+
+def launch_add_value_and_stop(values, source, destination, amount, cond):
+    wp.launch(add_value_and_stop_kernel, dim=1, inputs=[values, source, destination, amount, cond])
+
+
+def launch_add_value(values, source, destination, amount):
+    wp.launch(add_value_kernel, dim=1, inputs=[values, source, destination, amount])
+
+
+def _assert_post_conditional_dependencies(test, graph):
+    """Check that the write after the conditional depends only on it and that the final sum waits for both streams."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        dot_path = os.path.join(temp_dir, "graph.dot")
+        wp.capture_debug_dot_print(graph, dot_path, verbose=False)
+        with open(dot_path) as dot_file:
+            dot = dot_file.read()
+
+    # The first cluster is the top-level graph; the others are conditional bodies.
+    top_level = dot.split("subgraph cluster_")[1]
+    labels = {}
+    for node, label in re.findall(r'"(\w+)"\[[^\]]*?label="(.*?)"\];', top_level, re.DOTALL):
+        labels[node] = "conditional" if "CONDITIONAL" in label else label.split("\n")[1]
+    dependencies = {node: [] for node in labels}
+    for source, target in re.findall(r'"(\w+)" -> "(\w+)";', top_level):
+        dependencies[target].append(source)
+
+    def is_write(node):
+        """Return whether ``node`` launches ``write_value_kernel``."""
+        return labels[node].startswith("write_value_kernel")
+
+    post_writes = []
+    for node, sources in dependencies.items():
+        if is_write(node) and any(labels[source] == "conditional" for source in sources):
+            post_writes.append(node)
+    test.assertEqual(len(post_writes), 1)
+    test.assertEqual(len(dependencies[post_writes[0]]), 1)
+
+    sum_nodes = [node for node in labels if labels[node].startswith("sum_values_kernel")]
+    test.assertEqual(len(sum_nodes), 1)
+    sum_sources = dependencies[sum_nodes[0]]
+    test.assertEqual(len(sum_sources), 2)
+    test.assertIn(post_writes[0], sum_sources)
+    test.assertTrue(all(is_write(source) for source in sum_sources))
+
+    # Stream B's write is the sum's other input, and nothing before the post-conditional write may depend on it.
+    stream_b_write = sum_sources[0] if sum_sources[1] == post_writes[0] else sum_sources[1]
+    ancestors = set()
+    pending = list(dependencies[post_writes[0]])
+    while pending:
+        node = pending.pop()
+        if node not in ancestors:
+            ancestors.add(node)
+            pending.extend(dependencies[node])
+    test.assertNotIn(stream_b_write, ancestors)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_capture_with_unjoined_stream(test, device):
+    """Capture a while loop while a forked stream still has unjoined work; ending the parent capture used to fail."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+
+        values = wp.zeros(5, dtype=wp.int32)
+        condition = wp.zeros(1, dtype=wp.int32)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(force_module_load=False) as body_capture:
+            launch_add_value_and_stop(values, 0, 2, 10, condition)
+
+        for body_kind in ("callable", "graph"):
+            with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+                with wp.ScopedStream(stream_a):
+                    wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1])
+
+                # stream B is joined only after the loop
+                with wp.ScopedStream(stream_b):
+                    wp.wait_stream(stream_a)
+                    wp.launch(write_value_kernel, dim=1, inputs=[values, 1, 2])
+
+                with wp.ScopedStream(stream_a):
+                    if body_kind == "callable":
+                        wp.capture_while(
+                            condition,
+                            launch_add_value_and_stop,
+                            values=values,
+                            source=0,
+                            destination=2,
+                            amount=10,
+                            cond=condition,
+                        )
+                    else:
+                        wp.capture_while(condition, body_capture.graph)
+                    wp.launch(write_value_kernel, dim=1, inputs=[values, 3, 4])
+                    wp.wait_stream(stream_b)
+                    wp.launch(sum_values_kernel, dim=1, inputs=[values, 1, 4, 4])
+
+            _assert_post_conditional_dependencies(test, capture.graph)
+
+            for cond in [0, 1]:
+                values.zero_()
+                condition.assign([cond])
+                wp.capture_launch(capture.graph, stream=stream_a)
+
+                expected = np.array([1, 2, 11, 4, 17] if cond else [1, 2, 0, 4, 6], dtype=np.int32)
+                np.testing.assert_array_equal(values.numpy(), expected, err_msg=f"{body_kind} body, condition {cond}")
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_capture_on_participant_stream(test, device):
+    """Capture while loops on the origin stream and on a forked stream; the forked stream's loop used to run eagerly."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+
+        values = wp.zeros(5, dtype=wp.int32)
+        condition_a = wp.zeros(1, dtype=wp.int32)
+        condition_b = wp.zeros(1, dtype=wp.int32)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+            with wp.ScopedStream(stream_a):
+                wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1])
+
+            with wp.ScopedStream(stream_b):
+                wp.wait_stream(stream_a)
+                wp.launch(write_value_kernel, dim=1, inputs=[values, 1, 2])
+
+            with wp.ScopedStream(stream_a):
+                wp.capture_while(
+                    condition_a,
+                    launch_add_value_and_stop,
+                    values=values,
+                    source=0,
+                    destination=2,
+                    amount=10,
+                    cond=condition_a,
+                )
+
+            with wp.ScopedStream(stream_b):
+                wp.capture_while(
+                    condition_b,
+                    launch_add_value_and_stop,
+                    values=values,
+                    source=1,
+                    destination=3,
+                    amount=20,
+                    cond=condition_b,
+                )
+                wp.wait_stream(stream_a)
+                wp.launch(sum_values_kernel, dim=1, inputs=[values, 2, 4, 4])
+
+        values.zero_()
+        condition_a.assign([1])
+        condition_b.assign([1])
+        wp.capture_launch(capture.graph, stream=stream_a)
+
+        np.testing.assert_array_equal(values.numpy(), np.array([1, 2, 11, 22, 33], dtype=np.int32))
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_uses_outer_stream(test, device):
+    """Fork and join a stream inside a while body through the outer stream object while another stream is unjoined."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        stream_c = wp.Stream()
+
+        values = wp.zeros(5, dtype=wp.int32)
+        condition = wp.zeros(1, dtype=wp.int32)
+
+        def fork_and_join_in_body():
+            stream_c.wait_stream(stream_a)
+            wp.launch(add_value_kernel, dim=1, inputs=[values, 0, 2, 10], stream=stream_c)
+            stream_a.wait_stream(stream_c)
+            wp.launch(add_value_and_stop_kernel, dim=1, inputs=[values, 2, 3, 20, condition], stream=stream_a)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1], stream=stream_a)
+
+            stream_b.wait_stream(stream_a)
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 1, 2], stream=stream_b)
+
+            wp.capture_while(condition, fork_and_join_in_body, stream=stream_a)
+
+            stream_a.wait_stream(stream_b)
+            wp.launch(sum_values_kernel, dim=1, inputs=[values, 0, 4, 4], stream=stream_a)
+
+        values.zero_()
+        condition.assign([1])
+        wp.capture_launch(capture.graph, stream=stream_a)
+
+        np.testing.assert_array_equal(values.numpy(), np.array([1, 2, 11, 31, 45], dtype=np.int32))
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_if_else_capture_with_unjoined_stream(test, device):
+    """Capture an if/else while a forked stream still has unjoined work; ending the parent capture used to fail."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+
+        values = wp.zeros(5, dtype=wp.int32)
+        condition = wp.zeros(1, dtype=wp.int32)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+            with wp.ScopedStream(stream_a):
+                wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1])
+
+            with wp.ScopedStream(stream_b):
+                wp.wait_stream(stream_a)
+                wp.launch(write_value_kernel, dim=1, inputs=[values, 1, 2])
+
+            with wp.ScopedStream(stream_a):
+                wp.capture_if(
+                    condition,
+                    on_true=lambda: launch_add_value(values, 0, 2, 10),
+                    on_false=lambda: launch_add_value(values, 0, 2, 100),
+                )
+                wp.launch(write_value_kernel, dim=1, inputs=[values, 3, 4])
+                wp.wait_stream(stream_b)
+                wp.launch(sum_values_kernel, dim=1, inputs=[values, 1, 4, 4])
+
+        _assert_post_conditional_dependencies(test, capture.graph)
+
+        for cond in [0, 1]:
+            values.zero_()
+            condition.assign([cond])
+            wp.capture_launch(capture.graph, stream=stream_a)
+
+            expected = np.array([1, 2, 11, 4, 17] if cond else [1, 2, 101, 4, 107], dtype=np.int32)
+            np.testing.assert_array_equal(values.numpy(), expected, err_msg=f"condition {cond}")
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_pauses_capture(test, device):
+    """Pause capture inside a while body to upload host data, as warp.fem does; the upload used to fail with error 900."""
+    from warp._src.context import capture_pause, capture_resume, runtime  # noqa: PLC0415
+
+    with wp.ScopedDevice(device):
+        values = wp.zeros(4, dtype=wp.int32)
+        condition = wp.zeros(1, dtype=wp.int32)
+        uploads = []
+
+        def body_with_pause():
+            paused_graph = capture_pause()
+            uploads.append(wp.array(np.arange(4, dtype=np.int32) * 10))
+            capture_resume(paused_graph)
+            wp.copy(values, uploads[-1])
+            launch_add_value_and_stop(values, 1, 2, 5, condition)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            wp.capture_while(condition, body_with_pause)
+            # the parent capture must still be registered so later launches retain their modules
+            parent_graph = device.captures[wp.get_stream()]
+            test.assertIs(runtime.captures.get(parent_graph.capture_id), parent_graph)
+            launch_add_value(values, 2, 3, 1)
+
+        test.assertEqual(len(runtime.captures), 0)
+        for cond in (0, 1):
+            values.zero_()
+            condition.assign([cond])
+            wp.capture_launch(capture.graph)
+            expected = [0, 10, 15, 16] if cond else [0, 0, 0, 1]
+            np.testing.assert_array_equal(
+                values.numpy(), np.array(expected, dtype=np.int32), err_msg=f"condition {cond}"
+            )
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_error_after_pause(test, device):
+    """A body that raises while its capture is paused reports its own error and leaves later captures working."""
+    from warp._src.context import capture_pause  # noqa: PLC0415
+
+    with wp.ScopedDevice(device):
+        values = wp.zeros(4, dtype=wp.int32)
+        condition = wp.zeros(1, dtype=wp.int32)
+
+        def body_raising_while_paused():
+            capture_pause()
+            raise ValueError("body failed while paused")
+
+        wp.load_module(device=device)
+
+        with test.assertRaisesRegex(ValueError, "body failed while paused"):
+            with suppress_native_error_output():
+                with wp.ScopedCapture(force_module_load=False):
+                    wp.capture_while(condition, body_raising_while_paused)
+        test.assertFalse(device.is_capturing)
+
+        # allocations outside a capture and a new capture with a loop still work
+        scratch = wp.zeros(4, dtype=wp.int32)
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            wp.capture_while(
+                condition, launch_add_value_and_stop, values=values, source=0, destination=1, amount=3, cond=condition
+            )
+        condition.assign([1])
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(values.numpy(), np.array([0, 3, 0, 0], dtype=np.int32))
+        test.assertEqual(scratch.numpy().sum(), 0)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_sorts_on_parallel_streams(test, device):
+    """Sort in two while loops that run in parallel; their bodies used to share one sort scratch buffer."""
+    rng = np.random.default_rng(42)
+    count = 1 << 18
+
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        keys_np = [rng.integers(0, 1 << 30, count, dtype=np.int32) for _ in range(2)]
+        sources = [wp.array(np.concatenate([keys, keys]), dtype=wp.int32) for keys in keys_np]
+        keys = [wp.empty(2 * count, dtype=wp.int32) for _ in range(2)]
+        values = [wp.empty(2 * count, dtype=wp.int32) for _ in range(2)]
+        conditions = [wp.zeros(1, dtype=wp.int32) for _ in range(2)]
+
+        def sort_and_stop(index):
+            wp.utils.radix_sort_pairs(keys[index], values[index], count)
+            wp.launch(add_value_and_stop_kernel, dim=1, inputs=[values[index], 0, 0, 0, conditions[index]])
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+            stream_b.wait_stream(stream_a)
+            wp.capture_while(conditions[0], sort_and_stop, stream=stream_a, index=0)
+            with wp.ScopedStream(stream_b, sync_enter=False):
+                wp.capture_while(conditions[1], sort_and_stop, stream=stream_b, index=1)
+            stream_a.wait_stream(stream_b)
+
+        for _ in range(5):
+            for index in range(2):
+                wp.copy(keys[index], sources[index])
+                conditions[index].assign([1])
+            wp.capture_launch(capture.graph, stream=stream_a)
+            wp.synchronize_device(device)
+            for index in range(2):
+                np.testing.assert_array_equal(keys[index].numpy()[:count], np.sort(keys_np[index]))
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_sorts_on_shared_helper_stream(test, device):
+    """Sort on one helper stream from two while loops that run in parallel; their sorts used to share a scratch buffer."""
+    rng = np.random.default_rng(7)
+    count = 1 << 18
+
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        helper_stream = wp.Stream()
+        keys_np = [rng.integers(0, 1 << 30, count, dtype=np.int32) for _ in range(2)]
+        sources = [wp.array(np.concatenate([keys, keys]), dtype=wp.int32) for keys in keys_np]
+        keys = [wp.empty(2 * count, dtype=wp.int32) for _ in range(2)]
+        values = [wp.empty(2 * count, dtype=wp.int32) for _ in range(2)]
+        conditions = [wp.zeros(1, dtype=wp.int32) for _ in range(2)]
+        counters = [wp.zeros(1, dtype=wp.int32) for _ in range(2)]
+
+        def sort_on_helper_and_count_down(index):
+            body_stream = wp.get_stream()
+            helper_stream.wait_stream(body_stream)
+            with wp.ScopedStream(helper_stream, sync_enter=False):
+                wp.copy(keys[index], sources[index])
+                wp.utils.radix_sort_pairs(keys[index], values[index], count)
+            body_stream.wait_stream(helper_stream)
+            wp.launch(count_down_kernel, dim=1, inputs=[counters[index], conditions[index]])
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+            stream_b.wait_stream(stream_a)
+            wp.capture_while(conditions[0], sort_on_helper_and_count_down, stream=stream_a, index=0)
+            wp.capture_while(conditions[1], sort_on_helper_and_count_down, stream=stream_b, index=1)
+            stream_a.wait_stream(stream_b)
+
+        # Several iterations per loop make the two loops' sorts overlap in time.
+        for _ in range(5):
+            for index in range(2):
+                conditions[index].assign([1])
+                counters[index].assign([4])
+            wp.capture_launch(capture.graph, stream=stream_a)
+            wp.synchronize_device(device)
+            for index in range(2):
+                np.testing.assert_array_equal(keys[index].numpy()[:count], np.sort(keys_np[index]))
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_nested_while_sorts_on_shared_helper_stream(test, device):
+    """Nested while loops that sort on one helper stream inside two parallel loops get separate scratch; they used to share one."""
+    count = 1 << 20
+
+    with wp.ScopedDevice(device):
+        if not wp.is_mempool_enabled(device):
+            test.skipTest("Memory pool not enabled")
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        helper_stream = wp.Stream()
+        keys = [wp.zeros(2 * count, dtype=wp.int32) for _ in range(2)]
+        values = [wp.zeros(2 * count, dtype=wp.int32) for _ in range(2)]
+        conditions = [wp.zeros(1, dtype=wp.int32) for _ in range(2)]
+
+        def sort_and_stop(index):
+            wp.utils.radix_sort_pairs(keys[index], values[index], count)
+            wp.launch(add_value_and_stop_kernel, dim=1, inputs=[values[index], 0, 0, 0, conditions[index]])
+
+        def loop_on_helper_and_stop(index):
+            body_stream = wp.get_stream()
+            helper_stream.wait_stream(body_stream)
+            with wp.ScopedStream(helper_stream, sync_enter=False):
+                wp.capture_while(conditions[index], sort_and_stop, index=index)
+            body_stream.wait_stream(helper_stream)
+            wp.launch(add_value_and_stop_kernel, dim=1, inputs=[values[index], 0, 0, 0, conditions[index]])
+
+        wp.load_module(device=device)
+
+        def capture_memory(loop_count):
+            """Return the pool memory held by a graph with ``loop_count`` parallel outer loops."""
+            wp.synchronize_device(device)
+            before = wp.get_mempool_used_mem_current(device)
+            with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+                stream_b.wait_stream(stream_a)
+                wp.capture_while(conditions[0], loop_on_helper_and_stop, stream=stream_a, index=0)
+                if loop_count == 2:
+                    wp.capture_while(conditions[1], loop_on_helper_and_stop, stream=stream_b, index=1)
+                stream_a.wait_stream(stream_b)
+            wp.synchronize_device(device)
+            used = wp.get_mempool_used_mem_current(device) - before
+            del capture
+            return used
+
+        # The graphs are never launched: sorts that share scratch while running in parallel can hang.
+        one_loop = capture_memory(1)
+        test.assertGreater(one_loop, 0)
+        two_loops = capture_memory(2)
+        test.assertGreater(two_loops, 1.5 * one_loop)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_if_body_on_joined_stream_uses_it_as_current(test, device):
+    """A capture_if body on a joined stream sends current-stream launches into the body; they used to run unconditionally."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(2, dtype=wp.int32)
+
+        def write_on_current_stream():
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 7])
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+            stream_b.wait_stream(stream_a)
+            wp.capture_if(condition, on_true=write_on_current_stream, stream=stream_b)
+            test.assertIs(wp.get_stream(), stream_a)
+            stream_a.wait_stream(stream_b)
+
+        wp.capture_launch(capture.graph, stream=stream_a)
+        np.testing.assert_array_equal(values.numpy(), np.array([0, 0], dtype=np.int32))
+        condition.assign([1])
+        wp.capture_launch(capture.graph, stream=stream_a)
+        np.testing.assert_array_equal(values.numpy(), np.array([7, 0], dtype=np.int32))
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_keeps_stream_priority(test, device):
+    """A while body issued on a high-priority stream is captured at that priority, not the default one."""
+    with wp.ScopedDevice(device):
+        high_priority_stream = wp.Stream(priority=-1)
+        if high_priority_stream.priority == 0:
+            test.skipTest("Stream priorities not supported")
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+        body_priorities = []
+
+        def record_priority():
+            body_priorities.append(wp.get_stream().priority)
+            launch_add_value_and_stop(values, 0, 1, 1, condition)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedStream(high_priority_stream):
+            with wp.ScopedCapture(force_module_load=False):
+                wp.capture_while(condition, record_priority)
+
+        test.assertEqual(body_priorities, [high_priority_stream.priority])
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_changes_current_stream(test, device):
+    """A stream made current inside a while body stays current natively too; cleanup used to reset only the native stream."""
+    from warp._src.context import runtime  # noqa: PLC0415
+
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        other_stream = wp.Stream()
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+
+        def switch_stream_in_body():
+            launch_add_value_and_stop(values, 0, 1, 1, condition)
+            wp.set_stream(other_stream, sync=False)
+
+        wp.load_module(device=device)
+
+        try:
+            with wp.ScopedCapture(stream=stream_a, force_module_load=False):
+                wp.capture_while(condition, switch_stream_in_body, stream=stream_a)
+                test.assertIs(wp.get_stream(), other_stream)
+                test.assertEqual(runtime.core.wp_cuda_context_get_stream(device.context), other_stream.cuda_stream)
+                wp.set_stream(stream_a, sync=False)
+        finally:
+            wp.set_stream(stream_a, sync=False)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_rejects_enclosing_stream_with_apic(test, device):
+    """With apic=True, a body that launches on a stream of the enclosing capture raises; the launch used to be left out of the recording."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+
+        def launch_on_enclosing_stream():
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1], stream=stream_a)
+
+        wp.load_module(device=device)
+
+        with test.assertRaisesRegex(RuntimeError, "enclosing capture"):
+            with suppress_native_error_output():
+                with wp.ScopedCapture(stream=stream_a, apic=True, force_module_load=False):
+                    stream_b.wait_stream(stream_a)
+                    wp.capture_while(condition, launch_on_enclosing_stream, stream=stream_b)
+                    stream_a.wait_stream(stream_b)
+        test.assertFalse(device.is_capturing)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_paused_body_rejects_enclosing_stream_with_apic(test, device):
+    """With apic=True, a paused body that launches on a stream of the enclosing capture raises; the launch used to go unrecorded."""
+    from warp._src.context import capture_pause, capture_resume  # noqa: PLC0415
+
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+
+        def launch_on_enclosing_stream_while_paused():
+            graph = capture_pause()
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1], stream=stream_a)
+            capture_resume(graph)
+
+        wp.load_module(device=device)
+
+        with test.assertRaisesRegex(RuntimeError, "enclosing capture"):
+            with suppress_native_error_output():
+                with wp.ScopedCapture(stream=stream_a, apic=True, force_module_load=False):
+                    stream_b.wait_stream(stream_a)
+                    wp.capture_while(condition, launch_on_enclosing_stream_while_paused, stream=stream_b)
+                    stream_a.wait_stream(stream_b)
+        test.assertFalse(device.is_capturing)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_copy_rejects_enclosing_stream_with_apic(test, device):
+    """With apic=True, a body that copies on a stream of the enclosing capture raises; the copy used to go unrecorded."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        condition = wp.zeros(1, dtype=wp.int32)
+        source = wp.ones(4, dtype=wp.int32)
+        destination = wp.zeros(4, dtype=wp.int32)
+
+        def copy_on_enclosing_stream():
+            wp.copy(destination, source, stream=stream_a)
+
+        wp.load_module(device=device)
+
+        with test.assertRaisesRegex(RuntimeError, "enclosing capture"):
+            with suppress_native_error_output():
+                with wp.ScopedCapture(stream=stream_a, apic=True, force_module_load=False):
+                    stream_b.wait_stream(stream_a)
+                    wp.capture_while(condition, copy_on_enclosing_stream, stream=stream_b)
+                    stream_a.wait_stream(stream_b)
+        test.assertFalse(device.is_capturing)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_paused_body_synchronizes_its_stream(test, device):
+    """A body can synchronize its own stream while its capture is paused; this used to raise because the outer capture stayed open."""
+    from warp._src.context import capture_pause, capture_resume  # noqa: PLC0415
+
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+
+        def synchronize_while_paused():
+            graph = capture_pause()
+            wp.synchronize_stream(wp.get_stream())
+            capture_resume(graph)
+            launch_add_value_and_stop(values, 0, 1, 5, condition)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, force_module_load=False) as capture:
+            stream_b.wait_stream(stream_a)
+            wp.capture_while(condition, synchronize_while_paused, stream=stream_b)
+            stream_a.wait_stream(stream_b)
+
+        condition.assign([1])
+        wp.capture_launch(capture.graph, stream=stream_a)
+        np.testing.assert_array_equal(values.numpy(), np.array([0, 5, 0, 0], dtype=np.int32))
+
+
+class _BodyInterrupt(BaseException):
+    """Stands in for KeyboardInterrupt in a conditional body."""
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_interrupt_rolls_back_apic_branch(test, device):
+    """An interrupt in a while body leaves the body's launches out of the APIC recording; they used to stay in the outer recording."""
+    with wp.ScopedDevice(device):
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+
+        def launch_then_interrupt():
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 1, 2])
+            raise _BodyInterrupt()
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(apic=True, force_module_load=False) as baseline:
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1])
+
+        with wp.ScopedCapture(apic=True, force_module_load=False) as capture:
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1])
+            with test.assertRaises(_BodyInterrupt):
+                wp.capture_while(condition, launch_then_interrupt)
+
+        test.assertEqual(capture.graph._apic_capture.operation_count, baseline.graph._apic_capture.operation_count)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_error_while_paused_keeps_apic_recording(test, device):
+    """With apic=True, work after a body that failed while paused is still recorded; recording used to stay off."""
+    from warp._src.context import capture_pause  # noqa: PLC0415
+
+    with wp.ScopedDevice(device):
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+
+        def fail_while_paused():
+            capture_pause()
+            raise ValueError("body failed while paused")
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(apic=True, force_module_load=False) as baseline:
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1])
+            wp.launch(write_value_kernel, dim=1, inputs=[values, 1, 2])
+
+        with suppress_native_error_output():
+            with wp.ScopedCapture(apic=True, force_module_load=False) as capture:
+                wp.launch(write_value_kernel, dim=1, inputs=[values, 0, 1])
+                with test.assertRaisesRegex(ValueError, "body failed while paused"):
+                    wp.capture_while(condition, fail_while_paused)
+                wp.launch(write_value_kernel, dim=1, inputs=[values, 1, 2])
+
+        test.assertEqual(capture.graph._apic_capture.operation_count, baseline.graph._apic_capture.operation_count)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_while_body_fill_rejects_enclosing_stream_with_apic(test, device):
+    """With apic=True, a body that zeroes an array on a stream of the enclosing capture raises; the memset used to go unrecorded."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.ones(4, dtype=wp.int32)
+
+        def zero_on_enclosing_stream():
+            with wp.ScopedStream(stream_a, sync_enter=False):
+                values.zero_()
+
+        wp.load_module(device=device)
+
+        with test.assertRaisesRegex(RuntimeError, "enclosing capture"):
+            with suppress_native_error_output():
+                with wp.ScopedCapture(stream=stream_a, apic=True, force_module_load=False):
+                    stream_b.wait_stream(stream_a)
+                    wp.capture_while(condition, zero_on_enclosing_stream, stream=stream_b)
+                    stream_a.wait_stream(stream_b)
+        test.assertFalse(device.is_capturing)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_nested_while_on_body_stream_with_enclosing_current_apic(test, device):
+    """With apic=True, a nested loop on the body stream works while an enclosing stream is current; it used to raise."""
+    with wp.ScopedDevice(device):
+        stream_a = wp.get_stream()
+        stream_b = wp.Stream()
+        outer_condition = wp.zeros(1, dtype=wp.int32)
+        inner_condition = wp.zeros(1, dtype=wp.int32)
+        values = wp.zeros(4, dtype=wp.int32)
+
+        def nested_loop_with_enclosing_current():
+            body_stream = wp.get_stream()
+            with wp.ScopedStream(stream_a, sync_enter=False):
+                wp.capture_while(
+                    inner_condition,
+                    launch_add_value_and_stop,
+                    stream=body_stream,
+                    values=values,
+                    source=0,
+                    destination=1,
+                    amount=3,
+                    cond=inner_condition,
+                )
+            launch_add_value_and_stop(values, 1, 2, 4, outer_condition)
+
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(stream=stream_a, apic=True, force_module_load=False) as capture:
+            stream_b.wait_stream(stream_a)
+            wp.capture_while(outer_condition, nested_loop_with_enclosing_current, stream=stream_b)
+            stream_a.wait_stream(stream_b)
+
+        outer_condition.assign([1])
+        inner_condition.assign([1])
+        wp.capture_launch(capture.graph, stream=stream_a)
+        np.testing.assert_array_equal(values.numpy(), np.array([0, 3, 7, 0], dtype=np.int32))
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_sequential_while_sorts_share_scratch(test, device):
+    """Sorts in while loops that run one after another share one scratch buffer instead of keeping one per loop."""
+    count = 1 << 20
+
+    with wp.ScopedDevice(device):
+        if not wp.is_mempool_enabled(device):
+            test.skipTest("Memory pool not enabled")
+        keys = wp.zeros(2 * count, dtype=wp.int32)
+        values = wp.zeros(2 * count, dtype=wp.int32)
+        condition = wp.zeros(1, dtype=wp.int32)
+
+        def sort_and_stop():
+            wp.utils.radix_sort_pairs(keys, values, count)
+            wp.launch(add_value_and_stop_kernel, dim=1, inputs=[values, 0, 0, 0, condition])
+
+        wp.load_module(device=device)
+
+        def capture_memory(loop_count):
+            """Return the pool memory held by a graph with ``loop_count`` sorting while loops."""
+            wp.synchronize_device(device)
+            before = wp.get_mempool_used_mem_current(device)
+            with wp.ScopedCapture(force_module_load=False) as capture:
+                for _ in range(loop_count):
+                    wp.capture_while(condition, sort_and_stop)
+            wp.synchronize_device(device)
+            used = wp.get_mempool_used_mem_current(device) - before
+            del capture
+            return used
+
+        one_loop = capture_memory(1)
+        test.assertGreater(one_loop, 0)
+        six_loops = capture_memory(6)
+        test.assertLess(six_loops, 2 * one_loop)
+
+
 # ================================================================================================================
 # test exceptions
 # ================================================================================================================
@@ -1406,6 +2219,133 @@ add_function_test(
     "test_scratch_allocation_failure_aborts_capture",
     test_scratch_allocation_failure_aborts_capture,
     devices=cuda_devices_with_mempool,
+)
+
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_capture_with_unjoined_stream",
+    test_while_capture_with_unjoined_stream,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_capture_on_participant_stream",
+    test_while_capture_on_participant_stream,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_uses_outer_stream",
+    test_while_body_uses_outer_stream,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_pauses_capture",
+    test_while_body_pauses_capture,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_error_after_pause",
+    test_while_body_error_after_pause,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_sorts_on_parallel_streams",
+    test_while_sorts_on_parallel_streams,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_keeps_stream_priority",
+    test_while_body_keeps_stream_priority,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_changes_current_stream",
+    test_while_body_changes_current_stream,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_rejects_enclosing_stream_with_apic",
+    test_while_body_rejects_enclosing_stream_with_apic,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_sorts_on_shared_helper_stream",
+    test_while_sorts_on_shared_helper_stream,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_nested_while_sorts_on_shared_helper_stream",
+    test_nested_while_sorts_on_shared_helper_stream,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_if_body_on_joined_stream_uses_it_as_current",
+    test_if_body_on_joined_stream_uses_it_as_current,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_paused_body_rejects_enclosing_stream_with_apic",
+    test_while_paused_body_rejects_enclosing_stream_with_apic,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_copy_rejects_enclosing_stream_with_apic",
+    test_while_body_copy_rejects_enclosing_stream_with_apic,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_paused_body_synchronizes_its_stream",
+    test_while_paused_body_synchronizes_its_stream,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_interrupt_rolls_back_apic_branch",
+    test_while_body_interrupt_rolls_back_apic_branch,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_error_while_paused_keeps_apic_recording",
+    test_while_body_error_while_paused_keeps_apic_recording,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_while_body_fill_rejects_enclosing_stream_with_apic",
+    test_while_body_fill_rejects_enclosing_stream_with_apic,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_nested_while_on_body_stream_with_enclosing_current_apic",
+    test_nested_while_on_body_stream_with_enclosing_current_apic,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_sequential_while_sorts_share_scratch",
+    test_sequential_while_sorts_share_scratch,
+    devices=cuda_devices,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_if_else_capture_with_unjoined_stream",
+    test_if_else_capture_with_unjoined_stream,
+    devices=cuda_devices,
 )
 
 

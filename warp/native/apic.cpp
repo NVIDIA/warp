@@ -118,6 +118,13 @@ void wp_apic_set_cuda_context(APICState* state, void* context)
         state->cuda_context = context;
 }
 
+// Conditional bodies are captured on a separate body stream; record its ops while the body is captured.
+void wp_apic_set_capture_stream(APICState* state, void* stream)
+{
+    if (state)
+        state->capture_stream = stream;
+}
+
 // Host (CPU) capture hooks: return the active state only for a CPU capture, so
 // a host op invoked during a CUDA APIC capture runs live instead of recording
 // into the CUDA byte stream.

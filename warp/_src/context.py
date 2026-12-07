@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import builtins
 import collections
+import contextlib
 import ctypes
 import enum
 import functools
@@ -5922,6 +5923,13 @@ class Stream:
         # event used internally for synchronization (cached to avoid creating temporary events)
         self._cached_event = None
 
+        # streams that capture conditional bodies issued on this stream, one per nesting level
+        # (see _conditional_body_capture())
+        self._body_streams = []
+        self._body_capture_depth = 0
+        # whether a conditional body captured through this stream is paused
+        self._body_capture_paused = False
+
         # we can't use get_device() if called during init, but we can use an explicit Device arg
         if runtime is not None:
             device = runtime.get_device(device)
@@ -7003,6 +7011,8 @@ class Runtime:
         # APIC capture state (set during capture_begin, cleared at capture_end)
         self._apic_capture = None
         self._apic_graph = None
+        # APIC capture whose recording is suspended by a pause inside a conditional body
+        self._apic_paused_body_capture = None
 
         # setup c-types for warp.dll
         try:
@@ -7165,6 +7175,8 @@ class Runtime:
             self.core.wp_apic_end_recording.restype = None
             self.core.wp_apic_set_cuda_context.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
             self.core.wp_apic_set_cuda_context.restype = None
+            self.core.wp_apic_set_capture_stream.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            self.core.wp_apic_set_capture_stream.restype = None
             self.core.wp_apic_get_recording_state.argtypes = []
             self.core.wp_apic_get_recording_state.restype = ctypes.c_void_p
             self.core.wp_apic_get_cuda_recording_state.argtypes = [ctypes.c_void_p]
@@ -8536,6 +8548,17 @@ class Runtime:
                 ctypes.c_void_p,
             ]
             self.core.wp_cuda_graph_resume_capture.restype = ctypes.c_bool
+
+            self.core.wp_cuda_graph_begin_body_capture.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            ]
+            self.core.wp_cuda_graph_begin_body_capture.restype = ctypes.c_bool
+
+            self.core.wp_cuda_graph_end_body_capture.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            self.core.wp_cuda_graph_end_body_capture.restype = ctypes.c_bool
 
             self.core.wp_cuda_graph_insert_child_graph.argtypes = [
                 ctypes.c_void_p,
@@ -12925,7 +12948,8 @@ def synchronize_stream(stream_or_device: Stream | DeviceLike = None):
         stream = device.stream if device.is_cuda else None
 
     if stream is not None:
-        if stream.device.is_capturing:
+        # A paused conditional body runs in relaxed capture mode, so its own stream can be synchronized.
+        if stream.device.is_capturing and not (stream._body_capture_paused and not stream.is_capturing):
             raise RuntimeError("Cannot synchronize stream while graph capture is active")
         if not runtime.core.wp_cuda_stream_synchronize(stream.cuda_stream):
             raise RuntimeError(f"Failed to synchronize stream on device {stream.device}: {runtime.get_error_string()}")
@@ -13683,7 +13707,15 @@ def _get_apic_capture_for_device(device: Device, stream: Stream | None = None) -
             current stream. Ignored on CPU.
     """
     apic_capture = runtime._apic_capture if runtime is not None else None
-    if apic_capture is None or apic_capture.device != device:
+    if apic_capture is None:
+        paused_capture = runtime._apic_paused_body_capture if runtime is not None else None
+        if paused_capture is not None and paused_capture.device == device:
+            # Work on the paused body stream runs without being recorded, but the enclosing capture stays live.
+            _raise_if_in_enclosing_apic_capture(
+                paused_capture, (stream if stream is not None else device.stream).cuda_stream
+            )
+        return None
+    if apic_capture.device != device:
         return None
     if device.is_cuda:
         if stream is None:
@@ -13694,8 +13726,25 @@ def _get_apic_capture_for_device(device: Device, stream: Stream | None = None) -
         if cuda_stream != apic_capture.capture_cuda_stream and not runtime.core.wp_apic_is_recording_stream(
             apic_capture.apic_state, cuda_stream
         ):
+            _raise_if_in_enclosing_apic_capture(apic_capture, cuda_stream)
             return None
     return apic_capture
+
+
+def _raise_if_in_enclosing_apic_capture(apic_capture: APICapture, cuda_stream) -> None:
+    """Raise :exc:`RuntimeError` if ``cuda_stream`` captures into a capture that encloses the conditional body being recorded."""
+    if not apic_capture._enclosing_capture_streams or not runtime.core.wp_cuda_stream_is_capturing(cuda_stream):
+        return
+    stream_capture_id = runtime.core.wp_cuda_stream_get_capture_id(cuda_stream)
+    for enclosing_stream in apic_capture._enclosing_capture_streams:
+        if not runtime.core.wp_cuda_stream_is_capturing(enclosing_stream):
+            continue
+        if stream_capture_id == runtime.core.wp_cuda_stream_get_capture_id(enclosing_stream):
+            # The work would enter the live graph outside the body, where APIC can't record it.
+            raise RuntimeError(
+                "Inside a capture_if() or capture_while() body of a capture with apic=True, work must go to the "
+                "body's stream or streams forked from it, not to another stream of the enclosing capture"
+            )
 
 
 def _raise_if_cpu_capturing(device: Device, op_name: str) -> None:
@@ -14013,12 +14062,16 @@ def capture_pause(
         raise RuntimeError(runtime.get_error_string())
 
     graph.graph = g
+    in_body = stream._body_capture_depth > 0
+    stream._body_capture_paused = in_body
 
     if _suspend_apic_recording and graph._apic_capture is not None:
         graph._apic_capture.end_recording()
         graph._apic_recording_suspended = True
         runtime._apic_capture = None
         runtime._apic_graph = None
+        if in_body:
+            runtime._apic_paused_body_capture = graph._apic_capture
     else:
         graph._apic_recording_suspended = False
 
@@ -14058,6 +14111,9 @@ def capture_resume(
 
     capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
     graph.capture_id = capture_id
+    stream._body_capture_paused = False
+    if runtime._apic_paused_body_capture is graph._apic_capture:
+        runtime._apic_paused_body_capture = None
 
     _register_capture(device, stream, graph, capture_id)
 
@@ -14070,6 +14126,147 @@ def capture_resume(
 
 # reusable pinned readback buffer for conditions
 condition_host = None
+
+
+def _get_stream_capture(device: Device, stream: Stream) -> Graph | None:
+    """Return the Warp graph that ``stream`` is capturing into, including streams that joined a capture by waiting on it."""
+    graph = device.captures.get(stream)
+    if graph is None and runtime.captures and stream.is_capturing:
+        graph = runtime.captures.get(runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream))
+    return graph
+
+
+def _acquire_body_stream(parent_stream: Stream) -> Stream:
+    """Return the stream that captures conditional bodies at the current nesting level of ``parent_stream``."""
+    # Each parent stream keeps its own body streams, so bodies of conditionals on different streams,
+    # which may run concurrently, never share a stream or the per-stream scratch buffers keyed by it.
+    depth = parent_stream._body_capture_depth
+    if depth == len(parent_stream._body_streams):
+        parent_stream._body_streams.append(None)
+    if parent_stream._body_streams[depth] is None:
+        parent_stream._body_streams[depth] = Stream(parent_stream.device, priority=parent_stream.priority)
+    parent_stream._body_capture_depth = depth + 1
+    return parent_stream._body_streams[depth]
+
+
+def _release_body_stream(parent_stream: Stream, reusable: bool = True):
+    """Mark the body stream acquired last for ``parent_stream`` as free, or drop it from the pool if it can't be reused."""
+    parent_stream._body_capture_depth -= 1
+    if not reusable:
+        parent_stream._body_streams[parent_stream._body_capture_depth] = None
+
+
+def _swap_stream_handles(first: Stream, second: Stream):
+    """Exchange the CUDA stream handles of two Warp streams on the same device."""
+    first.cuda_stream, second.cuda_stream = second.cuda_stream, first.cuda_stream
+    first._is_blocking, second._is_blocking = second._is_blocking, first._is_blocking
+
+
+def _sync_native_current_stream(device: Device):
+    """Point the native current stream of ``device`` at the handle its current Warp stream holds now."""
+    if device._stream is not None:
+        runtime.core.wp_cuda_context_set_stream(device.context, device._stream.cuda_stream, 0)
+
+
+@contextlib.contextmanager
+def _conditional_body_capture(graph: Graph, parent_stream: Stream, body_graph: ctypes.c_void_p, apic_capture):
+    """Capture a conditional body graph through ``parent_stream`` while its own capture stays open.
+
+    The body is captured on a separate stream whose handle is swapped into ``parent_stream`` for the
+    duration, so code in the body that uses ``parent_stream`` (directly or as the current stream)
+    records into the body graph. The parent capture continues on the original handle, so other
+    streams in it may keep unjoined work, and the parent stream's next node depends only on the
+    conditional node. During the body, ``graph`` is registered under the body's capture id, so
+    ``capture_pause()`` and ``capture_resume()`` in the body pause and resume the body capture.
+    """
+    device = parent_stream.device
+    parent_capture_id = graph.capture_id
+    parent_native_graph = graph.graph
+    parent_registration = device.captures.get(parent_stream)
+    apic_parent_stream = apic_capture.capture_cuda_stream if apic_capture is not None else None
+    previous_current_stream = device._stream
+
+    body_stream = _acquire_body_stream(parent_stream)
+    body_capture_begun = False
+    handles_swapped = False
+    current_stream_redirected = False
+    apic_redirected = False
+
+    def end_body_capture() -> bool:
+        """Undo whatever setup ran for the body, end the body capture if it began, and free the body stream; return whether the body ended cleanly."""
+        ended = False
+        try:
+            body_paused = parent_stream._body_capture_paused
+            parent_stream._body_capture_paused = False
+            if apic_capture is not None and runtime._apic_paused_body_capture is apic_capture:
+                runtime._apic_paused_body_capture = None
+                if body_paused and graph._apic_recording_suspended:
+                    # The body exited while paused; restart recording for the enclosing capture.
+                    apic_capture.begin_recording(parent_stream)
+                    runtime._apic_capture = apic_capture
+                    runtime._apic_graph = graph
+                    graph._apic_recording_suspended = False
+            if apic_redirected:
+                apic_capture._enclosing_capture_streams.pop()
+                apic_capture.capture_cuda_stream = apic_parent_stream
+                runtime.core.wp_apic_set_capture_stream(apic_capture.apic_state, apic_parent_stream)
+            # Keep a current stream the body set itself.
+            if current_stream_redirected and device._stream is parent_stream:
+                device._stream = previous_current_stream
+            if handles_swapped:
+                _swap_stream_handles(parent_stream, body_stream)
+                # The body may have changed the current stream, so follow whatever stream is current now.
+                _sync_native_current_stream(device)
+            # A pause and resume in the body changes the body's capture id, so drop whichever id is current.
+            if graph.capture_id != parent_capture_id:
+                runtime.captures.pop(graph.capture_id, None)
+            graph.capture_id = parent_capture_id
+            graph.graph = parent_native_graph
+            if parent_registration is None:
+                device.captures.pop(parent_stream, None)
+            else:
+                device.captures[parent_stream] = parent_registration
+        finally:
+            if body_capture_begun:
+                ended = runtime.core.wp_cuda_graph_end_body_capture(device.context, body_stream.cuda_stream)
+            # A body stream left capturing after a failed end would break the next body captured on it.
+            _release_body_stream(parent_stream, reusable=not body_stream.is_capturing)
+        return ended
+
+    try:
+        if not runtime.core.wp_cuda_graph_begin_body_capture(
+            device.context, parent_stream.cuda_stream, body_stream.cuda_stream, body_graph
+        ):
+            raise RuntimeError(runtime.get_error_string())
+        body_capture_begun = True
+
+        # Launches and allocations in the body look up the owning graph by stream or capture id.
+        graph.capture_id = runtime.core.wp_cuda_stream_get_capture_id(body_stream.cuda_stream)
+        runtime.captures[graph.capture_id] = graph
+        device.captures[parent_stream] = graph
+
+        _swap_stream_handles(parent_stream, body_stream)
+        handles_swapped = True
+        # Work the body issues on the current stream belongs to the body, even when another stream was current.
+        if previous_current_stream is not parent_stream:
+            current_stream_redirected = True
+            device._stream = parent_stream
+        _sync_native_current_stream(device)
+        if apic_capture is not None:
+            # Remember the enclosing capture so work sent to it from the body can be rejected.
+            apic_capture._enclosing_capture_streams.append(apic_parent_stream)
+            apic_redirected = True
+            apic_capture.capture_cuda_stream = parent_stream.cuda_stream
+            runtime.core.wp_apic_set_capture_stream(apic_capture.apic_state, parent_stream.cuda_stream)
+
+        yield parent_stream
+    except BaseException:
+        # Keep the original error; the parent capture reports anything left broken when it ends.
+        end_body_capture()
+        raise
+
+    if not end_body_capture():
+        raise RuntimeError(runtime.get_error_string())
 
 
 def _apic_record_child_graph(graph: Graph):
@@ -14198,6 +14395,13 @@ def capture_if(
     values larger than 3968 bytes require unsupported staging and are rejected during conditional capture.
     Such fills remain supported in a top-level capture.
 
+    During CUDA graph capture, a callback body is captured on a separate CUDA stream that temporarily takes the
+    place of ``stream``'s handle, and ``stream`` is the current stream while the callback runs, so work issued
+    through the Warp ``stream`` object, or through the current stream, is recorded into the body. Other objects that wrap the original CUDA stream handle, such as a
+    PyTorch stream created from it, still refer to the enclosing capture while the body runs. In a capture with
+    ``apic=True``, a body that launches work on another stream of the enclosing capture raises
+    :exc:`RuntimeError`, because that work could not be recorded.
+
     Args:
         condition: Warp array holding the condition value.
         on_true: A callback function or :class:`Graph` to execute if the condition is True.
@@ -14221,7 +14425,7 @@ def capture_if(
     if device.is_cuda:
         if stream is None:
             stream = device.stream
-        graph = device.captures.get(stream)
+        graph = _get_stream_capture(device, stream)
     else:
         graph = None
 
@@ -14230,7 +14434,7 @@ def capture_if(
     # skip execution while recording is live, so the callback's side
     # effects on tracked arrays only land at replay time (matches CUDA
     # graph capture semantics).
-    apic_capture = _get_apic_capture_for_device(device)
+    apic_capture = _get_apic_capture_for_device(device, stream)
     if device.is_cpu and apic_capture is not None:
         _apic_record_capture_if(condition, on_true, on_false, **kwargs)
         return
@@ -14305,42 +14509,28 @@ def capture_if(
     ):
         raise RuntimeError(runtime.get_error_string())
 
-    # pause capturing parent graph
-    main_graph = capture_pause(stream=stream, _suspend_apic_recording=False)
-    # store the pointer to the cuda graph to restore it later
-    main_graph_ptr = main_graph.graph
-
     branch_a = ctypes.c_void_p()
     branch_b = ctypes.c_void_p()
     # Begin handles are hoisted so the except can roll back a branch begun but not yet
-    # ended (body raised before wp_apic_end_branch). branch_capture_active tracks whether
-    # a branch sub-capture is currently live, so cleanup knows whether it must
-    # capture_pause(stream) before restoring the parent graph and resuming its capture.
+    # ended (body raised before wp_apic_end_branch).
     branch_a_start = None
     branch_b_start = None
-    branch_capture_active = False
     try:
         # capture if-graph
         if on_true is not None:
-            # temporarily repurpose the main_graph python object such that all dependencies
-            # added through _retain_module_exec() end up in the correct python graph object
-            main_graph.graph = graph_on_true
             branch_a_start = runtime.core.wp_apic_begin_branch(apic_capture.apic_state) if apic_recording else None
-            capture_resume(main_graph, stream=stream, _resume_apic_recording=False)
-            branch_capture_active = True
-            if isinstance(on_true, Callable):
-                on_true(**kwargs)
-            elif isinstance(on_true, Graph):
-                if not runtime.core.wp_cuda_graph_insert_child_graph(
-                    device.context,
-                    stream.cuda_stream,
-                    on_true.graph,
-                ):
-                    raise RuntimeError(runtime.get_error_string())
-            else:
-                raise TypeError("on_true must be a Callable or a Graph")
-            capture_pause(stream=stream, _suspend_apic_recording=False)
-            branch_capture_active = False
+            with _conditional_body_capture(graph, stream, graph_on_true, apic_capture) as body_stream:
+                if isinstance(on_true, Callable):
+                    on_true(**kwargs)
+                elif isinstance(on_true, Graph):
+                    if not runtime.core.wp_cuda_graph_insert_child_graph(
+                        device.context,
+                        body_stream.cuda_stream,
+                        on_true.graph,
+                    ):
+                        raise RuntimeError(runtime.get_error_string())
+                else:
+                    raise TypeError("on_true must be a Callable or a Graph")
             if apic_recording:
                 branch_a.value = runtime.core.wp_apic_end_branch(apic_capture.apic_state, branch_a_start)
 
@@ -14350,32 +14540,26 @@ def capture_if(
 
         # capture else-graph
         if on_false is not None:
-            # temporarily repurpose the main_graph python object such that all dependencies
-            # added through _retain_module_exec() end up in the correct python graph object
-            main_graph.graph = graph_on_false
             branch_b_start = runtime.core.wp_apic_begin_branch(apic_capture.apic_state) if apic_recording else None
-            capture_resume(main_graph, stream=stream, _resume_apic_recording=False)
-            branch_capture_active = True
-            if isinstance(on_false, Callable):
-                on_false(**kwargs)
-            elif isinstance(on_false, Graph):
-                if not runtime.core.wp_cuda_graph_insert_child_graph(
-                    device.context,
-                    stream.cuda_stream,
-                    on_false.graph,
-                ):
-                    raise RuntimeError(runtime.get_error_string())
-            else:
-                raise TypeError("on_false must be a Callable or a Graph")
-            capture_pause(stream=stream, _suspend_apic_recording=False)
-            branch_capture_active = False
+            with _conditional_body_capture(graph, stream, graph_on_false, apic_capture) as body_stream:
+                if isinstance(on_false, Callable):
+                    on_false(**kwargs)
+                elif isinstance(on_false, Graph):
+                    if not runtime.core.wp_cuda_graph_insert_child_graph(
+                        device.context,
+                        body_stream.cuda_stream,
+                        on_false.graph,
+                    ):
+                        raise RuntimeError(runtime.get_error_string())
+                else:
+                    raise TypeError("on_false must be a Callable or a Graph")
             if apic_recording:
                 branch_b.value = runtime.core.wp_apic_end_branch(apic_capture.apic_state, branch_b_start)
 
             # check the else-body graph
             if not runtime.core.wp_cuda_graph_check_conditional_body(graph_on_false):
                 raise RuntimeError(runtime.get_error_string())
-    except Exception:
+    except BaseException:
         # Roll back any branch begun-but-not-ended (so its partial ops leave the main
         # stream) and free the extracted bodies, so APIC branch state does not leak.
         if apic_recording:
@@ -14387,28 +14571,7 @@ def capture_if(
                 branch_b.value = runtime.core.wp_apic_end_branch(apic_capture.apic_state, branch_b_start)
             if branch_b.value:
                 runtime.core.wp_apic_free_branch_body(branch_b)
-        # Leave the stream/graph consistent so the outer capture tears down cleanly: if a
-        # branch sub-capture was still live, stop it; restore the python graph object;
-        # resume the parent capture. Full recovery is impossible (the parent already holds
-        # the conditional node), so this is best-effort -- guard each step so a secondary
-        # failure cannot mask the original exception.
-        if branch_capture_active:
-            try:
-                capture_pause(stream=stream, _suspend_apic_recording=False)
-            except Exception:
-                pass
-        main_graph.graph = main_graph_ptr
-        try:
-            capture_resume(main_graph, stream=stream, _resume_apic_recording=False)
-        except Exception:
-            pass
         raise
-
-    # restore the main graph to its original state
-    main_graph.graph = main_graph_ptr
-
-    # resume capturing parent graph
-    capture_resume(main_graph, stream=stream, _resume_apic_recording=False)
 
     if apic_recording:
         from warp._src.apic.types import APIC_OP_IF  # noqa: PLC0415
@@ -14432,7 +14595,7 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
     CPU captures do not yet support a :class:`Graph` from :func:`capture_load`. :func:`capture_save` rejects a
     CPU graph that records a :class:`Graph` loop body.
 
-    CUDA callback-body allocations follow the persistent backing and lifetime rules of :func:`capture_if`.
+    CUDA callback-body allocations and streams follow the rules of :func:`capture_if`.
 
     Args:
         condition: Warp array holding the condition value.
@@ -14452,14 +14615,14 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
     if device.is_cuda:
         if stream is None:
             stream = device.stream
-        graph = device.captures.get(stream)
+        graph = _get_stream_capture(device, stream)
     else:
         graph = None
 
     # Under CPU APIC capture, record an APIC_OP_WHILE op with the body
     # captured as a nested sub-stream. See capture_if() above for why the
     # callback's side effects only land at replay time.
-    apic_capture = _get_apic_capture_for_device(device)
+    apic_capture = _get_apic_capture_for_device(device, stream)
     if device.is_cpu and apic_capture is not None:
         _apic_record_capture_while(condition, while_body, **kwargs)
         return
@@ -14527,50 +14690,33 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
     ):
         raise RuntimeError(runtime.get_error_string())
 
-    # pause capturing parent graph and start capturing child graph
-    main_graph = capture_pause(stream=stream, _suspend_apic_recording=False)
-    # store the pointer to the cuda graph to restore it later
-    main_graph_ptr = main_graph.graph
-
-    # temporarily repurpose the main_graph python object such that all dependencies
-    # added through _retain_module_exec() end up in the correct python graph object
-    main_graph.graph = body_graph
     body = ctypes.c_void_p()
     branch_start = runtime.core.wp_apic_begin_branch(apic_capture.apic_state) if apic_recording else None
-    # Track whether the body sub-capture is currently live, so the except knows whether
-    # it must capture_pause(stream) before restoring the parent graph and resuming it.
-    body_capture_active = False
     try:
-        capture_resume(main_graph, stream=stream, _resume_apic_recording=False)
-        body_capture_active = True
+        with _conditional_body_capture(graph, stream, body_graph, apic_capture) as body_stream:
+            # capture while-body
+            if isinstance(while_body, Callable):
+                while_body(**kwargs)
+            elif isinstance(while_body, Graph):
+                if not runtime.core.wp_cuda_graph_insert_child_graph(
+                    device.context,
+                    body_stream.cuda_stream,
+                    while_body.graph,
+                ):
+                    raise RuntimeError(runtime.get_error_string())
+            else:
+                raise TypeError("while_body must be a callable or a graph")
 
-        # capture while-body
-        if isinstance(while_body, Callable):
-            while_body(**kwargs)
-        elif isinstance(while_body, Graph):
-            if not runtime.core.wp_cuda_graph_insert_child_graph(
+            # update condition
+            if not runtime.core.wp_cuda_graph_set_condition(
                 device.context,
-                stream.cuda_stream,
-                while_body.graph,
+                body_stream.cuda_stream,
+                device.get_cuda_compile_arch(),
+                device.get_cuda_output_format() == "ptx",
+                ctypes.cast(condition.ptr, ctypes.POINTER(ctypes.c_int32)),
+                cond_handle,
             ):
                 raise RuntimeError(runtime.get_error_string())
-        else:
-            raise TypeError("while_body must be a callable or a graph")
-
-        # update condition
-        if not runtime.core.wp_cuda_graph_set_condition(
-            device.context,
-            stream.cuda_stream,
-            device.get_cuda_compile_arch(),
-            device.get_cuda_output_format() == "ptx",
-            ctypes.cast(condition.ptr, ctypes.POINTER(ctypes.c_int32)),
-            cond_handle,
-        ):
-            raise RuntimeError(runtime.get_error_string())
-
-        # stop capturing while-body
-        capture_pause(stream=stream, _suspend_apic_recording=False)
-        body_capture_active = False
 
         if apic_recording:
             body.value = runtime.core.wp_apic_end_branch(apic_capture.apic_state, branch_start)
@@ -14578,36 +14724,16 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
         # check the while-body graph
         if not runtime.core.wp_cuda_graph_check_conditional_body(body_graph):
             raise RuntimeError(runtime.get_error_string())
-    except Exception:
-        # Mirror capture_if: don't leak the recorded branch body on failure. If
-        # the body was begun but not ended (e.g. while_body raised), end it now
-        # so the partial branch ops are rolled back out of the main stream, then
-        # free the extracted body.
+    except BaseException:
+        # Don't leak the recorded branch body on failure. If the body was begun but not
+        # ended (e.g. while_body raised), end it now so the partial branch ops are rolled
+        # back out of the main stream, then free the extracted body.
         if apic_recording:
             if not body.value and branch_start is not None:
                 body.value = runtime.core.wp_apic_end_branch(apic_capture.apic_state, branch_start)
             if body.value:
                 runtime.core.wp_apic_free_branch_body(body)
-        # Leave the stream/graph consistent so the outer capture tears down cleanly: if the
-        # body sub-capture was still live, stop it; restore the python graph object; resume
-        # the parent capture. Full recovery is impossible (the parent already holds the
-        # while node), so this is best-effort -- guard each step so a secondary failure
-        # cannot mask the original exception.
-        if body_capture_active:
-            try:
-                capture_pause(stream=stream, _suspend_apic_recording=False)
-            except Exception:
-                pass
-        main_graph.graph = main_graph_ptr
-        try:
-            capture_resume(main_graph, stream=stream, _resume_apic_recording=False)
-        except Exception:
-            pass
         raise
-
-    # restore the main graph to its original state
-    main_graph.graph = main_graph_ptr
-    capture_resume(main_graph, stream=stream, _resume_apic_recording=False)
 
     if apic_recording:
         from warp._src.apic.types import APIC_OP_WHILE  # noqa: PLC0415
@@ -15619,6 +15745,8 @@ def copy(
         if dest.device.is_cuda:
             if src.device.is_cuda:
                 if src.device == dest.device:
+                    # Rejects a copy from a conditional body onto a stream of the enclosing APIC capture.
+                    _get_apic_capture_for_device(dest.device, stream)
                     result = runtime.core.wp_memcpy_d2d(
                         dest.device.context, dst_ptr, src_ptr, bytes_to_copy, stream.cuda_stream
                     )

@@ -12,7 +12,9 @@
 #define THRUST_IGNORE_CUB_VERSION_CHECK
 
 #include <cassert>
+#include <map>
 #include <mutex>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -48,7 +50,14 @@ static TempMapPerStreamId g_temp_cache;
 // - The inner maps are keyed by stream handle, not stream id: querying the id
 //   of a capturing stream is not permitted (cudaErrorStreamCaptureUnsupported),
 //   and these entries are capture-scoped, so handle reuse cannot outlive them.
-using TempMapPerStream = std::unordered_map<CUstream, TempBuffer>;
+// - The inner maps are also keyed by the body stream of the conditional body
+//   the stream is capturing into, if any, and the graph that body's
+//   conditional node is in. A stream can join the bodies of several
+//   conditional nodes. Bodies captured on the same body stream for the same
+//   graph run one after another and can share a buffer, but other bodies may
+//   run concurrently and need their own.
+using TempKey = std::tuple<CUstream, CUstream, uint64_t>;
+using TempMapPerStream = std::map<TempKey, TempBuffer>;
 using TempMapPerCapture = std::unordered_map<uint64_t, TempMapPerStream>;
 static TempMapPerCapture g_temp_cache_per_capture;
 
@@ -67,10 +76,21 @@ static void cached_side_alloc(
 
     // Use a capture-specific temp cache.
     // If this is a child graph capture, we should use the parent's capture->id.
-    if (capture)
-        capture_id = capture->id;
+    uint64_t root_capture_id = capture ? capture->id : capture_id;
 
-    TempBuffer& temp = g_temp_cache_per_capture[capture_id][stream];
+    CUstream body_stream = NULL;
+    uint64_t body_parent_capture_id = 0;
+    if (capture && capture_id != capture->id) {
+        for (size_t i = 0; i < capture->body_streams.size(); ++i) {
+            if (get_capture_id(capture->body_streams[i]) == capture_id) {
+                body_stream = capture->body_streams[i];
+                body_parent_capture_id = capture->body_parent_capture_ids[i];
+                break;
+            }
+        }
+    }
+
+    TempBuffer& temp = g_temp_cache_per_capture[root_capture_id][{ stream, body_stream, body_parent_capture_id }];
     if (temp.mem && temp.size >= size) {
         // existing buffer is big enough
         temp_ret = temp;
@@ -213,7 +233,10 @@ void radix_sort_stream_release(void* context, void* stream)
 
     // release capture-specific info for the given stream
     for (auto& kv : g_temp_cache_per_capture) {
-        kv.second.erase(static_cast<CUstream>(stream));
+        TempMapPerStream& per_stream = kv.second;
+        auto it = per_stream.lower_bound({ static_cast<CUstream>(stream), nullptr, 0 });
+        while (it != per_stream.end() && std::get<0>(it->first) == static_cast<CUstream>(stream))
+            it = per_stream.erase(it);
     }
 }
 

@@ -5313,7 +5313,10 @@ class array(Array[DType, NDim]):
                 )
 
     def _apic_ensure_tracked(self):
-        """Register this array as a memory region if an APIC capture is active."""
+        """Register this array as a memory region if an APIC capture is active; raise if the current stream can't be recorded."""
+        if self.device.is_cuda:
+            # Rejects a fill from a conditional body onto a stream of the enclosing APIC capture.
+            warp._src.context._get_apic_capture_for_device(self.device)
         apic_capture = getattr(warp._src.context.runtime, "_apic_capture", None)
         if apic_capture is not None:
             apic_capture.track_array(self)
