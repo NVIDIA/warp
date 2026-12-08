@@ -66,6 +66,8 @@ __device__ __forceinline__ void SE3Inverse(const float *T, size_t pitch, float *
   inverse[15] = 1.0f;
 }
 
+namespace detail {
+
 /**
  * @brief One row of the SE(3) adjoint Ad(T) = [[R, 0], [[t]ₓ R, R]] (tangent ordering [φ, ρ]),
  * from R and t.
@@ -229,9 +231,14 @@ __device__ __forceinline__ void SE3LeftJacobianQ(const float *xi, const size_t p
   Mat3MulAdd(temp, W, C, result);
   Mat3MulAdd(W, temp, C, result);
 
-  for (int i = 0; i < 3; i++)
-    for (int j = 0; j < 3; j++) q_block[i * pitch + j] = result[i * 3 + j];
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      q_block[i * pitch + j] = result[i * 3 + j];
+    }
+  }
 }
+
+}  // namespace detail
 
 /**
  * @brief The SE(3) transform T = Exp(ξ) of a tangent ξ = [φ, ρ].
@@ -289,7 +296,7 @@ __device__ __forceinline__ void SE3LeftJacobian(const float *xi, float *jacobian
                                                 const size_t pitch) {
   float Jl[9], Q[9];
   SO3LeftJacobian(xi, Jl, 3);
-  SE3LeftJacobianQ(xi, 3, Q);
+  detail::SE3LeftJacobianQ(xi, 3, Q);
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j < 3; ++j) {
       jacobian[i * pitch + j] = Jl[i * 3 + j];
@@ -317,9 +324,9 @@ __device__ __forceinline__ void SE3LeftJacobianInverse(const float *xi, float *j
                                                        const size_t pitch) {
   float Ji[9], Q[9], JiQ[9];
   SO3LeftJacobianInverse(xi, Ji, 3);
-  SE3LeftJacobianQ(xi, 3, Q);
-  Mat3Mul(Ji, Q, JiQ);
-  Mat3Mul(JiQ, Ji, Q);
+  detail::SE3LeftJacobianQ(xi, 3, Q);
+  detail::Mat3Mul(Ji, Q, JiQ);
+  detail::Mat3Mul(JiQ, Ji, Q);
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j < 3; ++j) {
       jacobian_inverse[i * pitch + j] = Ji[i * 3 + j];
@@ -329,6 +336,8 @@ __device__ __forceinline__ void SE3LeftJacobianInverse(const float *xi, float *j
     }
   }
 }
+
+namespace detail {
 
 /**
  * @brief Copies rows 0..2 (R and t) of an SE(3) transform through the read-only (non-coherent)
@@ -342,8 +351,12 @@ __device__ __forceinline__ void SE3LeftJacobianInverse(const float *xi, float *j
  */
 __device__ __forceinline__ void SE3LoadRows(const float *T, float *rows) {
 #pragma unroll
-  for (int i = 0; i < 12; ++i) rows[i] = LoadReadOnly(T + i);
+  for (int i = 0; i < 12; ++i) {
+    rows[i] = LoadReadOnly(T + i);
+  }
 }
+
+}  // namespace detail
 
 /**
  * @brief The product left * right of two SE(3) poses stored as rows 0..2 of row-major 4 x 4

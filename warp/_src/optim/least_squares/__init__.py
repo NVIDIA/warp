@@ -27,7 +27,7 @@ Layout of this package:
 
 from warp._src.optim.least_squares._constrained import ConstrainedSolver, ConstrainedSolveResult
 from warp._src.optim.least_squares._problem import Problem, StateBatch
-from warp._src.optim.least_squares._solver import Solver, SolveResult
+from warp._src.optim.least_squares._solver import Solver, SolveResult, Termination
 from warp._src.optim.least_squares._types import CustomManifold, Manifold, RobustLoss
 
 __all__ = [
@@ -40,4 +40,5 @@ __all__ = [
     "SolveResult",
     "Solver",
     "StateBatch",
+    "Termination",
 ]

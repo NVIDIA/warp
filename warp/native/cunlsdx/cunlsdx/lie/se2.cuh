@@ -75,7 +75,7 @@ __device__ __forceinline__ void SE2Inverse(const float *T, float *inverse) {
 __device__ __forceinline__ void SE2RightJacobianInverse(float v_x, float v_y, float theta,
                                                         float *jacobian_inverse) {
   float c, r;
-  HalfCotCoefficients(theta, &c, &r);
+  detail::HalfCotCoefficients(theta, &c, &r);
   jacobian_inverse[0] = c;
   jacobian_inverse[1] = -0.5f * theta;
   jacobian_inverse[2] = v_x * r + 0.5f * v_y;
@@ -137,7 +137,7 @@ __device__ __forceinline__ void SE2Log(const float *T, float *xi) {
   const float c = T[0], s = T[3], tx = T[2], ty = T[5];  // load first: xi may alias T
   const float theta = atan2f(s, c);
   float h, unused;
-  HalfCotCoefficients(theta, &h, &unused);
+  detail::HalfCotCoefficients(theta, &h, &unused);
   xi[0] = h * tx + 0.5f * theta * ty;
   xi[1] = -0.5f * theta * tx + h * ty;
   xi[2] = theta;
@@ -173,6 +173,8 @@ __device__ __forceinline__ void SE2RightJacobian(float v_x, float v_y, float the
   jacobian[7] = 0.0f;
   jacobian[8] = 1.0f;
 }
+
+namespace detail {
 
 /**
  * @brief An SE(2) element in compact form: the 4 non-trivial entries of its 3 x 3 storage
@@ -225,6 +227,8 @@ __device__ __forceinline__ SE2Element SE2Inverse(const SE2Element &element) {
   return {element.c, -element.s, -(element.c * element.x + element.s * element.y),
           element.s * element.x - element.c * element.y};
 }
+
+}  // namespace detail
 
 }  // namespace lie
 }  // namespace cunlsdx

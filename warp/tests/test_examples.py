@@ -371,6 +371,12 @@ add_example_test(
     devices=cuda_test_devices,
     test_options={"num_channels": 512},
 )
+add_example_test(
+    TestOptimExamples,
+    name="optim.example_least_squares_pose_graph",
+    devices=cuda_test_devices,
+    test_options={"num_robots": 256},
+)
 
 
 class TestTileExamples(unittest.TestCase):

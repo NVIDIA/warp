@@ -71,7 +71,9 @@ __device__ __forceinline__ void Load16(const float *__restrict__ p, float (&v)[1
     }
   } else {
 #pragma unroll
-    for (int k = 0; k < 16; ++k) v[k] = p[k];
+    for (int k = 0; k < 16; ++k) {
+      v[k] = p[k];
+    }
   }
 }
 
@@ -92,7 +94,9 @@ __device__ __forceinline__ void Store16(float *__restrict__ p, const float (&v)[
     }
   } else {
 #pragma unroll
-    for (int k = 0; k < 16; ++k) p[k] = v[k];
+    for (int k = 0; k < 16; ++k) {
+      p[k] = v[k];
+    }
   }
 }
 
@@ -116,31 +120,33 @@ __device__ __forceinline__ void LoadsBarrier(const float (&v)[N]) {
 
 /**
  * @brief Coalesced stores of one row of n floats per lane, for a warp's `count` consecutive
- * items: each lane stages its item's row in shared memory, then the warp stores the rows with
+ * factors: each lane stages its factor's row in shared memory, then the warp stores the rows with
  * consecutive lanes on consecutive addresses. All 32 lanes call it.
  *
  * @tparam kMaxColumns Upper bound of n known at compile time (unrolls the staging loop).
  * @tparam kRowStride Floats between staged rows in `stage` (>= kMaxColumns; kMaxColumns + 1
  *         avoids shared-memory bank conflicts).
  * @param stage [in,out] This warp's shared memory, 32 · kRowStride floats.
- * @param lane [in] The calling lane, 0 to 31; lane k holds the row of item k.
+ * @param lane [in] The calling lane, 0 to 31; lane k holds the row of factor k.
  * @param values [in] n floats: this lane's row.
  * @param n [in] Floats per row.
- * @param count [in] Items (lanes) whose rows are stored, <= 32.
- * @param dst [out] Destination of lane 0's row; lane k's row goes to dst + k · item_stride.
- * @param item_stride [in] Floats between consecutive items' rows in dst.
+ * @param count [in] Factors (lanes) whose rows are stored, <= 32.
+ * @param dst [out] Destination of lane 0's row; lane k's row goes to dst + k · factor_stride.
+ * @param factor_stride [in] Floats between consecutive factors' rows in dst.
  */
 template <int kMaxColumns, int kRowStride>
 __device__ __forceinline__ void WriteWarpRows(float *stage, int lane, const float *values, int n,
-                                              int count, float *dst, size_t item_stride) {
+                                              int count, float *dst, size_t factor_stride) {
 #pragma unroll
   for (int c = 0; c < kMaxColumns; ++c) {
-    if (c < n) stage[lane * kRowStride + c] = values[c];
+    if (c < n) {
+      stage[lane * kRowStride + c] = values[c];
+    }
   }
   __syncwarp();
   for (int k = lane; k < count * n; k += 32) {
-    const int item = k / n, c = k % n;
-    dst[item * item_stride + c] = stage[item * kRowStride + c];
+    const int row = k / n, c = k % n;
+    dst[row * factor_stride + c] = stage[row * kRowStride + c];
   }
   __syncwarp();
 }

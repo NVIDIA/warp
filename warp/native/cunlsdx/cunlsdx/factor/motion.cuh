@@ -20,7 +20,11 @@
  * @brief Constant-velocity (order 2) and constant-acceleration (order 3) motion
  * priors of SO(2), SO(3), SE(2) and SE(3). Device code only: compiles with NVRTC.
  *
- * States per item: pose_k, pose_{k+1}, vel_k, vel_{k+1} (and accel_k, accel_{k+1}); velocities
+ * One factor per call (MotionPriorLinearize), any thread mapping. The closed-form square-root
+ * information of the priors (ConstantVelocitySqrtInformation, ConstantAccelerationSqrtInformation)
+ * weights them.
+ *
+ * States: pose_k, pose_{k+1}, vel_k, vel_{k+1} (and accel_k, accel_{k+1}); velocities
  * and accelerations are vectors in the group's tangent layout. With twist = Log(pose_k⁻¹
  * pose_{k+1}), J_l⁻¹ and J_r⁻¹ of the twist and the factor's dt:
  *   r_pose  = twist - dt vel_k (- dt²/2 accel_k)
@@ -33,7 +37,6 @@
 
 #pragma once
 
-#include "cunlsdx/core/items.h"
 #include "cunlsdx/lie/lie.cuh"
 
 namespace cunlsdx {
@@ -102,7 +105,9 @@ struct MotionSO3 {
       for (int j = 0; j < 3; j++) {
         float acc = 0.0f;
 #pragma unroll
-        for (int k = 0; k < 3; k++) acc += left[k * 3 + i] * right[k * 3 + j];
+        for (int k = 0; k < 3; k++) {
+          acc += left[k * 3 + i] * right[k * 3 + j];
+        }
         rel[i * 3 + j] = acc;
       }
     }
@@ -243,130 +248,251 @@ struct MotionSE3 {
 template <class Group, int kOrder>
 struct MotionPriorShape {
   static constexpr int kDim = Group::kDim;         ///< Tangent size D.
-  static constexpr int kRows = kOrder * kDim;      ///< Residuals per item.
-  static constexpr int kCols = 2 * kOrder * kDim;  ///< Jacobian columns per item.
-  static constexpr int kRowStride = kCols | 1;     ///< Staging row stride (odd: no bank conflicts).
-  static constexpr int kStageFloats = 32 * kRowStride;  ///< Staging floats per warp.
+  static constexpr int kStates = 2 * kOrder;       ///< States: poses, velocities (, accelerations).
+  static constexpr int kRows = kOrder * kDim;      ///< Residuals.
+  static constexpr int kCols = 2 * kOrder * kDim;  ///< Jacobian columns.
 };
 
+namespace detail {
+
 /**
- * @brief The motion prior of the 32 consecutive items warp_first .. warp_first + 31: residuals and,
- * with kJacobian, Jacobians.
+ * @brief The motion-prior residual (kOrder D rows) from the twist, its J_l⁻¹ and the velocities
+ * (and accelerations); the math is in the file comment.
  *
- * Warp scope: every lane of the warp must call it (no early return before the call); lane
- * threadIdx.x % 32 evaluates item warp_first + lane (1D thread blocks), and lanes past
- * items.num_items only take part in the stores. Item t reads its 2 kOrder states at
- * state_pointers[2 kOrder t ..] (pose_k, pose_(k+1), vel_k, vel_(k+1)(, accel_k, accel_(k+1))) and
- * the time step of factor items.Factor(t). Rows are written one at a time through `stage` with
- * coalesced stores (WriteWarpRows). The row loops are fully unrolled so the D x D matrices stay in
- * registers.
- *
- * @tparam Group Motion-prior group policy: MotionSO2, MotionSO3, MotionSE2 or MotionSE3.
- * @tparam kOrder 2: constant velocity; 3: constant acceleration.
- * @tparam kJacobian Whether to write the Jacobians (false: residuals only).
- * @param items [in] The batch: its item count and factor map are read.
- * @param time_steps [in] One dt per factor (> 0), indexed by items.Factor(t).
- * @param state_pointers [in] items.state_pointers (2 kOrder per item), passed separately so the
- *        calling kernel can restrict-qualify it.
- * @param residuals [out] items.residuals: kRows floats per item (passed separately, as above).
- * @param jacobians [out] items.jacobians: kRows x kCols floats per item, row-major (passed
- *        separately, as above); only written with kJacobian.
- * @param warp_first [in] First item of this warp, e.g. blockIdx.x * blockDim.x + 32 * warp.
- * @param stage [in,out] MotionPriorShape<Group, kOrder>::kStageFloats floats of shared memory owned
- *        by this warp: scratch for the coalesced stores.
+ * @param twist [in] D floats: Log(pose_k⁻¹ pose_(k+1)).
+ * @param left_inverse [in] D x D floats, row-major: J_l⁻¹(twist).
+ * @param vel_k, vel_k1 [in] D floats each: the velocities.
+ * @param acc_k, acc_k1 [in] D floats each: the accelerations (read only for kOrder 3).
+ * @param dt [in] The time step.
+ * @param residual [out] kOrder D floats.
  */
-template <class Group, int kOrder, bool kJacobian>
-__device__ __forceinline__ void MotionPriorWarp(const FactorItems &items, const float *time_steps,
-                                                float const *const *state_pointers,
-                                                float *residuals, float *jacobians, int warp_first,
-                                                float *stage) {
-  using Shape = MotionPriorShape<Group, kOrder>;
-  constexpr int D = Shape::kDim;
-  constexpr int kRows = Shape::kRows;
-  constexpr int kCols = Shape::kCols;
-  constexpr int kRowStride = Shape::kRowStride;
-  const int lane = threadIdx.x & 31;
-  const int count = min(32, items.num_items - warp_first);
-  if (count <= 0) return;  // whole warp past the end
-  const int t = warp_first + lane;
-
-  // --- Inputs (zeros for lanes past the end; their outputs are not written) ---
-  float tw[D] = {}, vel_k[D] = {}, vel_k1[D] = {}, acc_k[D] = {}, acc_k1[D] = {};
-  float dt = 0.f;
-  if (lane < count) {
-    float const *const *s = state_pointers + 2 * kOrder * static_cast<size_t>(t);
-    Group::Twist(s[0], s[1], tw);
-#pragma unroll
-    for (int i = 0; i < D; ++i) {
-      vel_k[i] = s[2][i];
-      vel_k1[i] = s[3][i];
-      if constexpr (kOrder == 3) {
-        acc_k[i] = s[4][i];
-        acc_k1[i] = s[5][i];
-      }
-    }
-    dt = time_steps[items.Factor(t)];
-  }
+template <int D, int kOrder>
+__device__ __forceinline__ void MotionPriorResidual(const float *twist, const float *left_inverse,
+                                                    const float *vel_k, const float *vel_k1,
+                                                    const float *acc_k, const float *acc_k1,
+                                                    float dt, float *residual) {
   const float half_dt2 = 0.5f * dt * dt;
-
-  // --- Residual ---
-  float Jli[D * D];
-  Group::LeftInverse(tw, Jli);
-  float res[kRows];
 #pragma unroll
   for (int i = 0; i < D; i++) {
     if constexpr (kOrder == 3) {
-      res[i] = tw[i] - dt * vel_k[i] - half_dt2 * acc_k[i];
+      residual[i] = twist[i] - dt * vel_k[i] - half_dt2 * acc_k[i];
       float acc_vel = -vel_k[i] - dt * acc_k[i];
       float acc_accel = -acc_k[i];
 #pragma unroll
       for (int j = 0; j < D; j++) {
-        acc_vel += Jli[i * D + j] * vel_k1[j];
-        acc_accel += Jli[i * D + j] * acc_k1[j];
+        acc_vel += left_inverse[i * D + j] * vel_k1[j];
+        acc_accel += left_inverse[i * D + j] * acc_k1[j];
       }
-      res[D + i] = acc_vel;
-      res[2 * D + i] = acc_accel;
+      residual[D + i] = acc_vel;
+      residual[2 * D + i] = acc_accel;
     } else {
-      res[i] = tw[i] - dt * vel_k[i];
+      residual[i] = twist[i] - dt * vel_k[i];
       float acc = -vel_k[i];
 #pragma unroll
-      for (int j = 0; j < D; j++) acc += Jli[i * D + j] * vel_k1[j];
-      res[D + i] = acc;
+      for (int j = 0; j < D; j++) {
+        acc += left_inverse[i * D + j] * vel_k1[j];
+      }
+      residual[D + i] = acc;
     }
   }
-  WriteWarpRows<kCols, kRowStride>(stage, lane, res, kRows, count,
-                                   residuals + static_cast<size_t>(warp_first) * kRows, kRows);
-  if constexpr (!kJacobian) return;
+}
 
-  // --- Jacobian, one row at a time ---
-  float Jri[D * D];
-  Group::RightInverse(tw, Jri);
-  float *jac_base = jacobians + static_cast<size_t>(warp_first) * kRows * kCols;
-  float row[kCols];
+/**
+ * @brief Row r of the motion-prior Jacobian (2 kOrder D columns); the math is in the file
+ * comment.
+ *
+ * @param r [in] The row, in [0, kOrder D).
+ * @param left_inverse [in] D x D floats, row-major: J_l⁻¹(twist).
+ * @param right_inverse [in] D x D floats, row-major: J_r⁻¹(twist).
+ * @param dt [in] The time step.
+ * @param row [out] 2 kOrder D floats.
+ */
+template <int D, int kOrder>
+__device__ __forceinline__ void MotionPriorJacobianRow(int r, const float *left_inverse,
+                                                       const float *right_inverse, float dt,
+                                                       float *row) {
+  const float half_dt2 = 0.5f * dt * dt;
+  const int block = r / D, i = r % D;
 #pragma unroll
-  for (int r = 0; r < kRows; ++r) {
-    const int block = r / D, i = r % D;
+  for (int j = 0; j < 2 * kOrder * D; ++j) {
+    row[j] = 0.f;
+  }
 #pragma unroll
-    for (int j = 0; j < kCols; ++j) row[j] = 0.f;
+  for (int j = 0; j < D; ++j) {
+    if (block == 0) {  // r_pose
+      row[j] = -left_inverse[i * D + j];
+      row[D + j] = right_inverse[i * D + j];
+      row[2 * D + j] = i == j ? -dt : 0.f;
+      if constexpr (kOrder == 3) {
+        row[4 * D + j] = i == j ? -half_dt2 : 0.f;
+      }
+    } else if (block == 1) {  // r_vel
+      row[2 * D + j] = i == j ? -1.f : 0.f;
+      row[3 * D + j] = left_inverse[i * D + j];
+      if constexpr (kOrder == 3) {
+        row[4 * D + j] = i == j ? -dt : 0.f;
+      }
+    } else {  // r_accel
+      row[4 * D + j] = i == j ? -1.f : 0.f;
+      row[5 * D + j] = left_inverse[i * D + j];
+    }
+  }
+}
+
+}  // namespace detail
+
+/**
+ * @brief The motion prior of one factor: kOrder D residuals and their kOrder D x 2 kOrder D
+ * Jacobian (the math is in the file comment).
+ *
+ * @tparam Group Motion-prior group policy: MotionSO2, MotionSO3, MotionSE2 or MotionSE3.
+ * @tparam kOrder 2: constant velocity; 3: constant acceleration.
+ * @param states [in] 2 kOrder state pointers: pose_k, pose_(k+1), vel_k, vel_(k+1) (, accel_k,
+ *        accel_(k+1)); velocities and accelerations are D floats in the group's tangent layout.
+ * @param dt [in] The factor's time step (> 0).
+ * @param residual [out] kOrder D floats (must not be nullptr).
+ * @param jacobian [out] kOrder D x 2 kOrder D floats, row-major, columns in the order of the
+ *        states; or nullptr to skip it.
+ */
+template <class Group, int kOrder>
+__device__ __forceinline__ void MotionPriorLinearize(float const *const *states, float dt,
+                                                     float *residual, float *jacobian) {
+  constexpr int D = Group::kDim;
+  constexpr int kCols = 2 * kOrder * D;
+  float twist[D], vel_k[D], vel_k1[D], acc_k[D] = {}, acc_k1[D] = {};
+  Group::Twist(states[0], states[1], twist);
 #pragma unroll
-    for (int j = 0; j < D; ++j) {
-      if (block == 0) {  // r_pose
-        row[j] = -Jli[i * D + j];
-        row[D + j] = Jri[i * D + j];
-        row[2 * D + j] = i == j ? -dt : 0.f;
-        if constexpr (kOrder == 3) row[4 * D + j] = i == j ? -half_dt2 : 0.f;
-      } else if (block == 1) {  // r_vel
-        row[2 * D + j] = i == j ? -1.f : 0.f;
-        row[3 * D + j] = Jli[i * D + j];
-        if constexpr (kOrder == 3) row[4 * D + j] = i == j ? -dt : 0.f;
-      } else {  // r_accel
-        row[4 * D + j] = i == j ? -1.f : 0.f;
-        row[5 * D + j] = Jli[i * D + j];
+  for (int i = 0; i < D; ++i) {
+    vel_k[i] = states[2][i];
+    vel_k1[i] = states[3][i];
+    if constexpr (kOrder == 3) {
+      acc_k[i] = states[4][i];
+      acc_k1[i] = states[5][i];
+    }
+  }
+
+  float left_inverse[D * D];
+  Group::LeftInverse(twist, left_inverse);
+  detail::MotionPriorResidual<D, kOrder>(twist, left_inverse, vel_k, vel_k1, acc_k, acc_k1, dt,
+                                         residual);
+  if (jacobian == nullptr) {
+    return;
+  }
+
+  float right_inverse[D * D];
+  Group::RightInverse(twist, right_inverse);
+#pragma unroll
+  for (int r = 0; r < kOrder * D; ++r) {
+    detail::MotionPriorJacobianRow<D, kOrder>(r, left_inverse, right_inverse, dt,
+                                              jacobian + r * kCols);
+  }
+}
+
+// ---- The square-root information S of a motion prior (Sᵀ S = M(dt) ⊗ Qc⁻¹): weight the
+// factor by multiplying its residual and Jacobian by S.
+
+/**
+ * @brief The closed-form square-root information of one constant-velocity motion-prior factor.
+ *
+ * S = L_M(dt)ᵀ ⊗ diag(1/√qc), with L_M(dt) the lower Cholesky factor of M(dt) = [[12/dt³, -6/dt²],
+ * [-6/dt², 4/dt]], so that Sᵀ S = M(dt) ⊗ Qc⁻¹. Writes every entry.
+ *
+ * @tparam Dim Tangent size of the motion prior's group (e.g. 1, 3 or 6).
+ * @param time_step [in] The factor's dt (> 0).
+ * @param qc_diag [in] Dim floats: the diagonal of the process-noise power spectral density Qc
+ *        (> 0).
+ * @param sqrt_information [out] (2 Dim)² floats: the row-major (2 Dim) x (2 Dim) matrix S.
+ */
+template <int Dim>
+__device__ __forceinline__ void ConstantVelocitySqrtInformation(float time_step,
+                                                                const float *qc_diag,
+                                                                float *sqrt_information) {
+  constexpr int N = 2 * Dim;
+  const float t = time_step;
+  const float inv_sqrt_t = rsqrtf(t);
+  const float l11 = 2.0f * 1.7320508f * inv_sqrt_t * inv_sqrt_t * inv_sqrt_t;  // 2*sqrt(3)/t^1.5
+  const float l21 = -1.7320508f * inv_sqrt_t;                                  // -sqrt(3)/sqrt(t)
+  const float l22 = inv_sqrt_t;                                                // 1/sqrt(t)
+  const float lm[2][2] = {{l11, 0.0f}, {l21, l22}};
+
+  float *out = sqrt_information;
+#pragma unroll
+  for (int r = 0; r < N * N; r++) {
+    out[r] = 0.0f;
+  }
+
+  // M(dt) = lm * lm^T (lm lower-triangular). The weighting needs S with
+  // S^T S == M, i.e. S = lm^T (upper-triangular): write lm[p][q] to block
+  // position (q, p), not (p, q).
+#pragma unroll
+  for (int p = 0; p < 2; p++)
+#pragma unroll
+    for (int q = 0; q < 2; q++) {
+      if (lm[p][q] == 0.0f) {
+        continue;
+      }
+      for (int i = 0; i < Dim; i++) {
+        const float inv_sqrt_qc = rsqrtf(qc_diag[i]);
+        out[(q * Dim + i) * N + (p * Dim + i)] = lm[p][q] * inv_sqrt_qc;
       }
     }
-    WriteWarpRows<kCols, kRowStride>(stage, lane, row, kCols, count, jac_base + r * kCols,
-                                     kRows * kCols);
+}
+
+/**
+ * @brief The closed-form square-root information of one constant-acceleration motion-prior
+ * factor.
+ *
+ * S = L_M(dt)ᵀ ⊗ diag(1/√qc), with L_M(dt) the lower Cholesky factor of M(dt) = [[720/dt⁵,
+ * -360/dt⁴, 60/dt³], [-360/dt⁴, 192/dt³, -36/dt²], [60/dt³, -36/dt², 9/dt]], so that Sᵀ S = M(dt) ⊗
+ * Qc⁻¹. Writes every entry.
+ *
+ * @tparam Dim Tangent size of the motion prior's group (e.g. 1, 3 or 6).
+ * @param time_step [in] The factor's dt (> 0).
+ * @param qc_diag [in] Dim floats: the diagonal of the process-noise power spectral density Qc
+ *        (> 0).
+ * @param sqrt_information [out] (3 Dim)² floats: the row-major (3 Dim) x (3 Dim) matrix S.
+ */
+template <int Dim>
+__device__ __forceinline__ void ConstantAccelerationSqrtInformation(float time_step,
+                                                                    const float *qc_diag,
+                                                                    float *sqrt_information) {
+  constexpr int N = 3 * Dim;
+  const float t = time_step;
+  const float inv_sqrt_t = rsqrtf(t);
+  const float t_m1 = inv_sqrt_t * inv_sqrt_t;  // 1/t
+  const float t_m1_5 = t_m1 * inv_sqrt_t;      // 1/t^1.5
+  const float t_m2_5 = t_m1 * t_m1_5;          // 1/t^2.5
+  const float sqrt5 = 2.2360680f;
+  const float sqrt3 = 1.7320508f;
+
+  const float l11 = 12.0f * sqrt5 * t_m2_5;
+  const float l21 = -6.0f * sqrt5 * t_m1_5;
+  const float l22 = 2.0f * sqrt3 * t_m1_5;
+  const float l31 = sqrt5 * inv_sqrt_t;
+  const float l32 = -sqrt3 * inv_sqrt_t;
+  const float l33 = inv_sqrt_t;
+  const float lm[3][3] = {{l11, 0.0f, 0.0f}, {l21, l22, 0.0f}, {l31, l32, l33}};
+
+  float *out = sqrt_information;
+#pragma unroll
+  for (int r = 0; r < N * N; r++) {
+    out[r] = 0.0f;
   }
+
+  // Same transpose reasoning as the constant-velocity case: write lm[p][q]
+  // to block position (q, p).
+#pragma unroll
+  for (int p = 0; p < 3; p++)
+#pragma unroll
+    for (int q = 0; q < 3; q++) {
+      if (lm[p][q] == 0.0f) {
+        continue;
+      }
+      for (int i = 0; i < Dim; i++) {
+        const float inv_sqrt_qc = rsqrtf(qc_diag[i]);
+        out[(q * Dim + i) * N + (p * Dim + i)] = lm[p][q] * inv_sqrt_qc;
+      }
+    }
 }
 
 }  // namespace factor

@@ -174,6 +174,8 @@ __device__ __forceinline__ void Sim3Adjoint(const float *T, float *adjoint) {
   adjoint[48] = 1;
 }
 
+namespace detail {
+
 /**
  * @brief The two entries of the matrix V = [[X, -Y], [Y, X]] that maps the translation tangent u
  * of Sim(2) to the translation t = V u of Exp([u, θ, λ]).
@@ -280,6 +282,8 @@ __device__ __forceinline__ void Sim3VCoefficients(float theta2, float lambda, fl
   *v_skew_squared = a * mu + (1.0f - a) * (A3 - l * A4);
 }
 
+}  // namespace detail
+
 /**
  * @brief The inverse right Jacobian J_r⁻¹(ξ) of Sim(2), ξ = [u_x, u_y, θ, λ].
  *
@@ -380,7 +384,9 @@ __device__ __forceinline__ void Sim3RightJacobianInverse(const float *xi, float 
 
   if (theta2 + lam * lam < 1e-6f) {
     // First order: I + ad(xi) / 2.
-    for (int i = 0; i < 49; ++i) jacobian_inverse[i] = 0.0f;
+    for (int i = 0; i < 49; ++i) {
+      jacobian_inverse[i] = 0.0f;
+    }
     jacobian_inverse[0] = 1.f;
     jacobian_inverse[8] = 1.f;
     jacobian_inverse[16] = 1.f;
@@ -425,11 +431,11 @@ __device__ __forceinline__ void Sim3RightJacobianInverse(const float *xi, float 
   }
 
   float W[9], W2[9], U[9], UW[9], UW2[9];
-  SkewMatrix(w, W, 3);
-  SkewMatrix(u, U, 3);
-  Mat3Mul(W, W, W2);
-  Mat3Mul(U, W, UW);
-  Mat3Mul(U, W2, UW2);
+  detail::SkewMatrix(w, W, 3);
+  detail::SkewMatrix(u, U, 3);
+  detail::Mat3Mul(W, W, W2);
+  detail::Mat3Mul(U, W, UW);
+  detail::Mat3Mul(U, W2, UW2);
 
   const float wu_cross[3] = {w[1] * u[2] - w[2] * u[1], w[2] * u[0] - w[0] * u[2],
                              w[0] * u[1] - w[1] * u[0]};
@@ -464,7 +470,7 @@ __device__ __forceinline__ void Sim3RightJacobianInverse(const float *xi, float 
     mb = nb;
     mc = nc;
     float WB[9];
-    Mat3Mul(W, Bn, WB);
+    detail::Mat3Mul(W, Bn, WB);
 #pragma unroll
     for (int i = 0; i < 9; ++i) Bn[i] = s * X[i] + lam * Bn[i] + WB[i];
   };
@@ -478,14 +484,18 @@ __device__ __forceinline__ void Sim3RightJacobianInverse(const float *xi, float 
   next(UW, theta2 * theta2);  // n = 6: U W^5 = theta^4 U W
   accumulate(c6);
 
-  for (int i = 0; i < 49; ++i) jacobian_inverse[i] = 0.0f;
-    // Block(0,0): J_r^{-1} of SO(3).
+  for (int i = 0; i < 49; ++i) {
+    jacobian_inverse[i] = 0.0f;
+  }
+  // Block(0,0): J_r^{-1} of SO(3).
 #pragma unroll
   for (int r = 0; r < 3; ++r) {
 #pragma unroll
     for (int c = 0; c < 3; ++c) {
       float val = 0.5f * W[r * 3 + c] + a2 * W2[r * 3 + c];
-      if (r == c) val += 1.0f;
+      if (r == c) {
+        val += 1.0f;
+      }
       jacobian_inverse[r * 7 + c] = val;
     }
   }
@@ -495,7 +505,9 @@ __device__ __forceinline__ void Sim3RightJacobianInverse(const float *xi, float 
 #pragma unroll
     for (int c = 0; c < 3; ++c) {
       float val = sb * W[r * 3 + c] + sc * W2[r * 3 + c];
-      if (r == c) val += 1.0f + sa;
+      if (r == c) {
+        val += 1.0f + sa;
+      }
       jacobian_inverse[(r + 3) * 7 + (c + 3)] = val;
     }
   }
@@ -503,7 +515,9 @@ __device__ __forceinline__ void Sim3RightJacobianInverse(const float *xi, float 
 #pragma unroll
   for (int r = 0; r < 3; ++r) {
 #pragma unroll
-    for (int c = 0; c < 3; ++c) jacobian_inverse[(r + 3) * 7 + c] = SB[r * 3 + c];
+    for (int c = 0; c < 3; ++c) {
+      jacobian_inverse[(r + 3) * 7 + c] = SB[r * 3 + c];
+    }
   }
 
   // Block(1,2): -sum d_n M^n u with d = (1/2, 1/12, 0, -1/720, 0, 1/30240) for
@@ -525,8 +539,9 @@ __device__ __forceinline__ void Sim3RightJacobianInverse(const float *xi, float 
   const float sd_b = c1 * mb_s[0] + c2 * mb_s[1] + c4 * mb_s[3] + c6 * mb_s[5];
   const float sd_c = c1 * mc_s[0] + c2 * mc_s[1] + c4 * mc_s[3] + c6 * mc_s[5];
 #pragma unroll
-  for (int i = 0; i < 3; ++i)
+  for (int i = 0; i < 3; ++i) {
     jacobian_inverse[(3 + i) * 7 + 6] = -(sd_a * u[i] + sd_b * wu_cross[i] + sd_c * W2u[i]);
+  }
   jacobian_inverse[48] = 1.0f;
 }
 
@@ -552,7 +567,7 @@ __device__ inline void Sim2Log(const float *T, float *xi) {
   float lambda = logf(scale);
 
   float X, Y;
-  Sim2VCoefficients(theta, lambda, &X, &Y);
+  detail::Sim2VCoefficients(theta, lambda, &X, &Y);
 
   float det = X * X + Y * Y;
   float ux, uy;
@@ -596,12 +611,12 @@ __device__ inline void Sim3Log(const float *T, float *xi) {
   const float theta2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
 
   float rotation_skew, rotation_skew_squared, v_identity, v_skew, v_skew_squared;
-  Sim3VCoefficients(theta2, lambda, &rotation_skew, &rotation_skew_squared, &v_identity, &v_skew,
-                    &v_skew_squared);
+  detail::Sim3VCoefficients(theta2, lambda, &rotation_skew, &rotation_skew_squared, &v_identity,
+                            &v_skew, &v_skew_squared);
 
   float v_diagonal = v_identity - v_skew_squared * theta2;
   float V[9], W_mat[9];
-  SkewMatrix(w, W_mat, 3);
+  detail::SkewMatrix(w, W_mat, 3);
 #pragma unroll
   for (int i = 0; i < 3; ++i) {
 #pragma unroll
@@ -615,7 +630,7 @@ __device__ inline void Sim3Log(const float *T, float *xi) {
   }
 
   float Vinv[9];
-  if (!Mat3Inverse(V, Vinv)) {
+  if (!detail::Mat3Inverse(V, Vinv)) {
     xi[0] = w[0];
     xi[1] = w[1];
     xi[2] = w[2];
@@ -626,7 +641,7 @@ __device__ inline void Sim3Log(const float *T, float *xi) {
     return;
   }
   float u[3];
-  Mat3Vec(Vinv, t, u);
+  detail::Mat3Vec(Vinv, t, u);
 
   xi[0] = w[0];
   xi[1] = w[1];

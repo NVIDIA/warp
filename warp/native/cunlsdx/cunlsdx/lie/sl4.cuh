@@ -35,10 +35,20 @@
 namespace cunlsdx {
 namespace lie {
 
+namespace detail {
+
 /** 1/√2: scale of the off-diagonal sl(4) basis matrices and of diag(1, -1, 0, 0). */
 constexpr float kInvSqrt2 = 0.7071067811865475244f;
+
+}  // namespace detail
+namespace detail {
+
 /** 1/√6: scale of the sl(4) basis matrix diag(1, 1, -2, 0). */
 constexpr float kInvSqrt6 = 0.4082482904638630164f;
+
+}  // namespace detail
+namespace detail {
+
 /** 1/√12: scale of the sl(4) basis matrix diag(1, 1, 1, -3). */
 constexpr float kInvSqrt12 = 0.2886751345948128823f;
 
@@ -157,9 +167,13 @@ __device__ __forceinline__ int SL4BasisColumnSupport(int column, int *flat_indic
   return 4;
 }
 
+}  // namespace detail
+
 // ============================================================================
 // 4×4 Matrix Utilities
 // ============================================================================
+
+namespace detail {
 
 /**
  * @brief The 4 x 4 matrix product left * right.
@@ -245,6 +259,8 @@ __device__ inline float Mat4FrobeniusDiffFromIdentity(const float *matrix) {
   return sqrtf(s);
 }
 
+}  // namespace detail
+
 // ============================================================================
 // 4×4 Determinant and Inverse
 //
@@ -265,6 +281,8 @@ __device__ inline float Mat4FrobeniusDiffFromIdentity(const float *matrix) {
 // individual matrix elements.  This avoids redundant products: the original
 // cofactor expansion recomputes the same 2×2 minors across multiple entries.
 // ============================================================================
+
+namespace detail {
 
 /**
  * @brief The determinant det M of a 4 x 4 matrix.
@@ -290,6 +308,8 @@ __device__ inline float Mat4Determinant(const float *matrix) {
   return M[0] * (M[5] * c5 - M[6] * c4 + M[7] * c3) - M[1] * (M[4] * c5 - M[6] * c2 + M[7] * c1) +
          M[2] * (M[4] * c4 - M[5] * c2 + M[7] * c0) - M[3] * (M[4] * c3 - M[5] * c1 + M[6] * c0);
 }
+
+}  // namespace detail
 
 // ============================================================================
 // SL(4) Lie Algebra: Hat and Vee Maps
@@ -331,16 +351,16 @@ __device__ inline void SL4Hat(const float *xi, float *algebra) {
   constexpr int kLower[] = {4, 8, 12, 9, 13, 14};
 #pragma unroll
   for (int k = 0; k < 6; ++k) {
-    float r = kInvSqrt2 * xi[k];
-    float s = kInvSqrt2 * xi[k + 6];
+    float r = detail::kInvSqrt2 * xi[k];
+    float s = detail::kInvSqrt2 * xi[k + 6];
     algebra[kUpper[k]] = r + s;
     algebra[kLower[k]] = s - r;
   }
 
   // Traceless diagonal: sum of h_i * H_i basis matrices.
-  float h1 = kInvSqrt2 * xi[12];
-  float h2 = kInvSqrt6 * xi[13];
-  float h3 = kInvSqrt12 * xi[14];
+  float h1 = detail::kInvSqrt2 * xi[12];
+  float h2 = detail::kInvSqrt6 * xi[13];
+  float h3 = detail::kInvSqrt12 * xi[14];
   algebra[0] = h1 + h2 + h3;
   algebra[5] = -h1 + h2 + h3;
   algebra[10] = -2.f * h2 + h3;
@@ -365,16 +385,16 @@ __device__ inline void SL4Vee(const float *algebra, float *xi) {
   for (int k = 0; k < 6; ++k) {
     float u = algebra[kUpper[k]];
     float l = algebra[kLower[k]];
-    xi[k] = kInvSqrt2 * (u - l);
-    xi[k + 6] = kInvSqrt2 * (u + l);
+    xi[k] = detail::kInvSqrt2 * (u - l);
+    xi[k + 6] = detail::kInvSqrt2 * (u + l);
   }
   // Invert the diagonal basis: H = [h1 h2 h3] * [H₁; H₂; H₃].
   // xi[12] = ⟨H, H₁⟩ = (1/√2)(A[0,0] − A[1,1])
   // xi[13] = ⟨H, H₂⟩ = (1/√6)(A[0,0] + A[1,1] − 2 A[2,2])
   // xi[14] = ⟨H, H₃⟩ = (1/√12)(A[0,0] + A[1,1] + A[2,2] − 3 A[3,3])
-  xi[12] = kInvSqrt2 * (algebra[0] - algebra[5]);
-  xi[13] = kInvSqrt6 * (algebra[0] + algebra[5] - 2.f * algebra[10]);
-  xi[14] = kInvSqrt12 * (algebra[0] + algebra[5] + algebra[10] - 3.f * algebra[15]);
+  xi[12] = detail::kInvSqrt2 * (algebra[0] - algebra[5]);
+  xi[13] = detail::kInvSqrt6 * (algebra[0] + algebra[5] - 2.f * algebra[10]);
+  xi[14] = detail::kInvSqrt12 * (algebra[0] + algebra[5] + algebra[10] - 3.f * algebra[15]);
 }
 
 // ============================================================================
@@ -394,6 +414,8 @@ __device__ inline void SL4Vee(const float *algebra, float *xi) {
 // The Horner form reduces register pressure compared to maintaining separate
 // accumulator and power arrays (48 vs 64 floats of live state).
 // ============================================================================
+
+namespace detail {
 
 /**
  * @brief The matrix exponential exp(A) of a 4 x 4 matrix, by scaling and squaring.
@@ -476,7 +498,9 @@ __device__ inline bool Mat4Sqrt(const float *matrix, float *root) {
   float Y[16], Z[16], Yi[16], Zi[16];
   Mat4Copy(matrix, Y);
 #pragma unroll
-  for (int i = 0; i < 16; ++i) Z[i] = Mat4IsDiagonalIndex(i) ? 1.f : 0.f;
+  for (int i = 0; i < 16; ++i) {
+    Z[i] = Mat4IsDiagonalIndex(i) ? 1.f : 0.f;
+  }
   bool failed = false, converged = false;
   for (int it = 0; it < 32 && !converged; ++it) {
     if (!Mat4Inverse(Y, Yi) || !Mat4Inverse(Z, Zi)) {
@@ -494,12 +518,16 @@ __device__ inline bool Mat4Sqrt(const float *matrix, float *root) {
     }
     converged = sqrtf(diff_sq) < 1e-6f;
     failed = !isfinite(diff_sq);
-    if (failed) break;
+    if (failed) {
+      break;
+    }
   }
   if (failed) {
     const float nan = __int_as_float(0x7fc00000);
 #pragma unroll
-    for (int i = 0; i < 16; ++i) root[i] = nan;
+    for (int i = 0; i < 16; ++i) {
+      root[i] = nan;
+    }
     return false;
   }
   Mat4Copy(Y, root);
@@ -533,14 +561,18 @@ __device__ inline bool Mat4Log(const float *matrix, float *logarithm) {
   if (!ok) {
     const float nan = __int_as_float(0x7fc00000);
 #pragma unroll
-    for (int i = 0; i < 16; ++i) logarithm[i] = nan;
+    for (int i = 0; i < 16; ++i) {
+      logarithm[i] = nan;
+    }
     return false;
   }
 
   // B ← B − I  (reuse B as the deviation from identity)
 #pragma unroll
   for (int i = 0; i < 16; ++i) {
-    if (Mat4IsDiagonalIndex(i)) B[i] -= 1.f;
+    if (Mat4IsDiagonalIndex(i)) {
+      B[i] -= 1.f;
+    }
   }
 
   // Horner evaluation of P(B) = sum_{k=0}^{N-1} c_k B^k
@@ -576,6 +608,8 @@ __device__ inline bool Mat4Log(const float *matrix, float *logarithm) {
   return true;
 }
 
+}  // namespace detail
+
 // ============================================================================
 // SL(4) Group Operations
 // ============================================================================
@@ -590,7 +624,7 @@ __device__ inline bool Mat4Log(const float *matrix, float *logarithm) {
  * @param matrix [in,out] 16 floats: M, contiguous row-major 4 x 4.
  */
 __device__ inline void SL4Project(float *matrix) {
-  float d = Mat4Determinant(matrix);
+  float d = detail::Mat4Determinant(matrix);
   if (!(d > 0.f) || !isfinite(d)) {
     return;
   }
@@ -613,7 +647,7 @@ __device__ inline void SL4Project(float *matrix) {
 __device__ inline void SL4Exp(const float *xi, float *T) {
   float H[16];
   SL4Hat(xi, H);
-  Mat4Exp(H, T);
+  detail::Mat4Exp(H, T);
   SL4Project(T);
 }
 
@@ -631,10 +665,12 @@ __device__ inline void SL4Exp(const float *xi, float *T) {
  */
 __device__ inline bool SL4Log(const float *T, float *xi) {
   float L[16];
-  const bool ok = Mat4Log(T, L);
+  const bool ok = detail::Mat4Log(T, L);
   SL4Vee(L, xi);
   return ok;
 }
+
+namespace detail {
 
 /**
  * @brief One column of the SL(4) adjoint Ad(T): Vee(T E_j T⁻¹), E_j the j-th basis matrix.
@@ -656,7 +692,9 @@ __device__ inline void SL4AdjointColumn(const float *T, const float *T_inverse, 
   const int nnz = SL4BasisColumnSupport(basis_index, rows, vals);
   float X[16];
 #pragma unroll
-  for (int k = 0; k < 16; ++k) X[k] = 0.f;
+  for (int k = 0; k < 16; ++k) {
+    X[k] = 0.f;
+  }
   for (int e = 0; e < nnz; ++e) {
     const int p = rows[e] >> 2, q = rows[e] & 3;
     const float v = vals[e];
@@ -665,11 +703,15 @@ __device__ inline void SL4AdjointColumn(const float *T, const float *T_inverse, 
     for (int i = 0; i < 4; ++i) {
       const float a = v * T[i * 4 + p];
 #pragma unroll
-      for (int l = 0; l < 4; ++l) X[i * 4 + l] += a * T_inverse[q * 4 + l];
+      for (int l = 0; l < 4; ++l) {
+        X[i * 4 + l] += a * T_inverse[q * 4 + l];
+      }
     }
   }
   SL4Vee(X, column);
 }
+
+}  // namespace detail
 
 }  // namespace lie
 }  // namespace cunlsdx

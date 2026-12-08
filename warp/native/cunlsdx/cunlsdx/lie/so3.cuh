@@ -32,6 +32,8 @@
 namespace cunlsdx {
 namespace lie {
 
+namespace detail {
+
 /**
  * @brief The coefficients h = (a/2) cot(a/2) and (1 - h) / a of an angle a, accurate in float32.
  *
@@ -161,6 +163,8 @@ __device__ __forceinline__ void SO3Coefficients(float theta, float *sin_over_the
   }
 }
 
+}  // namespace detail
+
 /**
  * @brief The rotation R = Exp(φ) of a rotation vector (Rodrigues' formula).
  *
@@ -176,9 +180,9 @@ __device__ __forceinline__ void SO3Coefficients(float theta, float *sin_over_the
 __device__ __forceinline__ void SO3Exp(const float *phi, float *rotation, const size_t pitch) {
   const float theta = norm3df(phi[0], phi[1], phi[2]);
   float a, b, c;
-  SO3Coefficients(theta, &a, &b, &c);
+  detail::SO3Coefficients(theta, &a, &b, &c);
   // I + a [phi]x + b [phi]x² = (1 - b θ²) I + a [phi]x + b phi phi^T
-  RodriguesMatrix(phi, 1.f - b * theta * theta, a, b, 1, rotation, pitch);
+  detail::RodriguesMatrix(phi, 1.f - b * theta * theta, a, b, 1, rotation, pitch);
 }
 
 /**
@@ -196,9 +200,9 @@ __device__ __forceinline__ void SO3LeftJacobian(const float *phi, float *jacobia
                                                 const size_t pitch) {
   const float theta = norm3df(phi[0], phi[1], phi[2]);
   float a, b, c;
-  SO3Coefficients(theta, &a, &b, &c);
+  detail::SO3Coefficients(theta, &a, &b, &c);
   // I + b [phi]x + c [phi]x² = (1 - c θ²) I + b [phi]x + c phi phi^T, 1 - c θ² = a
-  RodriguesMatrix(phi, a, b, c, 0.5, jacobian, pitch);
+  detail::RodriguesMatrix(phi, a, b, c, 0.5, jacobian, pitch);
 }
 
 /**
@@ -220,10 +224,12 @@ __device__ __forceinline__ void SO3LeftJacobianInverse(const float *phi, float *
   // I - [phi]x / 2 + k [phi]x², k = (1 - h) / θ² with h = (θ/2) cot(θ/2);
   // HalfCotCoefficients gives h and (1 - h) / θ without cancellation.
   float h, rest;
-  HalfCotCoefficients(theta, &h, &rest);
+  detail::HalfCotCoefficients(theta, &h, &rest);
   const float k = theta > 0.f ? rest / theta : 1.f / 12.f;
-  RodriguesMatrix(phi, h, -0.5f, k, -0.5, jacobian_inverse, pitch);
+  detail::RodriguesMatrix(phi, h, -0.5f, k, -0.5, jacobian_inverse, pitch);
 }
+
+namespace detail {
 
 /**
  * @brief The two scalar coefficients of J_l⁻¹(φ) = h I - [φ]ₓ / 2 + k φ φᵀ of SO(3).
@@ -275,6 +281,8 @@ __device__ __forceinline__ void SO3LeftJacobianInverseRow(const float *phi,
   row[2] = (r == 2 ? h : 0.f) - 0.5f * s2 + k * pr * phi[2];
 }
 
+}  // namespace detail
+
 /**
  * @brief The rotation vector φ = Log(R) of a rotation matrix, accurate at every angle in float32.
  *
@@ -321,8 +329,12 @@ __device__ __forceinline__ void SO3Log(const float *rotation_matrix, const size_
     const float b11 = rotation_matrix[rotation_pitch + 1] - cos_theta;
     const float b22 = rotation_matrix[2 * rotation_pitch + 2] - cos_theta;
     int best = 0;
-    if (b11 > b00 && b11 >= b22) best = 1;
-    if (b22 > b00 && b22 > b11) best = 2;
+    if (b11 > b00 && b11 >= b22) {
+      best = 1;
+    }
+    if (b22 > b00 && b22 > b11) {
+      best = 2;
+    }
     auto sym = [&](int r, int c) {
       return 0.5f * (rotation_matrix[r * rotation_pitch + c] +
                      rotation_matrix[c * rotation_pitch + r]) -
@@ -332,7 +344,9 @@ __device__ __forceinline__ void SO3Log(const float *rotation_matrix, const size_
     const float sq = n0 * n0 + n1 * n1 + n2 * n2;
     if (sq > 0.0f) {
       float scale = theta * rsqrtf(sq);
-      if (n0 * v0 + n1 * v1 + n2 * v2 < 0.f) scale = -scale;
+      if (n0 * v0 + n1 * v1 + n2 * v2 < 0.f) {
+        scale = -scale;
+      }
       phi[0] = n0 * scale;
       phi[1] = n1 * scale;
       phi[2] = n2 * scale;
@@ -346,6 +360,8 @@ __device__ __forceinline__ void SO3Log(const float *rotation_matrix, const size_
   phi[1] = k * v1;
   phi[2] = k * v2;
 }
+
+namespace detail {
 
 /**
  * @brief The 3 x 3 matrix product left * right.
@@ -379,7 +395,9 @@ __device__ __forceinline__ void Mat3Mul(const float *left, const float *right, f
  */
 __device__ __forceinline__ void Mat3ScaleAdd(const float *addend, float scale, float *accumulator) {
 #pragma unroll
-  for (int i = 0; i < 9; i++) accumulator[i] += scale * addend[i];
+  for (int i = 0; i < 9; i++) {
+    accumulator[i] += scale * addend[i];
+  }
 }
 
 /**
@@ -459,6 +477,8 @@ __device__ inline bool Mat3Inverse(const float *__restrict__ matrix, float *__re
   inverse[8] = (M[0] * M[4] - M[1] * M[3]) * inv_det;
   return true;
 }
+
+}  // namespace detail
 
 }  // namespace lie
 }  // namespace cunlsdx

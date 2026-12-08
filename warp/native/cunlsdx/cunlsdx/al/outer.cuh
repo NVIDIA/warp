@@ -58,7 +58,9 @@ namespace al {
  * @return The violation, >= 0 (or +inf).
  */
 __device__ inline float RowViolation(float constraint_value, bool is_inequality) {
-  if (isnan(constraint_value)) return __int_as_float(0x7f800000);  // +inf (NVRTC: no INFINITY)
+  if (isnan(constraint_value)) {
+    return __int_as_float(0x7f800000);  // +inf (NVRTC: no INFINITY)
+  }
   return is_inequality ? fmaxf(constraint_value, 0.f) : fabsf(constraint_value);
 }
 
@@ -146,7 +148,9 @@ __device__ inline float UpdateRow(float constraint_value, bool is_inequality, fl
                                   bool update_multiplier, float &multiplier) {
   if (update_multiplier && isfinite(constraint_value)) {
     const float updated = NextMultiplier(multiplier, penalty, constraint_value, is_inequality);
-    if (isfinite(updated)) multiplier = updated;
+    if (isfinite(updated)) {
+      multiplier = updated;
+    }
   }
   return RowViolation(constraint_value, is_inequality);
 }

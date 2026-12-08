@@ -32,11 +32,11 @@
  * [A_i × p_r, -A_i | A_i Rᵀ]: columns 0-2 rotation, 3-5 translation, 6-8 the point. The
  * rotation columns scale with the depth p_r, not with the distance from the world origin
  * (P - t is formed first, so far-away scenes keep their precision).
+ *
+ * One factor per call (ProjectionLinearize), any thread mapping.
  */
 
 #pragma once
-
-#include "cunlsdx/core/items.h"
 
 namespace cunlsdx {
 namespace factor {
@@ -44,7 +44,7 @@ namespace factor {
 namespace detail {
 namespace projection {
 
-// Internal helpers of ProjectionItem (the math is in the file comment).
+// Internal helpers of ProjectionLinearize (the math is in the file comment).
 
 /**
  * @brief Internal: the point in the rig frame p_r = Rᵀ (P - t) and in the camera frame
@@ -64,17 +64,21 @@ __device__ __forceinline__ void RigAndCameraPoint(const float *__restrict__ worl
   const float d0 = point_world[0] - world_from_rig[3], d1 = point_world[1] - world_from_rig[7],
               d2 = point_world[2] - world_from_rig[11];
 #pragma unroll
-  for (int j = 0; j < 3; ++j)
+  for (int j = 0; j < 3; ++j) {
     point_rig[j] = world_from_rig[j] * d0 + world_from_rig[4 + j] * d1 + world_from_rig[8 + j] * d2;
+  }
   if (camera_from_rig != nullptr) {
 #pragma unroll
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 3; ++i) {
       point_camera[i] = camera_from_rig[i * 4 + 3] + camera_from_rig[i * 4] * point_rig[0] +
                         camera_from_rig[i * 4 + 1] * point_rig[1] +
                         camera_from_rig[i * 4 + 2] * point_rig[2];
+    }
   } else {
 #pragma unroll
-    for (int i = 0; i < 3; ++i) point_camera[i] = point_rig[i];
+    for (int i = 0; i < 3; ++i) {
+      point_camera[i] = point_rig[i];
+    }
   }
 }
 
@@ -120,9 +124,10 @@ __device__ __forceinline__ void ProjectionJacobian(const float *__restrict__ wor
     pose_jacobian[i][5] = -a[2];
     if (point_jacobian != nullptr) {
 #pragma unroll
-      for (int j = 0; j < 3; ++j)
+      for (int j = 0; j < 3; ++j) {
         point_jacobian[i][j] = a[0] * world_from_rig[j * 4] + a[1] * world_from_rig[j * 4 + 1] +
                                a[2] * world_from_rig[j * 4 + 2];
+      }
     }
   }
 }
@@ -131,100 +136,80 @@ __device__ __forceinline__ void ProjectionJacobian(const float *__restrict__ wor
 }  // namespace detail
 
 /**
- * @brief Pinhole projection residual r = p_c.xy / p_c.z - observation (2 rows) of item `item`
- * and its row-major Jacobian: 2 x 9 with a point state (bundle adjustment), 2 x 6 with a fixed
- * world point (PnP).
+ * @brief Pinhole projection residual r = p_c.xy / p_c.z - observation (2 rows) of one factor and
+ * its row-major Jacobian: 2 x 9 when the point is a state (bundle adjustment), 2 x 6 when it is
+ * fixed (PnP).
  *
  * The math is in the file comment. A point with p_c.z < z_threshold (behind or too close to the
- * camera) gives a zero residual and a zero Jacobian, so it does not pull the solve. Nothing is
- * written when `items.residuals` is nullptr (the Jacobian needs the residual pass); the
- * Jacobian is skipped when `items.jacobians` is nullptr. One thread per item.
+ * camera) gives a zero residual and a zero Jacobian, so it does not pull the solve.
  *
- * @tparam kPointState true (bundle adjustment): states pose, point; the point is a state.
- *         false (PnP): one pose state; the point comes from `points_world`.
- * @param items [in,out] The batch (FactorItems layout). States: the world_from_rig pose
- *        state_pointers[B item] (row-major 4 x 4, 16 floats) and, with kPointState, the point
- *        state_pointers[2 item + 1] (3 floats), B = 2 or 1. Writes residuals[2 item, +2) and
- *        the row-major 2 x 9 (or 2 x 6) block at jacobians[18 item] (or [12 item]).
- * @param item [in] The item to evaluate, in [0, items.num_items).
- * @param observations [in] 2 floats per factor: the observation in normalized image
- *        coordinates.
- * @param points_world [in] 3 floats per factor: the world point (PnP); unused (may be nullptr)
- *        with kPointState.
- * @param camera_from_rig [in] 16 floats per factor: a row-major 4 x 4 camera_from_rig pose; or
- *        nullptr for the identity (camera = rig).
+ * @tparam kPointState true (bundle adjustment): the point is a state, and the Jacobian has its 3
+ *         columns after the pose's 6. false (PnP): the point is fixed; 6 columns.
+ * @param world_from_rig [in] 16 floats, row-major 4 x 4 (rows 0..2 read): the pose state T.
+ * @param point_world [in] 3 floats: the world point P (a state with kPointState).
+ * @param camera_from_rig [in] 16 floats, row-major 4 x 4: the camera_from_rig pose E; or nullptr
+ *        for the identity (camera = rig).
+ * @param observation [in] 2 floats: the observation in normalized image coordinates.
  * @param z_threshold [in] The smallest camera-frame depth p_c.z of a valid projection (e.g.
  *        1e-3, in the units of the points).
+ * @param residual [out] 2 floats (must not be nullptr).
+ * @param jacobian [out] 2 x 9 (kPointState) or 2 x 6 floats, row-major; or nullptr to skip it.
  */
 template <bool kPointState>
-__device__ __forceinline__ void ProjectionItem(const FactorItems &items, int item,
-                                               const float *observations, const float *points_world,
-                                               const float *camera_from_rig, float z_threshold) {
+__device__ __forceinline__ void ProjectionLinearize(const float *world_from_rig,
+                                                    const float *point_world,
+                                                    const float *camera_from_rig,
+                                                    const float *observation, float z_threshold,
+                                                    float *residual, float *jacobian) {
   using namespace detail::projection;
-  // Offsets in size_t: 16 * factor overflows int from 2^27 factors.
-  const size_t factor = static_cast<size_t>(items.Factor(item));
-  const size_t item_index = static_cast<size_t>(item);
-  float const *const *state_pointers = items.state_pointers;
-  float *residuals = items.residuals;
-  float *jacobians = items.jacobians;
-
-  constexpr int kResidualDim = 2;
   constexpr int kJacobianCols = kPointState ? 9 : 6;
-  constexpr int kStates = kPointState ? 2 : 1;
 
-  if (residuals == nullptr) return;
   // Plain loads (no __restrict__ here): in an inlined function the qualifier turns these into
   // read-only-cache loads, which measured slower for PnP than the original kernel's plain loads.
-  const float *rig = state_pointers[item_index * kStates];
-  float P[3];
-  if constexpr (kPointState) {
-    const float *pt = state_pointers[item_index * kStates + 1];
-    P[0] = pt[0];
-    P[1] = pt[1];
-    P[2] = pt[2];
-  } else {
-    const float *Pw = points_world + 3 * factor;
-    P[0] = Pw[0];
-    P[1] = Pw[1];
-    P[2] = Pw[2];
-  }
+  const float P[3] = {point_world[0], point_world[1], point_world[2]};
   float T[12];  // world_from_rig, rows 0..2
 #pragma unroll
-  for (int i = 0; i < 12; i++) T[i] = rig[i];
-  const float *E = camera_from_rig != nullptr ? camera_from_rig + 16 * factor : nullptr;
+  for (int i = 0; i < 12; i++) {
+    T[i] = world_from_rig[i];
+  }
 
   float p_r[3], p_c[3];
-  RigAndCameraPoint(T, E, P, p_r, p_c);
-  float *res_ptr = residuals + item_index * kResidualDim;
+  RigAndCameraPoint(T, camera_from_rig, P, p_r, p_c);
   const bool valid = p_c[2] >= z_threshold;
   float inv_z = 0.0f;
   if (!valid) {
-    res_ptr[0] = 0.0f;
-    res_ptr[1] = 0.0f;
+    residual[0] = 0.0f;
+    residual[1] = 0.0f;
   } else {
     inv_z = __frcp_rn(p_c[2]);
-    const float *obs = observations + 2 * factor;
-    res_ptr[0] = p_c[0] * inv_z - obs[0];
-    res_ptr[1] = p_c[1] * inv_z - obs[1];
+    residual[0] = p_c[0] * inv_z - observation[0];
+    residual[1] = p_c[1] * inv_z - observation[1];
   }
 
-  if (jacobians == nullptr) return;
-  constexpr int kJacobianBlockSize = kResidualDim * kJacobianCols;
-  float *jac_ptr = jacobians + item_index * kJacobianBlockSize;
-  if (!valid) {
-#pragma unroll
-    for (int i = 0; i < kJacobianBlockSize; i++) jac_ptr[i] = 0.0f;
+  if (jacobian == nullptr) {
     return;
   }
+  if (!valid) {
+#pragma unroll
+    for (int i = 0; i < 2 * kJacobianCols; i++) {
+      jacobian[i] = 0.0f;
+    }
+    return;
+  }
+
   float J_pose[2][6], J_point[2][3];
-  ProjectionJacobian(T, E, p_r, p_c, inv_z, J_pose, kPointState ? J_point : nullptr);
+  ProjectionJacobian(T, camera_from_rig, p_r, p_c, inv_z, J_pose, kPointState ? J_point : nullptr);
 #pragma unroll
-  for (int i = 0; i < kResidualDim; i++) {
+  for (int i = 0; i < 2; i++) {
 #pragma unroll
-    for (int j = 0; j < 6; j++) jac_ptr[i * kJacobianCols + j] = J_pose[i][j];
+    for (int j = 0; j < 6; j++) {
+      jacobian[i * kJacobianCols + j] = J_pose[i][j];
+    }
     if constexpr (kPointState) {
 #pragma unroll
-      for (int j = 0; j < 3; j++) jac_ptr[i * kJacobianCols + 6 + j] = J_point[i][j];
+      for (int j = 0; j < 3; j++) {
+        jacobian[i * kJacobianCols + 6 + j] = J_point[i][j];
+      }
     }
   }
 }

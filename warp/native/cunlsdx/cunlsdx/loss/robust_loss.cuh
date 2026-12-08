@@ -70,7 +70,9 @@ struct Huber {
    */
   __device__ LossValue operator()(float s) const {
     const float delta_squared = delta * delta;
-    if (s <= delta_squared) return {s, 1.0f, 0.0f};
+    if (s <= delta_squared) {
+      return {s, 1.0f, 0.0f};
+    }
     const float norm = sqrtf(s);
     LossValue v;
     v.value = 2.0 * delta * norm - delta_squared;
@@ -167,7 +169,9 @@ struct Tolerant {
    */
   __device__ LossValue operator()(float s) const {
     const float x = (s - a) / b;
-    if (x > kLog2Pow53) return {s - a - c, 1.0f, 0.0f};
+    if (x > kLog2Pow53) {
+      return {s - a - c, 1.0f, 0.0f};
+    }
     const float e_x = expf(x);
     const float one_plus_e_x = 1.0f + e_x;
     return {b * logf(one_plus_e_x) - c, fmaxf(kMinWeight, e_x / one_plus_e_x),
@@ -190,7 +194,9 @@ struct Tukey {
    * @return ρ(s), ρ'(s), ρ''(s).
    */
   __device__ LossValue operator()(float s) const {
-    if (s > a_squared) return {a_squared / 3.0f, 0.0f, 0.0f};
+    if (s > a_squared) {
+      return {a_squared / 3.0f, 0.0f, 0.0f};
+    }
     const float t = 1.0f - s / a_squared;
     const float t_squared = t * t;
     return {(a_squared / 3.0f) * (1.0f - t_squared * t), t_squared, -2.0f / a_squared * t};
@@ -209,7 +215,9 @@ struct Tukey {
  * @return α; 0 when the correction does not apply (s = 0 or ρ'' <= 0).
  */
 __device__ __forceinline__ float TriggsJacobianAlpha(float squared_norm, const LossValue &loss) {
-  if ((squared_norm == 0.0f) || (loss.second_derivative <= 0.0f)) return 0.0f;
+  if ((squared_norm == 0.0f) || (loss.second_derivative <= 0.0f)) {
+    return 0.0f;
+  }
   const float d = 1.0f + 2.0f * squared_norm * loss.second_derivative / loss.derivative;
   return (1.0f - sqrtf(d)) / squared_norm;
 }
@@ -224,7 +232,9 @@ __device__ __forceinline__ float TriggsJacobianAlpha(float squared_norm, const L
  */
 __device__ __forceinline__ float TriggsResidualScale(float squared_norm, const LossValue &loss) {
   const float sqrt_derivative = sqrtf(loss.derivative);
-  if ((squared_norm == 0.0f) || (loss.second_derivative <= 0.0f)) return sqrt_derivative;
+  if ((squared_norm == 0.0f) || (loss.second_derivative <= 0.0f)) {
+    return sqrt_derivative;
+  }
   const float d = 1.0f + 2.0f * squared_norm * loss.second_derivative / loss.derivative;
   return sqrt_derivative / sqrtf(d);
 }
@@ -236,7 +246,7 @@ __device__ __forceinline__ float TriggsResidualScale(float squared_norm, const L
  * residuals ← TriggsResidualScale · r.
  *
  * Call it after evaluating the block and before its normal-equation terms
- * (normal::AccumulateItem*). With Trivial the block is unchanged.
+ * (normal::AddToNormalEquations*). With Trivial the block is unchanged.
  *
  * @tparam Loss A loss functor (Huber, Cauchy, ...): LossValue operator()(float s).
  * @param loss [in] The loss.
@@ -251,7 +261,9 @@ template <typename Loss>
 __device__ inline LossValue ApplyLoss(const Loss &loss, float *residuals, float *jacobian,
                                       int num_residuals, int num_columns) {
   float s = 0.f;
-  for (int i = 0; i < num_residuals; ++i) s += residuals[i] * residuals[i];
+  for (int i = 0; i < num_residuals; ++i) {
+    s += residuals[i] * residuals[i];
+  }
   const LossValue v = loss(s);
   const float alpha = TriggsJacobianAlpha(s, v), weight = sqrtf(v.derivative);
   if (jacobian != nullptr && (alpha != 0.f || weight != 1.f)) {  // Huber inside its knee: as is
@@ -268,7 +280,9 @@ __device__ inline LossValue ApplyLoss(const Loss &loss, float *residuals, float 
   }
   const float scale = TriggsResidualScale(s, v);
   if (scale != 1.f) {
-    for (int i = 0; i < num_residuals; ++i) residuals[i] *= scale;
+    for (int i = 0; i < num_residuals; ++i) {
+      residuals[i] *= scale;
+    }
   }
   return v;
 }
@@ -282,7 +296,9 @@ __device__ inline LossValue ApplyLoss(const Loss &loss, float *residuals, float 
 __device__ inline LossValue ApplyLoss(const Trivial &, float *residuals, float *, int num_residuals,
                                       int) {
   float s = 0.f;
-  for (int i = 0; i < num_residuals; ++i) s += residuals[i] * residuals[i];
+  for (int i = 0; i < num_residuals; ++i) {
+    s += residuals[i] * residuals[i];
+  }
   return {s, 1.f, 0.f};
 }
 

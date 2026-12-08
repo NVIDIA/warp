@@ -147,7 +147,7 @@ def test_se3_pose_graph(test, device):
             result = ls.Solver(method=method, max_iterations=30).solve(problem)
             test.assertLess(result.final_cost.numpy().max(), 1e-3)
             reason = result.reason.numpy()
-            test.assertTrue(((reason >= 2) & (reason <= 5)).all())  # every environment converged
+            test.assertTrue(ls.Termination.is_converged(reason).all())  # every environment converged
             test.assertLess(np.abs(poses.numpy() - truth)[:, :, :3, 3].max(), 0.1)
 
 
@@ -215,7 +215,7 @@ def test_se3_transform_storage(test, device):
         problem.add_between(x, wp.array(measured.astype(np.float32), dtype=dtype, device=device), pairs)
         result = ls.Solver(max_iterations=40).solve(problem)
         reason = result.reason.numpy()
-        test.assertTrue(((reason >= 2) & (reason <= 5)).all(), dtype)
+        test.assertTrue(ls.Termination.is_converged(reason).all(), dtype)
         solved[dtype] = poses.numpy()
     transforms = solved[wp.transform]
     test.assertLess(np.abs(_to_matrices(transforms) - solved[wp.mat44]).max(), 1e-4)
@@ -242,7 +242,7 @@ def test_se3_transform_custom_factor(test, device):
     x = problem.add_states(poses, ls.Manifold.SE3)
     problem.add_custom(
         transformed_point,
-        (x, 0),
+        x[0],
         data=tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b)),
     )
     ls.Solver(max_iterations=40).solve(problem)
@@ -345,7 +345,7 @@ def test_custom_point_to_point(test, device):
         poses = wp.array(init[:, None].astype(np.float32), dtype=wp.mat44, device=device)
         problem = ls.Problem(E)
         x = problem.add_states(poses, ls.Manifold.SE3)
-        problem.add_custom(point_to_point, (x, 0), data=(a, b), jacobian=jacobian)
+        problem.add_custom(point_to_point, x[0], data=(a, b), jacobian=jacobian)
         result = ls.Solver(max_iterations=30).solve(problem)
         test.assertLess(result.final_cost.numpy().max(), 1e-8, name)
         solutions[name] = poses.numpy()[:, 0]
@@ -401,7 +401,7 @@ def test_custom_factor_with_huber(test, device):
     poses = wp.array(np.tile(np.eye(4), (E, 1, 1, 1)).astype(np.float32), dtype=wp.mat44, device=device)
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
-    problem.add_custom(point_to_point, (x, 0), data=(a, b), loss=ls.RobustLoss("cauchy", 0.1))
+    problem.add_custom(point_to_point, x[0], data=(a, b), loss=ls.RobustLoss("cauchy", 0.1))
     ls.Solver(max_iterations=60).solve(problem)
     test.assertLess(np.abs(poses.numpy()[:, 0] - truth)[:, :3, 3].max(), 0.05)
 
@@ -454,7 +454,7 @@ def test_constraint_equality_sphere(test, device):
     expected = targets / np.linalg.norm(targets, axis=1, keepdims=True)
     for jacobian in (None, on_unit_sphere_jacobian):
         problem, s, x = _point_problem(device, targets)
-        problem.add_constraint(on_unit_sphere, (s, 0), kind="equality", jacobian=jacobian)
+        problem.add_constraint(on_unit_sphere, s[0], kind="equality", jacobian=jacobian)
         result = ls.ConstrainedSolver(constraint_tolerance=1e-5).solve(problem)
         test.assertTrue((result.status.numpy() == 1).all())
         test.assertLess(result.violation.numpy().max(), 1e-5)
@@ -472,7 +472,7 @@ def test_constraint_tight_tolerance_keeps_multipliers(test, device):
     rng = np.random.default_rng(14)
     targets = rng.normal(size=(256, 3)) * 2.0
     problem, s, _ = _point_problem(device, targets)
-    problem.add_constraint(on_unit_sphere, (s, 0), jacobian=on_unit_sphere_jacobian)
+    problem.add_constraint(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian)
     solver = ls.ConstrainedSolver(constraint_tolerance=1e-5)
     result = solver.solve(problem)
     test.assertTrue((result.status.numpy() == 1).all())
@@ -492,7 +492,7 @@ def test_constraint_inequality_half_space(test, device):
     b = np.where(np.arange(E) % 2 == 0, targets[:, 2] - 0.5, targets[:, 2] + 0.5)  # even: active
     plane = np.concatenate([np.tile(normal, (E, 1)), b[:, None]], axis=1)[:, None].astype(np.float32)
     problem, s, x = _point_problem(device, targets)
-    problem.add_constraint(below_plane, (s, 0), wp.array(plane, dtype=wp.vec4, device=device), kind="inequality")
+    problem.add_constraint(below_plane, s[0], wp.array(plane, dtype=wp.vec4, device=device), kind="inequality")
     result = ls.ConstrainedSolver().solve(problem)
     expected = targets.copy()
     expected[::2, 2] = b[::2]  # projected onto the plane
@@ -510,7 +510,7 @@ def test_constraint_on_a_lie_group_state(test, device):
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
     problem.add_prior(x, wp.array(targets[:, None].astype(np.float32), dtype=wp.mat44, device=device))
-    problem.add_constraint(pose_on_ground, (x, 0))
+    problem.add_constraint(pose_on_ground, x[0])
     with test.assertRaises(ValueError):  # constraints need the constrained solver
         ls.Solver().solve(problem)
     result = ls.ConstrainedSolver().solve(problem)
@@ -569,7 +569,7 @@ def test_box_bounds_hold_a_coupled_component(test, device):
     problem = ls.Problem(E)
     s = problem.add_states(p, ls.Manifold.VECTOR, upper=[0.2, np.inf])
     problem.add_prior(s, wp.zeros((E, 1), dtype=wp.vec2, device=device))
-    problem.add_custom(sum_to_two, (s, 0))
+    problem.add_custom(sum_to_two, s[0])
     ls.Solver(max_iterations=50).solve(problem)
     test.assertLess(np.abs(p.numpy()[:, 0] - [0.2, 180.0 / 101.0]).max(), 1e-4)
     with test.assertRaises(ValueError):  # Lie groups take constraints, not box bounds
@@ -603,7 +603,7 @@ def test_shared_data(test, device):
         x = wp.zeros((E, 1), dtype=wp.vec3, device=device)
         problem = ls.Problem(E)
         s = problem.add_states(x, ls.Manifold.VECTOR)
-        problem.add_custom(offset_from, (s, 0), data, jacobian=offset_from_jacobian)
+        problem.add_custom(offset_from, s[0], data, jacobian=offset_from_jacobian)
         ls.Solver(method="gauss_newton").solve(problem)  # linear, analytic Jacobian: one exact step
         results.append(x.numpy()[:, 0])
     test.assertLess(np.abs(results[0] - anchors.mean(axis=0)).max(), 1e-5)
@@ -620,6 +620,30 @@ class Anchor:
 def weighted_offset(p: wp.vec3, anchor: Anchor, scale: float, shift: wp.vec3) -> wp.vec3:
     """Return scale * weight * (p - position - shift): three data arrays of three dtypes."""
     return scale * anchor.weight * (p - anchor.position - shift)
+
+
+def test_single_state_batch_and_slots(test, device):
+    """One-state batches, slots and the convergence report.
+
+    A 1D state array is one state per environment, solved in place; batch[0] is the slot
+    (batch, 0); SolveResult.converged() reads the Termination codes.
+    """
+    rng = np.random.default_rng(12)
+    E, F = 16, 5
+    anchors = wp.array(rng.normal(size=(F, 3)).astype(np.float32), dtype=wp.vec3, device=device)
+    solutions = []
+    for one_dimensional in (True, False):
+        x = wp.zeros(E if one_dimensional else (E, 1), dtype=wp.vec3, device=device)
+        problem = ls.Problem(E)
+        s = problem.add_states(x, ls.Manifold.VECTOR)
+        slot = s[0] if one_dimensional else (s, 0)
+        problem.add_custom(offset_from, slot, anchors, jacobian=offset_from_jacobian)
+        result = ls.Solver(method="gauss_newton").solve(problem)  # linear: one exact step
+        test.assertTrue(result.converged().all())
+        test.assertTrue(ls.Termination.is_converged(result.reason).all())
+        solutions.append(x.numpy().reshape(E, 3))
+    test.assertLess(np.abs(solutions[0] - solutions[1]).max(), 1e-6)
+    test.assertLess(np.abs(solutions[0] - anchors.numpy().mean(axis=0)).max(), 1e-4)
 
 
 def test_custom_data_arrays(test, device):
@@ -641,7 +665,7 @@ def test_custom_data_arrays(test, device):
     s = problem.add_states(x, ls.Manifold.VECTOR)
     problem.add_custom(
         weighted_offset,
-        (s, 0),
+        s[0],
         data=(
             anchors,  # (factors,): shared
             wp.array(scales, dtype=float, device=device),  # (factors,): shared
@@ -668,19 +692,19 @@ def test_custom_argument_checks(test, device):
     x = problem.add_states(wp.zeros((E, 1), dtype=wp.mat44, device=device), ls.Manifold.SE3)
     anchors = wp.zeros(F, dtype=wp.vec3, device=device)
     with test.assertRaises(TypeError):  # no return type: the residual dimension is unknown
-        problem.add_custom(untyped_offset, (s, 0), data=anchors)
+        problem.add_custom(untyped_offset, s[0], data=anchors)
     with test.assertRaises(ValueError):  # data arrays of different factor counts
-        problem.add_custom(point_to_point, (x, 0), data=(anchors, wp.zeros(F + 1, dtype=wp.vec3, device=device)))
+        problem.add_custom(point_to_point, x[0], data=(anchors, wp.zeros(F + 1, dtype=wp.vec3, device=device)))
     with test.assertRaises(TypeError):  # a NumPy array, not a wp.array
-        problem.add_custom(offset_from, (s, 0), data=np.zeros((F, 3), dtype=np.float32))
+        problem.add_custom(offset_from, s[0], data=np.zeros((F, 3), dtype=np.float32))
     with test.assertRaises(ValueError):  # more than four data arrays
-        problem.add_custom(offset_from, (s, 0), data=(anchors,) * 5)
+        problem.add_custom(offset_from, s[0], data=(anchors,) * 5)
     with test.assertRaises(ValueError):  # an index array whose length is not the factor count
         problem.add_custom(offset_from, (s, [0, 0]), data=anchors)
     with test.assertRaises(TypeError):  # a bare batch, not a (batch, index) slot
         problem.add_custom(offset_from, s, data=anchors)
     with test.assertRaises(TypeError):  # a residual that is not a @wp.func
-        problem.add_custom(lambda p, a: p - a, (s, 0), data=anchors)
+        problem.add_custom(lambda p, a: p - a, s[0], data=anchors)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -742,7 +766,7 @@ def test_custom_manifold_sphere(test, device):
     problem = ls.Problem(E)
     s = problem.add_states(x, SPHERE)
     test.assertEqual(s.tangent, 2)
-    problem.add_custom(distance_to_plane, (s, 0), wp.array(points.astype(np.float32), dtype=wp.vec3, device=device))
+    problem.add_custom(distance_to_plane, s[0], wp.array(points.astype(np.float32), dtype=wp.vec3, device=device))
     ls.Solver(max_iterations=30).solve(problem)
     solved = x.numpy()[:, 0]
     test.assertLess(np.abs(np.linalg.norm(solved, axis=1) - 1.0).max(), 1e-5)  # stays on the sphere
@@ -773,7 +797,7 @@ def test_custom_manifold_quaternion(test, device):
     s = problem.add_states(q, QUATERNION)
     problem.add_custom(
         rotated_point,
-        (s, 0),
+        s[0],
         data=tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b)),
     )
     ls.Solver(max_iterations=40).solve(problem)
@@ -814,7 +838,7 @@ def test_constrained_warm_start(test, device):
     outer = {}
     for warm in (True, False):
         problem, s, _ = _point_problem(device, targets)
-        problem.add_constraint(on_unit_sphere, (s, 0), jacobian=on_unit_sphere_jacobian)
+        problem.add_constraint(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian)
         solver = ls.ConstrainedSolver(warm_start=warm)
         first = solver.solve(problem)
         test.assertTrue((first.status.numpy() == 1).all())
@@ -840,7 +864,7 @@ def test_graph_capture(test, device):
     problem, x, _ = _chain_problem(ls.Manifold.SE3, 8, 6, rng, 0.3, device)
     cases.append((problem, x, ls.Solver(max_iterations=30)))
     problem, _, p = _point_problem(device, targets)
-    problem.add_constraint(on_unit_sphere, (problem.state_batches[0], 0))
+    problem.add_constraint(on_unit_sphere, problem.state_batches[0][0])
     cases.append((problem, p, ls.ConstrainedSolver(constraint_tolerance=1e-5)))
     for problem, states, solver in cases:
         start = wp.clone(states)
@@ -879,6 +903,7 @@ for _name, _func in [
     ("test_box_bounds_clamp_priors", test_box_bounds_clamp_priors),
     ("test_box_bounds_hold_a_coupled_component", test_box_bounds_hold_a_coupled_component),
     ("test_shared_data", test_shared_data),
+    ("test_single_state_batch_and_slots", test_single_state_batch_and_slots),
     ("test_custom_data_arrays", test_custom_data_arrays),
     ("test_custom_argument_checks", test_custom_argument_checks),
     ("test_custom_manifold_sphere", test_custom_manifold_sphere),

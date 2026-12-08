@@ -4,7 +4,10 @@
 """The unconstrained solver (Solver, SolveResult): Levenberg-Marquardt or Gauss-Newton over every
 environment at once, as a pipeline of kernels."""
 
+import enum
 from dataclasses import dataclass
+
+import numpy as np
 
 import warp as wp
 from warp._src.optim.least_squares._build import _mat, _prepare, _vec
@@ -32,6 +35,37 @@ from warp._src.optim.least_squares._problem import Problem
 # ---------------------------------------------------------------------------------------------
 
 
+class Termination(enum.IntEnum):
+    """Why an environment's solve stopped: the values of :attr:`SolveResult.reason` (cuNLSDx's
+    ``step::Termination`` and ``step::Convergence`` codes)."""
+
+    NOT_SOLVED = 0
+    """Left out of the solve (``active``), or never started."""
+    COST_TOLERANCE = 2
+    """Converged: the cost fell below ``cost_tolerance``."""
+    STATE_TOLERANCE = 3
+    """Converged: the step fell below ``state_tolerance``."""
+    RELATIVE_REDUCTION_TOLERANCE = 4
+    """Converged (Levenberg-Marquardt): the predicted reduction fell below ``relative_reduction_tolerance`` of the cost."""
+    NO_COST_DECREASE = 5
+    """Converged (Gauss-Newton): a full step did not lower the cost."""
+    MAX_ITERATIONS = 6
+    """Still iterating at ``max_iterations``."""
+    MAX_REJECTED_STEPS = 7
+    """``max_consecutive_rejected_steps`` steps were rejected in a row."""
+    NON_FINITE_STEP = 8
+    """As ``MAX_REJECTED_STEPS``, with the last step or its cost not finite."""
+    NON_FINITE_COST = 9
+    """Not started: the initial cost was not finite."""
+
+    @staticmethod
+    def is_converged(reason) -> np.ndarray:
+        """Which environments converged (``COST_TOLERANCE`` .. ``NO_COST_DECREASE``), from a NumPy array
+        of reasons (or a ``wp.array``, copied to the host)."""
+        reason = reason.numpy() if isinstance(reason, wp.array) else np.asarray(reason)
+        return (reason >= Termination.COST_TOLERANCE) & (reason <= Termination.NO_COST_DECREASE)
+
+
 @dataclass
 class SolveResult:
     """Per-environment outcome of a solve (CUDA arrays; NumPy copies via ``.numpy()``).
@@ -43,17 +77,18 @@ class SolveResult:
         initial_cost: Cost before the solve.
         final_cost: Cost after it.
         iterations: Iterations each environment ran.
-        reason: Why it stopped (cuNLSDx ``step::Termination`` codes): converged by 2 cost
-            tolerance, 3 state tolerance, 4 relative reduction tolerance (LM) or 5 no cost
-            decrease (GN); 6 still iterating at ``max_iterations``; 7 too many rejected steps in a
-            row, 8 the same with a non-finite step; 9 non-finite initial cost; 0 not solved
-            (left out by ``active``).
+        reason: Why it stopped, a :class:`Termination` code per environment.
     """
 
     initial_cost: wp.array
     final_cost: wp.array
     iterations: wp.array
     reason: wp.array
+
+    def converged(self) -> np.ndarray:
+        """Which environments converged, as a NumPy bool array (copies ``reason`` to the host: not
+        inside a graph capture)."""
+        return Termination.is_converged(self.reason)
 
 
 class _System:
@@ -142,7 +177,7 @@ class Solver:
     Each iteration solves the damped normal equations at the states, linearizes at the trial
     states x ⊞ δ, and takes or rejects the step per environment (cuNLSDx ``step``). The test is
     built to converge below the float32 resolution of the cost: the actual reduction is summed
-    item by item (exact where residuals do not change), and a step whose predicted reduction is
+    factor by factor (exact where residuals do not change), and a step whose predicted reduction is
     below that resolution (about 2e-6 of the cost; near a constrained optimum, where objective and
     constraints balance) is taken iff it lowers the gradient norm |g|, which float32 resolves
     far more finely. A taken step's linearization is the next iteration's.

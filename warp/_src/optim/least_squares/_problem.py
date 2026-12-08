@@ -30,7 +30,11 @@ from warp._src.optim.least_squares._types import CustomManifold, Manifold, Robus
 
 
 class StateBatch:
-    """A batch of states of one kind, ``(environments, states)``; see :meth:`Problem.add_states`."""
+    """A batch of states of one kind, ``(environments, states)``; see :meth:`Problem.add_states`.
+
+    Index it to say which state a factor reads (a *slot*): ``batch[0]``, every factor reads state 0
+    of its environment; ``batch[indices]``, factor ``f`` reads state ``indices[f]``.
+    """
 
     def __init__(
         self,
@@ -65,6 +69,13 @@ class StateBatch:
 
     def kernels(self) -> list[wp.Kernel]:
         return [k for k in (self.plus_kernel, self.hold_kernel, self.accept_kernel) if k is not None]
+
+    def __getitem__(self, index) -> tuple:
+        """The slot ``(batch, index)`` a factor reads: one state index for every factor, or an array of
+        one index per factor."""
+        return (self, index)
+
+    __iter__ = None  # indexing makes slots, not an iterable of states
 
 
 class _FactorBatch:
@@ -193,7 +204,7 @@ class Problem:
         problem = ls.Problem(num_envs=10_000)
         poses = problem.add_states(initial_poses, ls.Manifold.SE3)  # (10000, 1) wp.mat44
         # One factor per point (model_points, observed_points: (10000, 32) wp.vec3), all reading pose 0.
-        problem.add_custom(point_alignment, (poses, 0), data=(model_points, observed_points))
+        problem.add_custom(point_alignment, poses[0], data=(model_points, observed_points))
         result = ls.Solver().solve(problem)
 
     Built-in factors cover the common cases without a residual function, e.g. a pose graph:
@@ -242,7 +253,8 @@ class Problem:
         """Adds a batch of states, ``(environments, states)``, the unknowns. Solves update it in place.
 
         Args:
-            states: 2D CUDA array of the initial states, in the dtype of ``manifold``.
+            states: CUDA array of the initial states, in the dtype of ``manifold``: 2D
+                ``(environments, states)``, or 1D ``(environments,)`` for one state per environment.
             manifold: The kind of the states: a built-in :class:`Manifold` or a :class:`CustomManifold`.
             constant: Indices of states that stay fixed in every environment (e.g. the first pose
                 of a pose graph, which fixes its gauge).
@@ -255,6 +267,8 @@ class Problem:
                 projected into the box); the initial states must lie inside.
         """
         owner = "Problem.add_states"
+        if isinstance(states, wp.array) and states.ndim == 1 and states.is_contiguous:
+            states = states.reshape((states.shape[0], 1))  # one state per environment, same memory
         self._use(states, owner, "states")
         kind = _kind(manifold, states.dtype)
         mask = np.zeros(states.shape[1], dtype=bool)
@@ -302,8 +316,8 @@ class Problem:
             states = [states]
         if isinstance(states, StateBatch) or any(isinstance(slot, StateBatch) for slot in states):
             raise TypeError(
-                f"{owner}: a slot is a (batch, index) pair (got a bare state batch). "
-                "Fix: pass (batch, 0) for every factor to read state 0, or (batch, indices) for one state per factor."
+                f"{owner}: a slot says which state a factor reads (got a bare state batch). "
+                "Fix: pass batch[0] for every factor to read state 0, or batch[indices] for one state per factor."
             )
         parsed = []
         for slot in states:
@@ -482,7 +496,7 @@ class Problem:
                 return wp.transform_point(pose, model_point) - observed_point
 
 
-            problem.add_custom(point_alignment, (poses, 0), data=(model_points, observed_points))
+            problem.add_custom(point_alignment, poses[0], data=(model_points, observed_points))
 
         The arguments are the slot states (in their dtypes), then ``data[0][env, f]``,
         ``data[1][env, f]``, ...: ``residual(x0[, x1], d0, d1, ...)``. Its return type sets the
@@ -495,9 +509,9 @@ class Problem:
 
         Args:
             residual: A ``@wp.func`` with a return type: a vector, or ``float``.
-            states: The states each factor reads: one slot or a list of two. A slot is ``(batch,
-                index)``, every factor reading state ``index`` of its environment, or ``(batch,
-                indices)``, factor ``f`` reading state ``indices[f]``.
+            states: The states each factor reads: one slot or a list of two. A slot is ``batch[index]``,
+                every factor reading state ``index`` of its environment, or ``batch[indices]``,
+                factor ``f`` reading state ``indices[f]`` (the same as the pairs ``(batch, index)``).
             data: Per-factor inputs (measurements, geometry, ...): one CUDA array or a tuple of up
                 to four, each passed to ``residual`` as its own argument. Each is ``(environments,
                 factors)``, or ``(factors,)`` shared by every environment; any dtype, including a

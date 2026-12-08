@@ -20,10 +20,11 @@
  * @brief All of cuNLSDx: device functions for nonlinear least squares. Device code only:
  * compiles with NVRTC. Each module can also be included on its own:
  *
- *   core      FactorItems (the residual and Jacobian layout of a batch), memory helpers
+ *   core      memory helpers (read-only loads, coalesced warp stores)
  *   lie       Exp, Log, Jacobians, inverses of SO(3), SE(2), SE(3), Sim(2/3), SL(4)
  *   manifold  x ⊞ δ of vectors (with box bounds) and every group; the box-bound active set
- *   factor    residuals and analytic Jacobians of common factors (priors, betweens, ...)
+ *   factor    residuals and analytic Jacobians of common factors, one factor per call:
+ *             <Name>Linearize(states..., measurement..., residual, jacobian)
  *   loss      robust losses and how they weight a residual block
  *   normal    the normal equations into dense, CSR or BSR storage; the step curvature
  *   step      Levenberg-Marquardt / Gauss-Newton step control, per step and over a solve
@@ -36,17 +37,12 @@
 
 #include "cunlsdx/al/outer.cuh"
 #include "cunlsdx/al/residual.cuh"
-#include "cunlsdx/core/items.h"
 #include "cunlsdx/core/memory.cuh"
-#include "cunlsdx/factor/articulation.h"
 #include "cunlsdx/factor/between.cuh"
 #include "cunlsdx/factor/bound.cuh"
 #include "cunlsdx/factor/clearance.cuh"
 #include "cunlsdx/factor/dynamics.cuh"
-#include "cunlsdx/factor/imu.cuh"
-#include "cunlsdx/factor/information.cuh"
 #include "cunlsdx/factor/joint_axis.cuh"
-#include "cunlsdx/factor/kinematics.cuh"
 #include "cunlsdx/factor/motion.cuh"
 #include "cunlsdx/factor/prior.cuh"
 #include "cunlsdx/factor/registration.cuh"

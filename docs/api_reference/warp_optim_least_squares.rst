@@ -22,3 +22,4 @@ API
    SolveResult
    Solver
    StateBatch
+   Termination

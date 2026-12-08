@@ -278,7 +278,7 @@ __device__ __forceinline__ void Sim2Plus(const float *x, const float *delta, flo
   const float inv_scale = expf(-lambda);
 
   float X, thetaY;
-  lie::Sim2VCoefficients(theta, lambda, &X, &thetaY);
+  lie::detail::Sim2VCoefficients(theta, lambda, &X, &thetaY);
   const float tx = X * ux - thetaY * uy;
   const float ty = thetaY * ux + X * uy;
 
@@ -319,7 +319,7 @@ __device__ __forceinline__ void Sim3Plus(const float *x, const float *delta, flo
   // The Sim(3) exponential coefficients (shared with ComputeLogSim3): float32-safe at small angles
   // and small log-scales, where the closed forms cancel.
   float A1, A2, P_c, Q_c, R_c;
-  lie::Sim3VCoefficients(theta2, lambda, &A1, &A2, &P_c, &Q_c, &R_c);
+  lie::detail::Sim3VCoefficients(theta2, lambda, &A1, &A2, &P_c, &Q_c, &R_c);
 
   const float ct_val = 1.0f - A2 * theta2;
   const float e00 = ct_val + A2 * w1 * w1;

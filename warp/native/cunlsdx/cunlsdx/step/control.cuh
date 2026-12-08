@@ -176,7 +176,9 @@ __device__ inline bool Advance(const StepDecision &decision, float new_cost,
     state.consecutive_rejections = 0;
     state.outcome = kStepTaken;
   }
-  if (take) state.cost = new_cost;
+  if (take) {
+    state.cost = new_cost;
+  }
   state.iterations += 1;
   if (state.active && policy.max_iterations > 0 && state.iterations >= policy.max_iterations) {
     state.active = 0;
@@ -234,7 +236,9 @@ __device__ inline bool Decide(Method method, const DampingRule &rule,
  * @param state [in,out] If still active, termination becomes kMaxIterations.
  */
 __device__ inline void Finish(State &state) {
-  if (state.active) state.termination = kMaxIterations;
+  if (state.active) {
+    state.termination = kMaxIterations;
+  }
 }
 
 }  // namespace step

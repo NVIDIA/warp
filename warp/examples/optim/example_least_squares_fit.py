@@ -84,13 +84,17 @@ class Example:
 
     def fit(self, loss=None):
         """Fit every channel; returns the fitted parameters (channels, 5) and the solve result."""
-        params = wp.array(self.guess.astype(np.float32)[:, None, :], dtype=vec5)  # one state per channel
+        # The unknowns: one parameter vector per channel (environment), solved in place.
+        params = wp.array(self.guess.astype(np.float32), dtype=vec5)
         problem = ls.Problem(num_envs=self.num_channels)
         state = problem.add_states(params, ls.Manifold.VECTOR, lower=LOWER, upper=UPPER)
-        # One factor per sample, every one reading the channel's single state (index 0).
-        problem.add_custom(ring_down, (state, 0), data=(self.times, self.values), loss=loss)
+
+        # One factor per sample: every factor reads the channel's parameters (state 0) and one
+        # entry of each data array, the sample time (shared by every channel) and its value.
+        problem.add_custom(ring_down, state[0], data=(self.times, self.values), loss=loss)
+
         result = ls.Solver(max_iterations=50).solve(problem)
-        return params.numpy()[:, 0, :], result
+        return params.numpy(), result
 
     def recovered(self, fitted):
         """Channels whose damping and frequency are within 15% and 2% of the truth (the noise limits
@@ -104,8 +108,7 @@ class Example:
         fractions = {}
         for name, loss in (("plain least squares", None), ("Huber loss", ls.RobustLoss("huber", 0.05))):
             fitted, result = self.fit(loss)
-            reason = result.reason.numpy()
-            converged = np.mean((reason >= 2) & (reason <= 5))
+            converged = result.converged().mean()
             fractions[name] = self.recovered(fitted).mean()
             print(
                 f"{name:>20}: {100 * fractions[name]:5.1f}% of channels recovered, "

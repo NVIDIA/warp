@@ -204,12 +204,12 @@ __device__ inline int held_at_bound(float x, float lower, float upper, float dir
 template <unsigned M, unsigned C>
 __device__ inline void al_item(vec<M>& c, mat<M, C>& J, const vec<M>& lambda, float rho, int inequality)
 {
-    cunlsdx::al::AugmentedLagrangianItem(c.c, &J.data[0][0], M, C, lambda.c, rho, 1.f, inequality != 0);
+    cunlsdx::al::ApplyAugmentedLagrangian(c.c, &J.data[0][0], M, C, lambda.c, rho, 1.f, inequality != 0);
 }
 
 template <unsigned M> __device__ inline void al_residual(vec<M>& c, const vec<M>& lambda, float rho, int inequality)
 {
-    cunlsdx::al::AugmentedLagrangianItem(c.c, nullptr, M, 0, lambda.c, rho, 1.f, inequality != 0);
+    cunlsdx::al::ApplyAugmentedLagrangian(c.c, nullptr, M, 0, lambda.c, rho, 1.f, inequality != 0);
 }
 
 /**

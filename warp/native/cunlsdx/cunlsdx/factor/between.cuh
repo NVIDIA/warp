@@ -22,50 +22,44 @@
  * groups, left - right - Δ for vectors. Both are zero when L = R Δ, i.e. Δ = R⁻¹ L: the left
  * state seen from the right one. Device code only: compiles with NVRTC.
  *
- * For every kind, <Kind>BetweenLinearize(left, right, measured, residual, jacobian) linearizes one
- * item into caller memory: the residual and its Jacobian [∂/∂left | ∂/∂right]. Building blocks:
- * <Kind>BetweenError (the error element E, residual = Log(E)), <Kind>BetweenJacobian (the
- * Jacobian from an already computed residual) and the item forms <Kind>BetweenJacobianItem /
- * VectorBetweenItem (item `item` of a FactorItems batch, one measurement per factor in
- * `measurements`).
+ * One function per kind: <Kind>BetweenLinearize(left, right, measured, residual, jacobian)
+ * linearizes one factor into caller memory: the residual and its Jacobian [∂/∂left | ∂/∂right].
  *
  * Layouts: states and measurements row-major (SO(2) 2 x 2, SO(3) 3 x 3, SE(2) and Sim(2) 3 x 3,
- * SE(3), Sim(3) and SL(4) 4 x 4; Sim(n) = [R t; 0 1/s]). Item `item` reads
- * L = state_pointers[2 item], R = state_pointers[2 item + 1]; Jacobian columns [L, R], right
+ * SE(3), Sim(3) and SL(4) 4 x 4; Sim(n) = [R t; 0 1/s]). Jacobian columns [left, right], right
  * perturbation X Exp(δ).
  *
- * Null outputs: the vector kind skips either output when it is nullptr; the Lie kinds always write
- * the residual (it must not be nullptr) and skip a nullptr Jacobian.
+ * Outputs: `residual` must not be nullptr; a nullptr `jacobian` skips the Jacobian.
  */
 
 #pragma once
 
-#include "cunlsdx/core/items.h"
 #include "cunlsdx/lie/lie.cuh"
 
 namespace cunlsdx {
 namespace factor {
 
 /**
- * @brief The vector between factor of one item: residual = left - right - measured, Jacobian [I,
+ * @brief The vector between factor: residual = left - right - measured, Jacobian [I,
  * -I].
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows). Either output may be nullptr.
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows). A nullptr `jacobian` skips the
+ * Jacobian.
  *
  * @param left [in] `dim` floats: the left vector state.
  * @param right [in] `dim` floats: the right vector state.
  * @param measured [in] `dim` floats: the measured difference left - right.
  * @param dim [in] Vector size (>= 1).
- * @param residual [out] `dim` floats: left - right - measured; or nullptr to skip the residual.
+ * @param residual [out] `dim` floats: left - right - measured.
  * @param jacobian [out] dim x 2 dim floats, row-major: [I | -I]; or nullptr to skip it.
  */
 __device__ __forceinline__ void VectorBetweenLinearize(const float *left, const float *right,
                                                        const float *measured, int dim,
                                                        float *residual, float *jacobian) {
-  if (residual != nullptr) {
-    for (int i = 0; i < dim; ++i) residual[i] = left[i] - right[i] - measured[i];
+  for (int i = 0; i < dim; ++i) {
+    residual[i] = left[i] - right[i] - measured[i];
   }
   if (jacobian != nullptr) {
     for (int i = 0; i < dim; ++i) {
@@ -76,29 +70,7 @@ __device__ __forceinline__ void VectorBetweenLinearize(const float *left, const 
   }
 }
 
-/**
- * @brief VectorBetweenLinearize for item `item` of a FactorItems batch.
- *
- * One thread per item. Reads the states items.state_pointers[2 item] (left) and [2 item + 1]
- * (right) and the measurement of factor items.Factor(item); writes items.residuals[dim item, dim
- * (item + 1)) and the dim x 2 dim block at items.jacobians[2 dim² item]. Either of items.residuals
- * and items.jacobians may be nullptr (that output is skipped).
- *
- * @param items [in] The batch (FactorItems layout, two states per item); its residuals and
- *        jacobians pointers are written through.
- * @param item [in] Item index in [0, items.num_items).
- * @param measurements [in] `dim` floats per factor, indexed by items.Factor(item).
- * @param dim [in] Vector size (>= 1).
- */
-__device__ __forceinline__ void VectorBetweenItem(const FactorItems &items, int item,
-                                                  const float *measurements, int dim) {
-  VectorBetweenLinearize(
-      items.state_pointers[2 * item], items.state_pointers[2 * item + 1],
-      measurements + static_cast<size_t>(items.Factor(item)) * dim, dim,
-      items.residuals != nullptr ? items.residuals + static_cast<size_t>(item) * dim : nullptr,
-      items.jacobians != nullptr ? items.jacobians + static_cast<long long>(item) * dim * 2 * dim
-                                 : nullptr);
-}
+namespace detail {
 
 /**
  * @brief The SO(2) between error element E = Δ Lᵀ R (the residual is Log(E)), as for every group.
@@ -127,22 +99,6 @@ __device__ __forceinline__ void SO2BetweenError(const float *left, const float *
   error[1] = d0 * m1 + d1 * m3;
   error[2] = d2 * m0 + d3 * m2;
   error[3] = d2 * m1 + d3 * m3;
-}
-
-/**
- * @brief The SO(2) between Jacobian [-1, 1] of item `item`.
- *
- * SO(2) is abelian, so J_l⁻¹ = J_r⁻¹ = Ad(Δ) = 1 and the Jacobian does not depend on the residual
- * or the measurement. One thread per item.
- *
- * @param jacobians [out] 2 floats per item: writes jacobians[2 item] = -1, jacobians[2 item + 1] =
- *        1.
- * @param item [in] Item index.
- */
-__device__ __forceinline__ void SO2BetweenJacobianItem(float *jacobians, int item) {
-  float *J = jacobians + static_cast<size_t>(item) * 2;
-  J[0] = -1.f;
-  J[1] = 1.f;
 }
 
 /**
@@ -200,7 +156,7 @@ __device__ __forceinline__ void SO3BetweenError(const float *left, const float *
  *
  * Building block of SO3BetweenLinearize. Right perturbation: L Exp(ε) turns E = Δ Lᵀ R into
  * Exp(-Δ ε) E (the perturbation passes through Δ: Ad(Δ) = Δ), and R Exp(ε) turns it into E Exp(ε).
- * The same structure as the SE(3) between Jacobian. One thread per item.
+ * The same structure as the SE(3) between Jacobian. One thread per factor.
  *
  * @param residual [in] 3 floats: r = Log(Δ Lᵀ R).
  * @param measured [in] 9 floats, row-major 3 x 3 rotation: the measured relative rotation Δ.
@@ -212,10 +168,10 @@ __device__ __forceinline__ void SO3BetweenJacobian(const float *residual, const 
 
   // Left block: -J_l⁻¹(φ) Δ
   float jl[9], h, k;
-  lie::SO3LeftJacobianInverseCoefficients(phi, &h, &k);
+  lie::detail::SO3LeftJacobianInverseCoefficients(phi, &h, &k);
 #pragma unroll
   for (int row = 0; row < 3; ++row) {
-    lie::SO3LeftJacobianInverseRow(phi, h, k, row, &jl[row * 3]);
+    lie::detail::SO3LeftJacobianInverseRow(phi, h, k, row, &jl[row * 3]);
   }
 #pragma unroll
   for (int row = 0; row < 3; ++row) {
@@ -229,32 +185,11 @@ __device__ __forceinline__ void SO3BetweenJacobian(const float *residual, const 
   const float neg_phi[3] = {-phi[0], -phi[1], -phi[2]};
   // Equal to the coefficients of φ (even in φ); recomputed so h, k need not stay live across
   // the left block (fewer registers).
-  lie::SO3LeftJacobianInverseCoefficients(neg_phi, &h, &k);
+  lie::detail::SO3LeftJacobianInverseCoefficients(neg_phi, &h, &k);
 #pragma unroll
   for (int row = 0; row < 3; ++row) {
-    lie::SO3LeftJacobianInverseRow(neg_phi, h, k, row, &jacobian[row * 6 + 3]);
+    lie::detail::SO3LeftJacobianInverseRow(neg_phi, h, k, row, &jacobian[row * 6 + 3]);
   }
-}
-
-/**
- * @brief SO3BetweenJacobian for item `item` of a FactorItems batch.
- *
- * One thread per item. Reads residuals[3 item, 3 (item + 1)) and the measurement of factor
- * items.Factor(item); writes the 3 x 6 block at jacobians[18 item].
- *
- * @param items [in] The batch (FactorItems layout): only its factor map is read.
- * @param item [in] Item index in [0, items.num_items).
- * @param residuals [in] 3 floats per item: the residuals already computed for this batch.
- * @param measurements [in] 9 floats per factor (row-major), indexed by items.Factor(item).
- * @param jacobians [out] 18 floats per item: the row-major Jacobian blocks.
- */
-__device__ __forceinline__ void SO3BetweenJacobianItem(const FactorItems &items, int item,
-                                                       const float *residuals,
-                                                       const float *measurements,
-                                                       float *jacobians) {
-  SO3BetweenJacobian(residuals + static_cast<size_t>(item) * 3,
-                     measurements + static_cast<size_t>(items.Factor(item)) * 9,
-                     jacobians + static_cast<size_t>(item) * 18);
 }
 
 /**
@@ -308,10 +243,10 @@ __device__ __forceinline__ void SE2BetweenError(const float *left, const float *
  * residual.
  *
  * Building block of SE2BetweenLinearize: call it after Log(E) when the residual is already known
- * (for example from a residual-only pass). One thread per item. Ad([[c,-s,t_x],[s,c,t_y],[0,0,1]])
- * = [[c,-s,t_y],[s,c,-t_x],[0,0,1]]; J_l⁻¹(ξ) = J_r⁻¹(-ξ).
+ * (for example from a residual-only pass). One thread per factor.
+ * Ad([[c,-s,t_x],[s,c,t_y],[0,0,1]]) = [[c,-s,t_y],[s,c,-t_x],[0,0,1]]; J_l⁻¹(ξ) = J_r⁻¹(-ξ).
  *
- * @param residual [in] 3 floats: the item's residual r = Log(E) = [v_x, v_y, θ].
+ * @param residual [in] 3 floats: the factor's residual r = Log(E) = [v_x, v_y, θ].
  * @param measured [in] 9 floats, row-major 3 x 3 transform: the measured relative element Δ.
  * @param jacobian [out] 3 x 6 floats, row-major, columns [∂/∂left | ∂/∂right].
  */
@@ -347,27 +282,6 @@ __device__ __forceinline__ void SE2BetweenJacobian(const float *residual, const 
     jacobian[i * 6 + 4] = Jr[i * 3 + 1];
     jacobian[i * 6 + 5] = Jr[i * 3 + 2];
   }
-}
-
-/**
- * @brief SE2BetweenJacobian for item `item` of a FactorItems batch.
- *
- * One thread per item. Reads residuals[3 item, 3 (item + 1)) and the measurement of factor
- * items.Factor(item); writes the 3 x 6 block at jacobians[18 item].
- *
- * @param items [in] The batch (FactorItems layout): only its factor map is read.
- * @param item [in] Item index in [0, items.num_items).
- * @param residuals [in] 3 floats per item: the residuals already computed for this batch.
- * @param measurements [in] 9 floats per factor (row-major), indexed by items.Factor(item).
- * @param jacobians [out] 18 floats per item: the row-major Jacobian blocks.
- */
-__device__ __forceinline__ void SE2BetweenJacobianItem(const FactorItems &items, int item,
-                                                       const float *residuals,
-                                                       const float *measurements,
-                                                       float *jacobians) {
-  SE2BetweenJacobian(residuals + static_cast<size_t>(item) * 3,
-                     measurements + static_cast<size_t>(items.Factor(item)) * 9,
-                     jacobians + static_cast<size_t>(item) * 18);
 }
 
 /**
@@ -502,10 +416,10 @@ __device__ __forceinline__ void Sim2BetweenError(const float *left, const float 
  * residual.
  *
  * Building block of Sim2BetweenLinearize: call it after Log(E) when the residual is already known
- * (for example from a residual-only pass). One thread per item. Ad(Δ) = [[s R, s [t_y, -t_x]ᵀ, s
+ * (for example from a residual-only pass). One thread per factor. Ad(Δ) = [[s R, s [t_y, -t_x]ᵀ, s
  * [-t_x, -t_y]ᵀ], [0 0 1 0], [0 0 0 1]] with s = 1 / Δ[8]; J_l⁻¹(ξ) = J_r⁻¹(-ξ).
  *
- * @param residual [in] 4 floats: the item's residual r = Log(E) = [u_1, u_2, θ, λ].
+ * @param residual [in] 4 floats: the factor's residual r = Log(E) = [u_1, u_2, θ, λ].
  * @param measured [in] 9 floats, row-major 3 x 3 [R t; 0 1/s]: the measured relative element Δ.
  * @param jacobian [out] 4 x 8 floats, row-major, columns [∂/∂left | ∂/∂right].
  */
@@ -547,27 +461,6 @@ __device__ __forceinline__ void Sim2BetweenJacobian(const float *residual, const
     jacobian[i * 8 + 6] = Jr[i * 4 + 2];
     jacobian[i * 8 + 7] = Jr[i * 4 + 3];
   }
-}
-
-/**
- * @brief Sim2BetweenJacobian for item `item` of a FactorItems batch.
- *
- * One thread per item. Reads residuals[4 item, 4 (item + 1)) and the measurement of factor
- * items.Factor(item); writes the 4 x 8 block at jacobians[32 item].
- *
- * @param items [in] The batch (FactorItems layout): only its factor map is read.
- * @param item [in] Item index in [0, items.num_items).
- * @param residuals [in] 4 floats per item: the residuals already computed for this batch.
- * @param measurements [in] 9 floats per factor (row-major), indexed by items.Factor(item).
- * @param jacobians [out] 32 floats per item: the row-major Jacobian blocks.
- */
-__device__ __forceinline__ void Sim2BetweenJacobianItem(const FactorItems &items, int item,
-                                                        const float *residuals,
-                                                        const float *measurements,
-                                                        float *jacobians) {
-  Sim2BetweenJacobian(residuals + static_cast<size_t>(item) * 4,
-                      measurements + static_cast<size_t>(items.Factor(item)) * 9,
-                      jacobians + static_cast<size_t>(item) * 32);
 }
 
 /**
@@ -651,9 +544,9 @@ __device__ __forceinline__ void Sim3BetweenError(const float *left, const float 
  * residual.
  *
  * Building block of Sim3BetweenLinearize: call it after Log(E) when the residual is already known
- * (for example from a residual-only pass). One thread per item.
+ * (for example from a residual-only pass). One thread per factor.
  *
- * @param residual [in] 7 floats: the item's residual r = Log(E) = [w, u, λ].
+ * @param residual [in] 7 floats: the factor's residual r = Log(E) = [w, u, λ].
  * @param measured [in] 16 floats, row-major 4 x 4 [R t; 0 1/s]: the measured relative element Δ.
  * @param jacobian [out] 7 x 14 floats, row-major, columns [∂/∂left | ∂/∂right].
  */
@@ -668,7 +561,9 @@ __device__ __forceinline__ void Sim3BetweenJacobian(const float *residual, const
   // Compute J_r^{-1}(-r) = J_l^{-1}(r) for left block
   float neg_r[7];
 #pragma unroll
-  for (int i = 0; i < 7; ++i) neg_r[i] = -residual[i];
+  for (int i = 0; i < 7; ++i) {
+    neg_r[i] = -residual[i];
+  }
   float Jl[49];
   lie::Sim3RightJacobianInverse(neg_r, Jl);
 
@@ -700,31 +595,11 @@ __device__ __forceinline__ void Sim3BetweenJacobian(const float *residual, const
 }
 
 /**
- * @brief Sim3BetweenJacobian for item `item` of a FactorItems batch.
- *
- * One thread per item. Reads residuals[7 item, 7 (item + 1)) and the measurement of factor
- * items.Factor(item); writes the 7 x 14 block at jacobians[98 item].
- *
- * @param items [in] The batch (FactorItems layout): only its factor map is read.
- * @param item [in] Item index in [0, items.num_items).
- * @param residuals [in] 7 floats per item: the residuals already computed for this batch.
- * @param measurements [in] 16 floats per factor (row-major), indexed by items.Factor(item).
- * @param jacobians [out] 98 floats per item: the row-major Jacobian blocks.
- */
-__device__ __forceinline__ void Sim3BetweenJacobianItem(const FactorItems &items, int item,
-                                                        const float *residuals,
-                                                        const float *measurements,
-                                                        float *jacobians) {
-  Sim3BetweenJacobian(residuals + static_cast<size_t>(item) * 7,
-                      measurements + static_cast<size_t>(items.Factor(item)) * 16,
-                      jacobians + static_cast<size_t>(item) * 98);
-}
-
-/**
  * @brief The SL(4) between error element E = Δ L⁻¹ R (the residual is Log(E)).
  *
  * Building block of SL4BetweenLinearize, for callers that take the logarithm themselves. L is
- * loaded and inverted in registers (lie::Mat4Inverse); a singular L gives L⁻¹ = 0, so E = 0.
+ * loaded and inverted in registers (lie::detail::Mat4Inverse); a singular L gives L⁻¹ = 0, so E =
+ * 0.
  *
  * @param left [in] 16 floats, row-major 4 x 4 (det 1): the left state L.
  * @param right [in] 16 floats, row-major 4 x 4 (det 1): the right state R.
@@ -735,10 +610,14 @@ __device__ __forceinline__ void SL4BetweenError(const float *left, const float *
                                                 const float *measured, float *error) {
   float L[16], I[16];
 #pragma unroll
-  for (int k = 0; k < 16; ++k) L[k] = left[k];
-  if (!lie::Mat4Inverse(L, I)) {
+  for (int k = 0; k < 16; ++k) {
+    L[k] = left[k];
+  }
+  if (!lie::detail::Mat4Inverse(L, I)) {
 #pragma unroll
-    for (int k = 0; k < 16; ++k) I[k] = 0.f;
+    for (int k = 0; k < 16; ++k) {
+      I[k] = 0.f;
+    }
   }
 
   // temp = I * R  (full 4x4)
@@ -795,14 +674,15 @@ __device__ __forceinline__ void SL4BetweenError(const float *left, const float *
 }
 
 // ---------------------------------------------------------------------------------------------
-// Jacobian building blocks of SE(3) and SL(4). The complete per-item between factors follow.
+// Jacobian building blocks of SE(3) and SL(4). The complete per-factor between factors follow.
 // ---------------------------------------------------------------------------------------------
 
 /**
  * @brief The SE(3) between Jacobian [-J_l⁻¹(r) Ad(Δ) | J_r⁻¹(r)], from an already computed residual
  * r = Log(Δ L⁻¹ R) = [φ, ρ].
  *
- * Building block of SE3BetweenLinearize; one thread per item. Uses the block structure: J_l⁻¹(r) =
+ * Building block of SE3BetweenLinearize; one thread per factor. Uses the block structure: J_l⁻¹(r)
+ * =
  * [[A, 0], [-A Q A, A]] with A = J_l⁻¹(φ) of SO(3) and Q = Q_left(r); J_r⁻¹(r) = J_l⁻¹(-r) = [[Aᵀ,
  * 0], [-Aᵀ Q(-r) Aᵀ, Aᵀ]]; Ad(Δ) = [[R, 0], [[t]x R, R]]. So the left block is -[[A R, 0], [(-A Q A
  * + A [t]x) R, A R]]: 3 x 3 products only.
@@ -814,33 +694,36 @@ __device__ __forceinline__ void SL4BetweenError(const float *left, const float *
 __device__ __forceinline__ void SE3BetweenJacobian(const float *residual, const float *measured,
                                                    float *jacobian) {
   float A[9], h, k;
-  lie::SO3LeftJacobianInverseCoefficients(residual, &h, &k);
+  lie::detail::SO3LeftJacobianInverseCoefficients(residual, &h, &k);
 #pragma unroll
-  for (int row = 0; row < 3; ++row)
-    lie::SO3LeftJacobianInverseRow(residual, h, k, row, A + 3 * row);
+  for (int row = 0; row < 3; ++row) {
+    lie::detail::SO3LeftJacobianInverseRow(residual, h, k, row, A + 3 * row);
+  }
   float Q[9], Qn[9];
-  lie::SE3LeftJacobianQ(residual, 3, Q);
+  lie::detail::SE3LeftJacobianQ(residual, 3, Q);
   const float nr[6] = {-residual[0], -residual[1], -residual[2],
                        -residual[3], -residual[4], -residual[5]};
-  lie::SE3LeftJacobianQ(nr, 3, Qn);
+  lie::detail::SE3LeftJacobianQ(nr, 3, Qn);
   const float R[9] = {measured[0], measured[1], measured[2], measured[4], measured[5],
                       measured[6], measured[8], measured[9], measured[10]};
   const float t[3] = {measured[3], measured[7], measured[11]};
   // AR = A R; M = (-A Q A + A [t]x) R = A (-Q A + [t]x) R.
   float AR[9], QA[9], M[9], tmp[9];
-  lie::Mat3Mul(A, R, AR);
-  lie::Mat3Mul(Q, A, QA);
+  lie::detail::Mat3Mul(A, R, AR);
+  lie::detail::Mat3Mul(Q, A, QA);
   const float tx[9] = {0.f, -t[2], t[1], t[2], 0.f, -t[0], -t[1], t[0], 0.f};
 #pragma unroll
-  for (int i = 0; i < 9; ++i) tmp[i] = tx[i] - QA[i];
+  for (int i = 0; i < 9; ++i) {
+    tmp[i] = tx[i] - QA[i];
+  }
   float W[9];
-  lie::Mat3Mul(tmp, R, W);
-  lie::Mat3Mul(A, W, M);
+  lie::detail::Mat3Mul(tmp, R, W);
+  lie::detail::Mat3Mul(A, W, M);
   // Right block lower-left: -Aᵀ Q(-r) Aᵀ.
   float At[9] = {A[0], A[3], A[6], A[1], A[4], A[7], A[2], A[5], A[8]};
   float QnAt[9], B2[9];
-  lie::Mat3Mul(Qn, At, QnAt);
-  lie::Mat3Mul(At, QnAt, B2);
+  lie::detail::Mat3Mul(Qn, At, QnAt);
+  lie::detail::Mat3Mul(At, QnAt, B2);
 #pragma unroll
   for (int i = 0; i < 3; ++i) {
 #pragma unroll
@@ -861,7 +744,7 @@ __device__ __forceinline__ void SE3BetweenJacobian(const float *residual, const 
 /**
  * @brief Columns `column` and 15 + `column` of the SL(4) between Jacobian [-Ad(Δ) | I].
  *
- * One column per thread: 15 threads (a half-warp) fill one item's 15 x 30 Jacobian, sharing Δ and
+ * One column per thread: 15 threads (a half-warp) fill one factor's 15 x 30 Jacobian, sharing Δ and
  * Δ⁻¹. Approximate like SL4BetweenJacobian.
  *
  * @param measured [in] 16 floats, row-major 4 x 4: the measured relative element Δ.
@@ -877,10 +760,12 @@ __device__ __forceinline__ void SL4BetweenJacobianColumn(const float *measured,
                                                          float *jacobian) {
   float ad[15];
   if (invertible) {
-    lie::SL4AdjointColumn(measured, measured_inverse, column, ad);
+    lie::detail::SL4AdjointColumn(measured, measured_inverse, column, ad);
   } else {
 #pragma unroll
-    for (int i = 0; i < 15; ++i) ad[i] = i == column ? 1.f : 0.f;
+    for (int i = 0; i < 15; ++i) {
+      ad[i] = i == column ? 1.f : 0.f;
+    }
   }
 #pragma unroll
   for (int row = 0; row < 15; ++row) {
@@ -902,25 +787,31 @@ __device__ __forceinline__ void SL4BetweenJacobianColumn(const float *measured,
 __device__ __forceinline__ void SL4BetweenJacobian(const float *measured, float *jacobian) {
   float T[16], Tinv[16];
 #pragma unroll
-  for (int k = 0; k < 16; ++k) T[k] = measured[k];
-  const bool ok = lie::Mat4Inverse(T, Tinv);
-  for (int col = 0; col < 15; ++col) SL4BetweenJacobianColumn(T, Tinv, ok, col, jacobian);
+  for (int k = 0; k < 16; ++k) {
+    T[k] = measured[k];
+  }
+  const bool ok = lie::detail::Mat4Inverse(T, Tinv);
+  for (int col = 0; col < 15; ++col) {
+    SL4BetweenJacobianColumn(T, Tinv, ok, col, jacobian);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Complete per-item Lie-group between factors: `residual` = Log(Δ L⁻¹ R) (always written, must
+// Complete per-factor Lie-group between factors: `residual` = Log(Δ L⁻¹ R) (always written, must
 // not be nullptr) and, when `jacobian` is not nullptr,
 // [∂residual/∂left | ∂residual/∂right] (row-major), into the caller's memory (registers, shared
-// memory or global). For many items, stage them in shared memory and store a warp's items
+// memory or global). For many factors, stage them in shared memory and store a warp's factors
 // coalesced (core/memory.cuh, WriteWarpRows).
 // ---------------------------------------------------------------------------------------------
 
+}  // namespace detail
+
 /**
- * @brief The SO(2) between factor of one item: residual = Log(Δ Lᵀ R) and its Jacobian [-1 | 1].
+ * @brief The SO(2) between factor of one factor: residual = Log(Δ Lᵀ R) and its Jacobian [-1 | 1].
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows).
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows).
  *
  * @param left [in] 4 floats, row-major 2 x 2 rotation: the left state L.
  * @param right [in] 4 floats, row-major 2 x 2 rotation: the right state R.
@@ -934,7 +825,7 @@ __device__ __forceinline__ void SO2BetweenLinearize(const float *left, const flo
                                                     const float *measured, float *residual,
                                                     float *jacobian) {
   float E[4];
-  SO2BetweenError(left, right, measured, E);
+  detail::SO2BetweenError(left, right, measured, E);
   residual[0] = atan2f(E[2], E[0]);
   if (jacobian != nullptr) {
     jacobian[0] = -1.f;
@@ -943,12 +834,12 @@ __device__ __forceinline__ void SO2BetweenLinearize(const float *left, const flo
 }
 
 /**
- * @brief The SO(3) between factor of one item: residual = Log(Δ Lᵀ R) and its Jacobian
+ * @brief The SO(3) between factor of one factor: residual = Log(Δ Lᵀ R) and its Jacobian
  * [-J_l⁻¹(r) Δ | J_r⁻¹(r)].
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows).
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows).
  *
  * @param left [in] 9 floats, row-major 3 x 3 rotation: the left state L.
  * @param right [in] 9 floats, row-major 3 x 3 rotation: the right state R.
@@ -961,18 +852,20 @@ __device__ __forceinline__ void SO3BetweenLinearize(const float *left, const flo
                                                     const float *measured, float *residual,
                                                     float *jacobian) {
   float E[9];
-  SO3BetweenError(left, right, measured, E);
+  detail::SO3BetweenError(left, right, measured, E);
   lie::SO3Log(E, 3, residual);
-  if (jacobian != nullptr) SO3BetweenJacobian(residual, measured, jacobian);
+  if (jacobian != nullptr) {
+    detail::SO3BetweenJacobian(residual, measured, jacobian);
+  }
 }
 
 /**
- * @brief The SE(2) between factor of one item: residual = Log(Δ L⁻¹ R) and its Jacobian [-J_l⁻¹(r)
- * Ad(Δ) | J_r⁻¹(r)].
+ * @brief The SE(2) between factor of one factor: residual = Log(Δ L⁻¹ R) and its Jacobian
+ * [-J_l⁻¹(r) Ad(Δ) | J_r⁻¹(r)].
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows).
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows).
  *
  * @param left [in] 9 floats, row-major 3 x 3 transform: the left state L.
  * @param right [in] 9 floats, row-major 3 x 3 transform: the right state R.
@@ -986,18 +879,20 @@ __device__ __forceinline__ void SE2BetweenLinearize(const float *left, const flo
                                                     const float *measured, float *residual,
                                                     float *jacobian) {
   float E[9];
-  SE2BetweenError(left, right, measured, E);
+  detail::SE2BetweenError(left, right, measured, E);
   lie::SE2Log(E, residual);
-  if (jacobian != nullptr) SE2BetweenJacobian(residual, measured, jacobian);
+  if (jacobian != nullptr) {
+    detail::SE2BetweenJacobian(residual, measured, jacobian);
+  }
 }
 
 /**
- * @brief The SE(3) between factor of one item: residual = Log(Δ L⁻¹ R) and its Jacobian [-J_l⁻¹(r)
- * Ad(Δ) | J_r⁻¹(r)].
+ * @brief The SE(3) between factor of one factor: residual = Log(Δ L⁻¹ R) and its Jacobian
+ * [-J_l⁻¹(r) Ad(Δ) | J_r⁻¹(r)].
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows).
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows).
  *
  * @param left [in] 16 floats, row-major 4 x 4 transform: the left state L.
  * @param right [in] 16 floats, row-major 4 x 4 transform: the right state R.
@@ -1010,18 +905,20 @@ __device__ __forceinline__ void SE3BetweenLinearize(const float *left, const flo
                                                     const float *measured, float *residual,
                                                     float *jacobian) {
   float E[16];
-  SE3BetweenError(left, right, measured, E);
+  detail::SE3BetweenError(left, right, measured, E);
   lie::SE3Log(E, 4, residual);
-  if (jacobian != nullptr) SE3BetweenJacobian(residual, measured, jacobian);
+  if (jacobian != nullptr) {
+    detail::SE3BetweenJacobian(residual, measured, jacobian);
+  }
 }
 
 /**
- * @brief The Sim(2) between factor of one item: residual = Log(Δ L⁻¹ R) and its Jacobian [-J_l⁻¹(r)
- * Ad(Δ) | J_r⁻¹(r)].
+ * @brief The Sim(2) between factor of one factor: residual = Log(Δ L⁻¹ R) and its Jacobian
+ * [-J_l⁻¹(r) Ad(Δ) | J_r⁻¹(r)].
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows).
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows).
  *
  * @param left [in] 9 floats, row-major 3 x 3 [R t; 0 1/s]: the left state L.
  * @param right [in] 9 floats, row-major 3 x 3 [R t; 0 1/s]: the right state R.
@@ -1035,18 +932,20 @@ __device__ __forceinline__ void Sim2BetweenLinearize(const float *left, const fl
                                                      const float *measured, float *residual,
                                                      float *jacobian) {
   float E[9];
-  Sim2BetweenError(left, right, measured, E);
+  detail::Sim2BetweenError(left, right, measured, E);
   lie::Sim2Log(E, residual);
-  if (jacobian != nullptr) Sim2BetweenJacobian(residual, measured, jacobian);
+  if (jacobian != nullptr) {
+    detail::Sim2BetweenJacobian(residual, measured, jacobian);
+  }
 }
 
 /**
- * @brief The Sim(3) between factor of one item: residual = Log(Δ L⁻¹ R) and its Jacobian
+ * @brief The Sim(3) between factor of one factor: residual = Log(Δ L⁻¹ R) and its Jacobian
  * [-J_r⁻¹(-r) Ad(Δ) | J_r⁻¹(r)].
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows).
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows).
  *
  * @param left [in] 16 floats, row-major 4 x 4 [R t; 0 1/s]: the left state L.
  * @param right [in] 16 floats, row-major 4 x 4 [R t; 0 1/s]: the right state R.
@@ -1059,18 +958,20 @@ __device__ __forceinline__ void Sim3BetweenLinearize(const float *left, const fl
                                                      const float *measured, float *residual,
                                                      float *jacobian) {
   float E[16];
-  Sim3BetweenError(left, right, measured, E);
+  detail::Sim3BetweenError(left, right, measured, E);
   lie::Sim3Log(E, residual);
-  if (jacobian != nullptr) Sim3BetweenJacobian(residual, measured, jacobian);
+  if (jacobian != nullptr) {
+    detail::Sim3BetweenJacobian(residual, measured, jacobian);
+  }
 }
 
 /**
- * @brief The SL(4) between factor of one item: residual = Log(Δ L⁻¹ R) and its Jacobian [-Ad(Δ) |
+ * @brief The SL(4) between factor of one factor: residual = Log(Δ L⁻¹ R) and its Jacobian [-Ad(Δ) |
  * I] (approximate, see SL4BetweenJacobian).
  *
- * One call linearizes one item, in any thread mapping; the outputs may live in registers, shared or
- * global memory. For many items, stage `residual` and `jacobian` in shared memory and store a
- * warp's items coalesced (core/memory.cuh, WriteWarpRows).
+ * One call linearizes one factor, in any thread mapping; the outputs may live in registers, shared
+ * or global memory. For many factors, stage `residual` and `jacobian` in shared memory and store a
+ * warp's factors coalesced (core/memory.cuh, WriteWarpRows).
  *
  * @param left [in] 16 floats, row-major 4 x 4 (det 1): the left state L.
  * @param right [in] 16 floats, row-major 4 x 4 (det 1): the right state R.
@@ -1083,9 +984,11 @@ __device__ __forceinline__ void SL4BetweenLinearize(const float *left, const flo
                                                     const float *measured, float *residual,
                                                     float *jacobian) {
   float E[16];
-  SL4BetweenError(left, right, measured, E);
+  detail::SL4BetweenError(left, right, measured, E);
   lie::SL4Log(E, residual);
-  if (jacobian != nullptr) SL4BetweenJacobian(measured, jacobian);
+  if (jacobian != nullptr) {
+    detail::SL4BetweenJacobian(measured, jacobian);
+  }
 }
 
 }  // namespace factor

@@ -36,6 +36,8 @@
 namespace cunlsdx {
 namespace lie {
 
+namespace detail {
+
 /**
  * @brief The SE(2) Euler step defect r = Log((X Exp(step))⁻¹ Y) between consecutive poses X, Y.
  *
@@ -94,7 +96,9 @@ __device__ __forceinline__ void SE2StepDefectJacobianInit(const float *defect, c
   const SE2Element Ei = SE2Inverse(step_exp);
   const float Ad[9] = {Ei.c, -Ei.s, Ei.y, Ei.s, Ei.c, -Ei.x, 0.f, 0.f, 1.f};
 #pragma unroll
-  for (int k = 0; k < 9; ++k) jacobian->Ad[k] = Ad[k];
+  for (int k = 0; k < 9; ++k) {
+    jacobian->Ad[k] = Ad[k];
+  }
 }
 
 /**
@@ -178,10 +182,14 @@ __device__ __forceinline__ void SE3StepDefectJacobianInit(const float *defect, c
   SE3LeftJacobianInverse(defect, jacobian->Jl_inv, 6);
   float m[6];
 #pragma unroll
-  for (int i = 0; i < 6; ++i) m[i] = -defect[i];
+  for (int i = 0; i < 6; ++i) {
+    m[i] = -defect[i];
+  }
   SE3LeftJacobianInverse(m, jacobian->Jr_inv, 6);  // J_r^{-1}(r) = J_l^{-1}(-r)
 #pragma unroll
-  for (int i = 0; i < 6; ++i) m[i] = -step[i];
+  for (int i = 0; i < 6; ++i) {
+    m[i] = -step[i];
+  }
   SE3LeftJacobian(m, jacobian->Jr_step, 6);  // J_r(step) = J_l(-step)
   SE3Inverse(step_exp, 4, jacobian->E_inv);
 }
@@ -251,7 +259,9 @@ __device__ __forceinline__ void RigidBodyPoseRow(const SE3StepDefectJacobian &ja
   SE3StepDefectRow(jacobian, row_index, lad, lj);
   const float *ar = lj + 3;  // (l J_r)[3:6], against ∂ξ_ρ
 #pragma unroll
-  for (int j = 0; j < kColumns; ++j) row[j] = 0.f;
+  for (int j = 0; j < kColumns; ++j) {
+    row[j] = 0.f;
+  }
   row[0] = -(lad[0] + dt * (ar[1] * rho[2] - ar[2] * rho[1]));
   row[1] = -(lad[1] + dt * (ar[2] * rho[0] - ar[0] * rho[2]));
   row[2] = -(lad[2] + dt * (ar[0] * rho[1] - ar[1] * rho[0]));
@@ -264,8 +274,12 @@ __device__ __forceinline__ void RigidBodyPoseRow(const SE3StepDefectJacobian &ja
     row[9 + j] = -dt * lj[j];
   }
 #pragma unroll
-  for (int j = 0; j < 6; ++j) row[kNextPoseColumn + j] = jacobian.Jr_inv[row_index * 6 + j];
+  for (int j = 0; j < 6; ++j) {
+    row[kNextPoseColumn + j] = jacobian.Jr_inv[row_index * 6 + j];
+  }
 }
+
+}  // namespace detail
 
 }  // namespace lie
 }  // namespace cunlsdx

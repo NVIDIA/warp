@@ -23,3 +23,4 @@ from warp._src.optim.least_squares import RobustLoss as RobustLoss
 from warp._src.optim.least_squares import Solver as Solver
 from warp._src.optim.least_squares import SolveResult as SolveResult
 from warp._src.optim.least_squares import StateBatch as StateBatch
+from warp._src.optim.least_squares import Termination as Termination
