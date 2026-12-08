@@ -1088,7 +1088,7 @@ class DeterministicCodegen:
         if not self.enabled:
             return
 
-        from warp._src.codegen import strip_reference  # noqa: PLC0415
+        from warp._src.codegen import Struct, strip_reference  # noqa: PLC0415
 
         while getattr(target, "deterministic_view_alias_source", None) is not None:
             target = target.deterministic_view_alias_source
@@ -1099,6 +1099,11 @@ class DeterministicCodegen:
 
         root_label, attr_path, target_type, target_is_adjoint = target_info
         if not is_array(strip_reference(target_type)):
+            return
+
+        # Arrays held by a struct element are device-side descriptors, not fields
+        # of the containing array argument. Do not give them that argument's origin.
+        if isinstance(strip_reference(out.type), Struct):
             return
 
         out.deterministic_ref_root_label = root_label
@@ -1863,8 +1868,6 @@ def _deterministic_flat_index_expr(adj, target_expr, idx_loaded_list, func_key, 
 
 def _deterministic_bound_target(bound_var, extra_attr_path=()):
     """Map a formal target to the actual bound argument at a call site."""
-    from warp._src.codegen import is_reference  # noqa: PLC0415
-
     bound_type = getattr(bound_var, "type", None)
     if bound_type is None:
         return None
@@ -1874,9 +1877,6 @@ def _deterministic_bound_target(bound_var, extra_attr_path=()):
     if origin is not None:
         root_label, attr_path = origin
         return root_label, attr_path + extra_attr_path
-
-    if is_reference(bound_type):
-        return None
 
     return bound_var.label, extra_attr_path
 

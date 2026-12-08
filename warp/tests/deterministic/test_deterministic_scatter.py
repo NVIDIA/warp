@@ -261,7 +261,7 @@ def _det_func_scatter_add_wrapper(dst: wp.array[wp.float32], idx: int, value: wp
 
 
 @wp.struct
-class _DetNameCollisionStruct:
+class _DetArrayHolder:
     b: wp.array[wp.float32]
 
 
@@ -285,7 +285,7 @@ def _make_deterministic_closure_kernel(transform_func):
 @wp.kernel(module="unique", module_options={"deterministic": wp.DeterministicMode.RUN_TO_RUN})
 def helper_name_collision_kernel(
     a_b: wp.array[wp.float32],
-    a: _DetNameCollisionStruct,
+    a: _DetArrayHolder,
     data: wp.array[wp.float32],
 ):
     tid = wp.tid()
@@ -1089,13 +1089,38 @@ def test_helper_name_collision(test, device):
     data = wp.array(data_np, dtype=wp.float32, device=device)
     direct = wp.zeros(1, dtype=wp.float32, device=device)
     field = wp.zeros(1, dtype=wp.float32, device=device)
-    holder = _DetNameCollisionStruct()
+    holder = _DetArrayHolder()
     holder.b = field
 
     wp.launch(helper_name_collision_kernel, dim=data_np.shape[0], inputs=[direct, holder, data], device=device)
 
     np.testing.assert_allclose(direct.numpy(), np.array([data_np.sum()], dtype=np.float32), rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(field.numpy(), np.array([2.0 * data_np.sum()], dtype=np.float32), rtol=1e-5, atol=1e-5)
+
+
+def test_scatter_from_struct_array(test, device):
+    """Read device-side array descriptors directly and through a struct copy."""
+
+    @wp.func
+    def read_field(holders: _DetArrayHolder, index: int):
+        return holders.b[index]
+
+    @wp.kernel(module="unique", module_options={"deterministic": wp.DeterministicMode.RUN_TO_RUN})
+    def reduce_fields(holders: wp.array[_DetArrayHolder], output: wp.array[float]):
+        tid = wp.tid()
+        wp.atomic_add(output, 0, holders[tid % 2].b[tid])
+        holder = holders[tid % 2]
+        wp.atomic_add(output, 1, holder.b[tid])
+        wp.atomic_add(output, 2, read_field(holders[tid % 2], tid))
+
+    values = np.arange(32, dtype=np.float32)
+    holders = [_DetArrayHolder(), _DetArrayHolder()]
+    holders[0].b = wp.array(values, device=device)
+    holders[1].b = wp.array(-values, device=device)
+    inputs = wp.array(holders, dtype=_DetArrayHolder, device=device)
+    output = wp.zeros(3, device=device)
+    wp.launch(reduce_fields, dim=len(values), inputs=[inputs, output], device=device)
+    np.testing.assert_array_equal(output.numpy(), [values[::2].sum() - values[1::2].sum()] * 3)
 
 
 def test_deterministic_closure_kernel(test, device):
@@ -1222,6 +1247,7 @@ for _name in (
     "test_scatter_target_direct_access_aliasing_rejected",
     "test_scatter_tile_access_rejected",
     "test_helper_name_collision",
+    "test_scatter_from_struct_array",
     "test_deterministic_closure_kernel",
     "test_deterministic_func_kernels",
 ):
