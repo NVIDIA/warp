@@ -296,7 +296,10 @@ add_builtin(
     "sqrt",
     input_types={"x": Float},
     value_func=sametypes_create_value_func(Float),
-    doc="Compute the square root of ``x``, where ``x`` is positive.",
+    doc="""Compute the square root of ``x``, where ``x`` is nonnegative.
+
+    The derivative is infinite at ``x == 0``. Warp uses a zero gradient there instead,
+    both in reverse mode and in forward-mode jets (:func:`warp.JetSpace`).""",
     group="Scalar Math",
     require_original_output_arg=True,
 )

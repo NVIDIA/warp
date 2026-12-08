@@ -1364,6 +1364,31 @@ def jet_inverse_trig_kernel(x: wp.array[float], values: wp.array2d[float], deriv
     derivatives[3, i] = c2.grad[0]
 
 
+# Positive arguments, both signed zeros, where native sqrt() takes a zero derivative, and a
+# negative argument, whose NaN result keeps a NaN derivative.
+SQRT_POINTS = np.array([4.0, 0.25, 0.0, -0.0, -1.0], dtype=np.float32)
+
+
+@wp.kernel
+def native_sqrt_kernel(x: wp.array[float], out: wp.array2d[float]):
+    i = wp.tid()
+    out[0, i] = wp.sqrt(x[i])
+
+
+@wp.kernel
+def jet_sqrt_kernel(x: wp.array[float], values: wp.array2d[float], derivatives: wp.array2d[float]):
+    # Rows: sqrt over a first-order jet, then over a second-order jet, whose second
+    # derivative is the last derivative row.
+    i = wp.tid()
+    a = wp.sqrt(J1S.seed(x[i]))
+    a2 = wp.sqrt(J2S.seed(x[i]))
+    values[0, i] = a.value
+    values[1, i] = a2.value
+    derivatives[0, i] = a.grad[0]
+    derivatives[1, i] = a2.grad[0]
+    derivatives[2, i] = a2.hess[0, 0]
+
+
 @wp.kernel(enable_backward=False)
 def nan_length_kernel(values: wp.array[float]):
     v = wp.vec3(wp.nan, 0.0, 0.0)
@@ -2284,6 +2309,34 @@ def test_inverse_trig_reverse_mode_through_jets(test, device):
         test.assertTrue(np.all(np.isfinite(through_derivative)), f"derivative row {row}: {through_derivative}")
 
 
+def test_sqrt_derivatives_at_zero(test, device):
+    """Give jet sqrt a zero derivative at zero, like native reverse mode, and a NaN derivative for negative arguments."""
+    n = len(SQRT_POINTS)
+    native = _row_input_gradient(native_sqrt_kernel, SQRT_POINTS, [(1, n)], 0, 0, device)
+    np.testing.assert_array_equal(native, [0.25, 1.0, 0.0, 0.0, np.nan])
+
+    x = wp.array(SQRT_POINTS, dtype=float, device=device)
+    values = wp.zeros((2, n), dtype=float, device=device)
+    derivatives = wp.zeros((3, n), dtype=float, device=device)
+    wp.launch(jet_sqrt_kernel, dim=n, inputs=[x], outputs=[values, derivatives], device=device)
+    values = values.numpy()
+    derivatives = derivatives.numpy()
+    for row in range(2):
+        np.testing.assert_array_equal(values[row], [2.0, 0.5, 0.0, -0.0, np.nan], err_msg=f"value row {row}")
+        np.testing.assert_array_equal(derivatives[row], native, err_msg=f"derivative row {row}")
+    np.testing.assert_allclose(derivatives[2], [-1.0 / 32.0, -2.0, 0.0, 0.0, np.nan], rtol=1e-6)
+
+    # Reverse mode through the jets reaches the native gradient, and stays finite through
+    # their derivatives wherever the argument is nonnegative.
+    shapes = [(2, n), (3, n)]
+    for row in range(2):
+        through_value = _row_input_gradient(jet_sqrt_kernel, SQRT_POINTS, shapes, 0, row, device)
+        np.testing.assert_array_equal(through_value, native, err_msg=f"value row {row}")
+    for row in range(3):
+        through_derivative = _row_input_gradient(jet_sqrt_kernel, SQRT_POINTS, shapes, 1, row, device)
+        test.assertTrue(np.all(np.isfinite(through_derivative[:4])), f"derivative row {row}: {through_derivative}")
+
+
 def test_nan_length_stays_nan(test, device):
     """Return NaN for the length of a NaN jet vector, as native length does."""
     values = wp.zeros(3, dtype=float, device=device)
@@ -2398,6 +2451,7 @@ add_function_test(
     test_inverse_trig_reverse_mode_through_jets,
     devices=devices,
 )
+add_function_test(TestJetOps, "test_sqrt_derivatives_at_zero", test_sqrt_derivatives_at_zero, devices=devices)
 add_function_test(TestJetOps, "test_nan_length_stays_nan", test_nan_length_stays_nan, devices=devices)
 
 if __name__ == "__main__":
