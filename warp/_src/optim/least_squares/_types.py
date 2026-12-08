@@ -49,9 +49,8 @@ class CustomManifold:
         SPHERE = ls.CustomManifold(sphere_plus)  # states: wp.vec3; tangent size 2
         normals = problem.add_states(initial_normals, SPHERE)
 
-    Custom manifolds serve custom factors and constraints (:meth:`Problem.add_custom`,
-    :meth:`Problem.add_constraint`); built-in priors and betweens and box bounds need the
-    built-in manifolds.
+    Custom manifolds serve custom factors and constraints (:class:`CustomFactor`); built-in
+    priors and betweens and box bounds need the built-in manifolds.
 
     Args:
         plus: A ``@wp.func`` ``plus(x: T, delta: wp.types.vector(k, float)) -> T``.

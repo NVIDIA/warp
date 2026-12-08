@@ -98,8 +98,9 @@ def _chain_problem(manifold, num_envs, num_states, rng, init_noise, device):
     states = wp.array(init.astype(np.float32), dtype=dtype, device=device)
     problem = ls.Problem(num_envs)
     x = problem.add_states(states, manifold)
-    problem.add_prior(x, wp.array(truth.astype(np.float32), dtype=dtype, device=device))
-    problem.add_between(x, wp.array(meas.astype(np.float32), dtype=dtype, device=device), pairs)
+    problem.add_factor(ls.PriorFactor(x[:], wp.array(truth.astype(np.float32), dtype=dtype, device=device)))
+    between = wp.array(meas.astype(np.float32), dtype=dtype, device=device)
+    problem.add_factor(ls.BetweenFactor(x[pairs[:, 0]], x[pairs[:, 1]], between))
     return problem, states, truth
 
 
@@ -143,7 +144,8 @@ def test_se3_pose_graph(test, device):
             poses = wp.array(init.astype(np.float32), dtype=wp.mat44, device=device)
             problem = ls.Problem(E)
             x = problem.add_states(poses, ls.Manifold.SE3, constant=[0])
-            problem.add_between(x, wp.array(meas.astype(np.float32), dtype=wp.mat44, device=device), pairs)
+            between = wp.array(meas.astype(np.float32), dtype=wp.mat44, device=device)
+            problem.add_factor(ls.BetweenFactor(x[pairs[:, 0]], x[pairs[:, 1]], between))
             result = ls.Solver(method=method, max_iterations=30).solve(problem)
             test.assertLess(result.final_cost.numpy().max(), 1e-3)
             reason = result.reason.numpy()
@@ -211,8 +213,9 @@ def test_se3_transform_storage(test, device):
         poses = wp.array(values.astype(np.float32), dtype=dtype, device=device)
         problem = ls.Problem(E)
         x = problem.add_states(poses, ls.Manifold.SE3)
-        problem.add_prior(x, wp.array(anchor.astype(np.float32), dtype=dtype, device=device), indices=[0])
-        problem.add_between(x, wp.array(measured.astype(np.float32), dtype=dtype, device=device), pairs)
+        problem.add_factor(ls.PriorFactor(x[[0]], wp.array(anchor.astype(np.float32), dtype=dtype, device=device)))
+        between = wp.array(measured.astype(np.float32), dtype=dtype, device=device)
+        problem.add_factor(ls.BetweenFactor(x[pairs[:, 0]], x[pairs[:, 1]], between))
         result = ls.Solver(max_iterations=40).solve(problem)
         reason = result.reason.numpy()
         test.assertTrue(ls.Termination.is_converged(reason).all(), dtype)
@@ -240,11 +243,8 @@ def test_se3_transform_custom_factor(test, device):
     poses = wp.array(np.tile([0, 0, 0, 0, 0, 0, 1.0], (E, 1, 1)).astype(np.float32), dtype=wp.transform, device=device)
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
-    problem.add_custom(
-        transformed_point,
-        x[0],
-        data=tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b)),
-    )
+    data = tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b))
+    problem.add_factor(ls.CustomFactor(transformed_point, x[0], data=data))
     ls.Solver(max_iterations=40).solve(problem)
     test.assertLess(np.abs(_to_matrices(poses.numpy()[:, 0]) - truth).max(), 1e-4)
 
@@ -261,12 +261,9 @@ def test_huber_rejects_outliers(test, device):
         x = wp.array(np.zeros((E, 1, 3), dtype=np.float32), dtype=wp.vec3, device=device)
         problem = ls.Problem(E)
         s = problem.add_states(x, ls.Manifold.VECTOR)
-        problem.add_prior(
-            s,
-            wp.array(meas.astype(np.float32), dtype=wp.vec3, device=device),
-            indices=0,  # every factor pulls state 0
-            loss=ls.RobustLoss(kind, 0.1),
-        )
+        measurements = wp.array(meas.astype(np.float32), dtype=wp.vec3, device=device)
+        # Every factor pulls state 0.
+        problem.add_factor(ls.PriorFactor(s[0], measurements), loss=ls.RobustLoss(kind, 0.1))
         ls.Solver(max_iterations=50).solve(problem)
         errors[kind] = np.abs(x.numpy()[:, 0] - target).max()
     test.assertGreater(errors["trivial"], 1.0)
@@ -289,7 +286,7 @@ def test_argument_checks(test, device):
         problem.add_states(wp.zeros((3, 3), dtype=wp.mat44, device=device), ls.Manifold.SE3)
     big = ls.Problem(1)
     x = big.add_states(wp.zeros((1, 30), dtype=wp.mat44, device=device), ls.Manifold.SE3)
-    big.add_prior(x, wp.zeros((1, 30), dtype=wp.mat44, device=device))
+    big.add_factor(ls.PriorFactor(x[:], wp.zeros((1, 30), dtype=wp.mat44, device=device)))
     with test.assertRaises(ValueError):  # 180 unknowns > the dense tile limit
         ls.Solver().solve(big)
 
@@ -345,7 +342,7 @@ def test_custom_point_to_point(test, device):
         poses = wp.array(init[:, None].astype(np.float32), dtype=wp.mat44, device=device)
         problem = ls.Problem(E)
         x = problem.add_states(poses, ls.Manifold.SE3)
-        problem.add_custom(point_to_point, x[0], data=(a, b), jacobian=jacobian)
+        problem.add_factor(ls.CustomFactor(point_to_point, x[0], data=(a, b), jacobian=jacobian))
         result = ls.Solver(max_iterations=30).solve(problem)
         test.assertLess(result.final_cost.numpy().max(), 1e-8, name)
         solutions[name] = poses.numpy()[:, 0]
@@ -378,12 +375,9 @@ def test_custom_two_slots_of_two_kinds(test, device):
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
     p = problem.add_states(points, ls.Manifold.VECTOR)
-    problem.add_prior(x, wp.array(poses_true.astype(np.float32), dtype=wp.mat44, device=device))
-    problem.add_custom(
-        body_frame_point,
-        [(x, pose_idx), (p, point_idx)],
-        data=wp.array(obs.astype(np.float32), dtype=wp.vec3, device=device),
-    )
+    problem.add_factor(ls.PriorFactor(x[:], wp.array(poses_true.astype(np.float32), dtype=wp.mat44, device=device)))
+    observations = wp.array(obs.astype(np.float32), dtype=wp.vec3, device=device)
+    problem.add_factor(ls.CustomFactor(body_frame_point, [x[pose_idx], p[point_idx]], data=observations))
     result = ls.Solver(max_iterations=40).solve(problem)
     test.assertLess(result.final_cost.numpy().max(), 1e-8)
     test.assertLess(np.abs(points.numpy() - points_true).max(), 1e-3)
@@ -401,7 +395,7 @@ def test_custom_factor_with_huber(test, device):
     poses = wp.array(np.tile(np.eye(4), (E, 1, 1, 1)).astype(np.float32), dtype=wp.mat44, device=device)
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
-    problem.add_custom(point_to_point, x[0], data=(a, b), loss=ls.RobustLoss("cauchy", 0.1))
+    problem.add_factor(ls.CustomFactor(point_to_point, x[0], data=(a, b)), loss=ls.RobustLoss("cauchy", 0.1))
     ls.Solver(max_iterations=60).solve(problem)
     test.assertLess(np.abs(poses.numpy()[:, 0] - truth)[:, :3, 3].max(), 0.05)
 
@@ -443,7 +437,9 @@ def _point_problem(device, targets):
     x = wp.array(np.zeros((E, 1, 3), dtype=np.float32), dtype=wp.vec3, device=device)
     problem = ls.Problem(E)
     s = problem.add_states(x, ls.Manifold.VECTOR)
-    problem.add_prior(s, wp.array(targets[:, None].astype(np.float32), dtype=wp.vec3, device=device))
+    problem.add_factor(
+        ls.PriorFactor(s[0], wp.array(targets[:, None].astype(np.float32), dtype=wp.vec3, device=device))
+    )
     return problem, s, x
 
 
@@ -454,7 +450,7 @@ def test_constraint_equality_sphere(test, device):
     expected = targets / np.linalg.norm(targets, axis=1, keepdims=True)
     for jacobian in (None, on_unit_sphere_jacobian):
         problem, s, x = _point_problem(device, targets)
-        problem.add_constraint(on_unit_sphere, s[0], kind="equality", jacobian=jacobian)
+        problem.add_constraint(ls.CustomFactor(on_unit_sphere, s[0], jacobian=jacobian), kind="equality")
         result = ls.ConstrainedSolver(constraint_tolerance=1e-5).solve(problem)
         test.assertTrue((result.status.numpy() == 1).all())
         test.assertLess(result.violation.numpy().max(), 1e-5)
@@ -472,7 +468,7 @@ def test_constraint_tight_tolerance_keeps_multipliers(test, device):
     rng = np.random.default_rng(14)
     targets = rng.normal(size=(256, 3)) * 2.0
     problem, s, _ = _point_problem(device, targets)
-    problem.add_constraint(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian)
+    problem.add_constraint(ls.CustomFactor(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian))
     solver = ls.ConstrainedSolver(constraint_tolerance=1e-5)
     result = solver.solve(problem)
     test.assertTrue((result.status.numpy() == 1).all())
@@ -492,7 +488,8 @@ def test_constraint_inequality_half_space(test, device):
     b = np.where(np.arange(E) % 2 == 0, targets[:, 2] - 0.5, targets[:, 2] + 0.5)  # even: active
     plane = np.concatenate([np.tile(normal, (E, 1)), b[:, None]], axis=1)[:, None].astype(np.float32)
     problem, s, x = _point_problem(device, targets)
-    problem.add_constraint(below_plane, s[0], wp.array(plane, dtype=wp.vec4, device=device), kind="inequality")
+    planes = wp.array(plane, dtype=wp.vec4, device=device)
+    problem.add_constraint(ls.CustomFactor(below_plane, s[0], planes), kind="inequality")
     result = ls.ConstrainedSolver().solve(problem)
     expected = targets.copy()
     expected[::2, 2] = b[::2]  # projected onto the plane
@@ -509,8 +506,10 @@ def test_constraint_on_a_lie_group_state(test, device):
     poses = wp.array(np.tile(np.eye(4), (E, 1, 1, 1)).astype(np.float32), dtype=wp.mat44, device=device)
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
-    problem.add_prior(x, wp.array(targets[:, None].astype(np.float32), dtype=wp.mat44, device=device))
-    problem.add_constraint(pose_on_ground, x[0])
+    problem.add_factor(
+        ls.PriorFactor(x[0], wp.array(targets[:, None].astype(np.float32), dtype=wp.mat44, device=device))
+    )
+    problem.add_constraint(ls.CustomFactor(pose_on_ground, x[0]))
     with test.assertRaises(ValueError):  # constraints need the constrained solver
         ls.Solver().solve(problem)
     result = ls.ConstrainedSolver().solve(problem)
@@ -525,6 +524,30 @@ def test_constraint_on_a_lie_group_state(test, device):
 # ---------------------------------------------------------------------------------------------
 # Box bounds, shared data, warm starts, graph capture
 # ---------------------------------------------------------------------------------------------
+
+
+def test_builtin_factor_as_constraint(test, device):
+    """Any factor is a constraint: a between factor holds two points one offset apart.
+
+    Two vector states pulled toward their targets, with l - r - δ = 0: the solution splits the
+    misfit evenly, l = (t_l + t_r + δ) / 2, r = l - δ.
+    """
+    rng = np.random.default_rng(15)
+    E = 32
+    targets = rng.normal(size=(E, 2, 3))
+    offsets = rng.normal(size=(E, 1, 3))
+    x = wp.zeros((E, 2), dtype=wp.vec3, device=device)
+    problem = ls.Problem(E)
+    p = problem.add_states(x, ls.Manifold.VECTOR)
+    problem.add_factor(ls.PriorFactor(p[:], wp.array(targets.astype(np.float32), dtype=wp.vec3, device=device)))
+    delta = wp.array(offsets.astype(np.float32), dtype=wp.vec3, device=device)
+    problem.add_constraint(ls.BetweenFactor(p[0], p[1], delta))
+    result = ls.ConstrainedSolver(constraint_tolerance=1e-5).solve(problem)
+    test.assertTrue((result.status.numpy() == 1).all())
+    left = 0.5 * (targets[:, 0] + targets[:, 1] + offsets[:, 0])
+    solved = x.numpy()
+    test.assertLess(np.abs(solved[:, 0] - left).max(), 1e-3)
+    test.assertLess(np.abs(solved[:, 1] - (left - offsets[:, 0])).max(), 1e-3)
 
 
 @wp.func
@@ -550,8 +573,8 @@ def test_box_bounds_clamp_priors(test, device):
     problem = ls.Problem(E)
     s = problem.add_states(x, ls.Manifold.VECTOR, lower=lower, upper=upper)
     v = problem.add_states(scalars, ls.Manifold.VECTOR, upper=scalar_upper)
-    problem.add_prior(s, wp.array(targets.astype(np.float32), dtype=wp.vec3, device=device))
-    problem.add_prior(v, wp.array(targets[:, :, 0].astype(np.float32), dtype=float, device=device))
+    problem.add_factor(ls.PriorFactor(s[:], wp.array(targets.astype(np.float32), dtype=wp.vec3, device=device)))
+    problem.add_factor(ls.PriorFactor(v[:], wp.array(targets[:, :, 0].astype(np.float32), dtype=float, device=device)))
     ls.Solver(max_iterations=40).solve(problem)
     solved = x.numpy()
     test.assertTrue(np.all(solved >= lower.astype(np.float32)) and np.all(solved <= upper.astype(np.float32)))
@@ -568,8 +591,8 @@ def test_box_bounds_hold_a_coupled_component(test, device):
     p = wp.zeros((E, 1), dtype=wp.vec2, device=device)
     problem = ls.Problem(E)
     s = problem.add_states(p, ls.Manifold.VECTOR, upper=[0.2, np.inf])
-    problem.add_prior(s, wp.zeros((E, 1), dtype=wp.vec2, device=device))
-    problem.add_custom(sum_to_two, s[0])
+    problem.add_factor(ls.PriorFactor(s[0], wp.zeros((E, 1), dtype=wp.vec2, device=device)))
+    problem.add_factor(ls.CustomFactor(sum_to_two, s[0]))
     ls.Solver(max_iterations=50).solve(problem)
     test.assertLess(np.abs(p.numpy()[:, 0] - [0.2, 180.0 / 101.0]).max(), 1e-4)
     with test.assertRaises(ValueError):  # Lie groups take constraints, not box bounds
@@ -603,7 +626,7 @@ def test_shared_data(test, device):
         x = wp.zeros((E, 1), dtype=wp.vec3, device=device)
         problem = ls.Problem(E)
         s = problem.add_states(x, ls.Manifold.VECTOR)
-        problem.add_custom(offset_from, s[0], data, jacobian=offset_from_jacobian)
+        problem.add_factor(ls.CustomFactor(offset_from, s[0], data, jacobian=offset_from_jacobian))
         ls.Solver(method="gauss_newton").solve(problem)  # linear, analytic Jacobian: one exact step
         results.append(x.numpy()[:, 0])
     test.assertLess(np.abs(results[0] - anchors.mean(axis=0)).max(), 1e-5)
@@ -622,6 +645,12 @@ def weighted_offset(p: wp.vec3, anchor: Anchor, scale: float, shift: wp.vec3) ->
     return scale * anchor.weight * (p - anchor.position - shift)
 
 
+@wp.func
+def weighted_offset_jacobian(p: wp.vec3, anchor: Anchor, scale: float, shift: wp.vec3) -> wp.mat33:
+    """Return the Jacobian of weighted_offset, scale * weight * I."""
+    return scale * anchor.weight * wp.identity(n=3, dtype=float)
+
+
 def test_single_state_batch_and_slots(test, device):
     """One-state batches, slots and the convergence report.
 
@@ -637,7 +666,7 @@ def test_single_state_batch_and_slots(test, device):
         problem = ls.Problem(E)
         s = problem.add_states(x, ls.Manifold.VECTOR)
         slot = s[0] if one_dimensional else (s, 0)
-        problem.add_custom(offset_from, slot, anchors, jacobian=offset_from_jacobian)
+        problem.add_factor(ls.CustomFactor(offset_from, slot, anchors, jacobian=offset_from_jacobian))
         result = ls.Solver(method="gauss_newton").solve(problem)  # linear: one exact step
         test.assertTrue(result.converged().all())
         test.assertTrue(ls.Termination.is_converged(result.reason).all())
@@ -647,7 +676,10 @@ def test_single_state_batch_and_slots(test, device):
 
 
 def test_custom_data_arrays(test, device):
-    """Data arrays of any dtype (a struct, a float, a vector), shared or per environment, in order."""
+    """Data arrays of any dtype, shared or per environment, reach the residual and its Jacobian in order.
+
+    The arrays are a struct, a float and a vector.
+    """
     rng = np.random.default_rng(12)
     E, F = 8, 6
     positions = rng.normal(size=(F, 3)).astype(np.float32)
@@ -663,19 +695,18 @@ def test_custom_data_arrays(test, device):
     x = wp.zeros((E, 1), dtype=wp.vec3, device=device)
     problem = ls.Problem(E)
     s = problem.add_states(x, ls.Manifold.VECTOR)
-    problem.add_custom(
-        weighted_offset,
-        s[0],
-        data=(
-            anchors,  # (factors,): shared
-            wp.array(scales, dtype=float, device=device),  # (factors,): shared
-            wp.array(shifts, dtype=wp.vec3, device=device),  # (environments, factors)
-        ),
+    data = (
+        anchors,  # (factors,): shared
+        wp.array(scales, dtype=float, device=device),  # (factors,): shared
+        wp.array(shifts, dtype=wp.vec3, device=device),  # (environments, factors)
     )
+    # Exact Jacobian: a numeric one in float32 moves the optimum by ~1e-4 (Gauss-Newton converges
+    # where J̃ᵀr = 0 for the approximate J̃).
+    problem.add_factor(ls.CustomFactor(weighted_offset, s[0], data=data, jacobian=weighted_offset_jacobian))
     ls.Solver(method="gauss_newton").solve(problem)
     w2 = (weights * scales) ** 2
     expected = np.einsum("f,efi->ei", w2, positions[None] + shifts) / w2.sum()
-    test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-4)
+    test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-5)
 
 
 @wp.func
@@ -692,19 +723,24 @@ def test_custom_argument_checks(test, device):
     x = problem.add_states(wp.zeros((E, 1), dtype=wp.mat44, device=device), ls.Manifold.SE3)
     anchors = wp.zeros(F, dtype=wp.vec3, device=device)
     with test.assertRaises(TypeError):  # no return type: the residual dimension is unknown
-        problem.add_custom(untyped_offset, s[0], data=anchors)
-    with test.assertRaises(ValueError):  # data arrays of different factor counts
-        problem.add_custom(point_to_point, x[0], data=(anchors, wp.zeros(F + 1, dtype=wp.vec3, device=device)))
-    with test.assertRaises(TypeError):  # a NumPy array, not a wp.array
-        problem.add_custom(offset_from, s[0], data=np.zeros((F, 3), dtype=np.float32))
-    with test.assertRaises(ValueError):  # more than four data arrays
-        problem.add_custom(offset_from, s[0], data=(anchors,) * 5)
-    with test.assertRaises(ValueError):  # an index array whose length is not the factor count
-        problem.add_custom(offset_from, (s, [0, 0]), data=anchors)
-    with test.assertRaises(TypeError):  # a bare batch, not a (batch, index) slot
-        problem.add_custom(offset_from, s, data=anchors)
+        ls.CustomFactor(untyped_offset, s[0], data=anchors)
     with test.assertRaises(TypeError):  # a residual that is not a @wp.func
-        problem.add_custom(lambda p, a: p - a, s[0], data=anchors)
+        ls.CustomFactor(lambda p, a: p - a, s[0], data=anchors)
+    with test.assertRaises(ValueError):  # data arrays of different factor counts
+        mismatched = (anchors, wp.zeros(F + 1, dtype=wp.vec3, device=device))
+        problem.add_factor(ls.CustomFactor(point_to_point, x[0], data=mismatched))
+    with test.assertRaises(TypeError):  # a NumPy array, not a wp.array
+        problem.add_factor(ls.CustomFactor(offset_from, s[0], data=np.zeros((F, 3), dtype=np.float32)))
+    with test.assertRaises(ValueError):  # more than four data arrays
+        problem.add_factor(ls.CustomFactor(offset_from, s[0], data=(anchors,) * 5))
+    with test.assertRaises(ValueError):  # an index array whose length is not the factor count
+        problem.add_factor(ls.CustomFactor(offset_from, s[[0, 0]], data=anchors))
+    with test.assertRaises(TypeError):  # a bare batch, not a slot
+        problem.add_factor(ls.CustomFactor(offset_from, s, data=anchors))
+    with test.assertRaises(TypeError):  # not a factor
+        problem.add_factor(offset_from)
+    with test.assertRaises(ValueError):  # a between factor on two state kinds
+        problem.add_factor(ls.BetweenFactor(s[0], x[0], wp.zeros((E, 1), dtype=wp.vec3, device=device)))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -766,7 +802,8 @@ def test_custom_manifold_sphere(test, device):
     problem = ls.Problem(E)
     s = problem.add_states(x, SPHERE)
     test.assertEqual(s.tangent, 2)
-    problem.add_custom(distance_to_plane, s[0], wp.array(points.astype(np.float32), dtype=wp.vec3, device=device))
+    planes = wp.array(points.astype(np.float32), dtype=wp.vec3, device=device)
+    problem.add_factor(ls.CustomFactor(distance_to_plane, s[0], planes))
     ls.Solver(max_iterations=30).solve(problem)
     solved = x.numpy()[:, 0]
     test.assertLess(np.abs(np.linalg.norm(solved, axis=1) - 1.0).max(), 1e-5)  # stays on the sphere
@@ -795,11 +832,8 @@ def test_custom_manifold_quaternion(test, device):
     q = wp.array(np.tile([0.0, 0.0, 0.0, 1.0], (E, 1, 1)).astype(np.float32), dtype=wp.quat, device=device)
     problem = ls.Problem(E)
     s = problem.add_states(q, QUATERNION)
-    problem.add_custom(
-        rotated_point,
-        s[0],
-        data=tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b)),
-    )
+    data = tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b))
+    problem.add_factor(ls.CustomFactor(rotated_point, s[0], data=data))
     ls.Solver(max_iterations=40).solve(problem)
     solved = q.numpy()[:, 0]
     test.assertLess(np.abs(np.linalg.norm(solved, axis=1) - 1.0).max(), 1e-5)
@@ -824,7 +858,7 @@ def test_custom_manifold_checks(test, device):
         problem.add_states(wp.zeros((2, 1), dtype=wp.vec3, device=device), SPHERE, lower=-1.0)
     s = problem.add_states(wp.zeros((2, 1), dtype=wp.vec3, device=device), SPHERE)
     with test.assertRaises(TypeError):  # built-in factors need built-in manifolds
-        problem.add_prior(s, wp.zeros((2, 1), dtype=wp.vec3, device=device))
+        problem.add_factor(ls.PriorFactor(s[0], wp.zeros((2, 1), dtype=wp.vec3, device=device)))
 
 
 def test_constrained_warm_start(test, device):
@@ -838,7 +872,7 @@ def test_constrained_warm_start(test, device):
     outer = {}
     for warm in (True, False):
         problem, s, _ = _point_problem(device, targets)
-        problem.add_constraint(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian)
+        problem.add_constraint(ls.CustomFactor(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian))
         solver = ls.ConstrainedSolver(warm_start=warm)
         first = solver.solve(problem)
         test.assertTrue((first.status.numpy() == 1).all())
@@ -864,7 +898,7 @@ def test_graph_capture(test, device):
     problem, x, _ = _chain_problem(ls.Manifold.SE3, 8, 6, rng, 0.3, device)
     cases.append((problem, x, ls.Solver(max_iterations=30)))
     problem, _, p = _point_problem(device, targets)
-    problem.add_constraint(on_unit_sphere, problem.state_batches[0][0])
+    problem.add_constraint(ls.CustomFactor(on_unit_sphere, problem.state_batches[0][0]))
     cases.append((problem, p, ls.ConstrainedSolver(constraint_tolerance=1e-5)))
     for problem, states, solver in cases:
         start = wp.clone(states)
@@ -900,6 +934,7 @@ for _name, _func in [
     ("test_constraint_tight_tolerance_keeps_multipliers", test_constraint_tight_tolerance_keeps_multipliers),
     ("test_constraint_inequality_half_space", test_constraint_inequality_half_space),
     ("test_constraint_on_a_lie_group_state", test_constraint_on_a_lie_group_state),
+    ("test_builtin_factor_as_constraint", test_builtin_factor_as_constraint),
     ("test_box_bounds_clamp_priors", test_box_bounds_clamp_priors),
     ("test_box_bounds_hold_a_coupled_component", test_box_bounds_hold_a_coupled_component),
     ("test_shared_data", test_shared_data),

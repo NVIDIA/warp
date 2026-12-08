@@ -19,6 +19,7 @@ Layout of this package:
 
 - ``_build``: the build inputs (cuNLSDx headers, ``cunlsdx_adapter.h``) and the built-ins;
 - ``_types``: manifolds and robust losses;
+- ``_factors``: the factors (prior, between, custom);
 - ``_kernels``: the kernels, generated per factor and state kind;
 - ``_problem``: states, factors and the problem;
 - ``_solver``: the unconstrained solver;
@@ -26,15 +27,20 @@ Layout of this package:
 """
 
 from warp._src.optim.least_squares._constrained import ConstrainedSolver, ConstrainedSolveResult
+from warp._src.optim.least_squares._factors import BetweenFactor, CustomFactor, Factor, PriorFactor
 from warp._src.optim.least_squares._problem import Problem, StateBatch
 from warp._src.optim.least_squares._solver import Solver, SolveResult, Termination
 from warp._src.optim.least_squares._types import CustomManifold, Manifold, RobustLoss
 
 __all__ = [
+    "BetweenFactor",
     "ConstrainedSolveResult",
     "ConstrainedSolver",
+    "CustomFactor",
     "CustomManifold",
+    "Factor",
     "Manifold",
+    "PriorFactor",
     "Problem",
     "RobustLoss",
     "SolveResult",

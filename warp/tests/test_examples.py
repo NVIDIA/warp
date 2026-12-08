@@ -367,15 +367,9 @@ add_example_test(
 )
 add_example_test(
     TestOptimExamples,
-    name="optim.example_least_squares_fit",
+    name="optim.example_least_squares_registration",
     devices=cuda_test_devices,
-    test_options={"num_channels": 512},
-)
-add_example_test(
-    TestOptimExamples,
-    name="optim.example_least_squares_pose_graph",
-    devices=cuda_test_devices,
-    test_options={"num_robots": 256},
+    test_options={"num_scans": 512},
 )
 
 

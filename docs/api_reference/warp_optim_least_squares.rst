@@ -13,10 +13,14 @@ API
    :nosignatures:
    :toctree: _generated
 
+   BetweenFactor
    ConstrainedSolveResult
    ConstrainedSolver
+   CustomFactor
    CustomManifold
+   Factor
    Manifold
+   PriorFactor
    Problem
    RobustLoss
    SolveResult

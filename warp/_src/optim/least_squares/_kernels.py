@@ -99,7 +99,7 @@ class _ItemSpec:
     data_dtypes: tuple = ()  # the dtype of each per-factor data array (built-ins: the measurements)
     residual: Any = None  # custom: the user's residual function
     jacobian: Any = None  # custom: the user's Jacobian function, or None (numeric)
-    constraint: bool = False  # custom: a constraint, turned into AL residuals
+    constraint: bool = False  # a constraint, turned into AL residuals
 
 
 def _item_kernel(spec: _ItemSpec) -> wp.Kernel:

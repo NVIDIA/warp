@@ -11,6 +11,7 @@ import numpy as np
 import warp as wp
 import warp._src.types
 from warp._src.optim.least_squares._build import _vec
+from warp._src.optim.least_squares._factors import BetweenFactor, CustomFactor, Factor, PriorFactor
 from warp._src.optim.least_squares._kernels import (
     _MAX_DATA,
     _accept_kernel,
@@ -33,7 +34,8 @@ class StateBatch:
     """A batch of states of one kind, ``(environments, states)``; see :meth:`Problem.add_states`.
 
     Index it to say which state a factor reads (a *slot*): ``batch[0]``, every factor reads state 0
-    of its environment; ``batch[indices]``, factor ``f`` reads state ``indices[f]``.
+    of its environment; ``batch[indices]``, factor ``f`` reads state ``indices[f]``; ``batch[:]``
+    (or any slice), factor ``f`` reads the ``f``-th state of the slice.
     """
 
     def __init__(
@@ -72,14 +74,16 @@ class StateBatch:
 
     def __getitem__(self, index) -> tuple:
         """The slot ``(batch, index)`` a factor reads: one state index for every factor, or an array of
-        one index per factor."""
+        one index per factor (a slice gives the states it selects, in order)."""
+        if isinstance(index, slice):
+            index = np.arange(self.num_states)[index]
         return (self, index)
 
     __iter__ = None  # indexing makes slots, not an iterable of states
 
 
 class _FactorBatch:
-    """A batch of factors of one kind: built-in priors / betweens, custom residuals, constraints."""
+    """A batch of factors of one kind: built-in priors / betweens, custom factors, constraints."""
 
     def __init__(self, spec: _ItemSpec, slots, data: list, loss, step, device):
         self.spec = spec
@@ -204,15 +208,17 @@ class Problem:
         problem = ls.Problem(num_envs=10_000)
         poses = problem.add_states(initial_poses, ls.Manifold.SE3)  # (10000, 1) wp.mat44
         # One factor per point (model_points, observed_points: (10000, 32) wp.vec3), all reading pose 0.
-        problem.add_custom(point_alignment, poses[0], data=(model_points, observed_points))
+        problem.add_factor(ls.CustomFactor(point_alignment, poses[0], data=(model_points, observed_points)))
         result = ls.Solver().solve(problem)
 
-    Built-in factors cover the common cases without a residual function, e.g. a pose graph:
+    Built-in factors (:class:`PriorFactor`, :class:`BetweenFactor`) cover the common cases without a
+    residual function, e.g. a pose graph:
 
     .. code-block:: python
 
         poses = problem.add_states(poses_array, ls.Manifold.SE3, constant=[0])  # (envs, 8) wp.mat44
-        problem.add_between(poses, odometry, pairs)  # odometry: (envs, 8) wp.mat44, pairs: (8, 2)
+        # odometry: (envs, 7) wp.mat44; factor f relates pose f and pose f + 1.
+        problem.add_factor(ls.BetweenFactor(poses[:-1], poses[1:], odometry))
     """
 
     def __init__(self, num_envs: int):
@@ -309,8 +315,7 @@ class Problem:
         """``[(batch, indices)]`` from the user's slots, each index array of length ``k`` (the factor count).
 
         ``states`` is one slot or a list of them; a slot is a pair ``(batch, index)``: one index
-        every factor reads, or one index per factor (``None``, built-ins only: factor ``f`` reads
-        state ``f``).
+        every factor reads, or one index per factor.
         """
         if isinstance(states, tuple) and states and isinstance(states[0], StateBatch):
             states = [states]
@@ -327,17 +332,17 @@ class Problem:
                     f"{owner}: a slot is a (batch, index) pair (got {type(batch).__name__} as its batch). "
                     "Fix: pass the batch Problem.add_states returned."
                 )
-            idx = None if given is None else np.asarray(given, dtype=np.int64)
+            if given is None:
+                raise TypeError(f"{owner}: a slot needs a state index (got None). Fix: pass batch[:] for state f.")
+            idx = np.asarray(given, dtype=np.int64)
             parsed.append((batch, idx))
-            if k is None and idx is not None and idx.ndim == 1:
+            if k is None and idx.ndim == 1:
                 k = idx.shape[0]
-        if k is None:  # no data and no index array: one factor (built-ins: one per state)
-            k = next((b.num_states for b, idx in parsed if idx is None), 1)
+        if k is None:  # no data and no index array: one factor
+            k = 1
         slots = []
         for batch, given in parsed:
-            if given is None:
-                idx = np.arange(k)
-            elif given.ndim == 0:
+            if given.ndim == 0:
                 idx = np.full(k, int(given))
             else:
                 idx = given
@@ -349,55 +354,25 @@ class Problem:
             slots.append((batch, idx))
         return slots
 
-    def _add_builtin(self, source, slots, measurements, loss, owner) -> None:
+    def _builtin(self, factor, owner, constraint) -> _FactorBatch:
+        measurements = factor.measurements
+        if not isinstance(measurements, wp.array):
+            raise TypeError(f"{owner}: measurements must be a wp.array (got {type(measurements).__name__}).")
         self._use(measurements, owner, "measurements")
+        slots = self._slots(factor.slots, measurements.shape[1], owner)
         kind = slots[0][0].kind
         if kind.manifold is None:
             raise TypeError(
                 f"{owner}: built-in factors need a built-in manifold (got the custom manifold {kind.name}). "
-                "Fix: write the residual as a Warp function and add it with add_custom."
+                "Fix: write the residual as a Warp function and add a CustomFactor."
             )
         if any(b.kind != kind for b, _ in slots):
             raise ValueError(f"{owner}: the states of one factor batch must be of one kind.")
         if not wp.types.types_equal(measurements.dtype, kind.dtype):
             raise TypeError(f"{owner}: measurements must have the states' dtype {wp.types.type_repr(kind.dtype)}.")
-        slots = self._slots(slots, measurements.shape[1], owner)
-        spec = _ItemSpec(source, tuple(b.kind for b, _ in slots), kind.tangent, (kind.dtype,))
-        self.factor_batches.append(_FactorBatch(spec, slots, [measurements], loss, 0.0, self.device))
-
-    def add_prior(
-        self,
-        states: StateBatch,
-        measurements: wp.array,
-        indices: Sequence[int] | int | None = None,
-        loss: RobustLoss | None = None,
-    ) -> None:
-        """Adds priors ``r = Log(Z⁻¹ X)`` (``x - z`` for vectors): factor ``f`` of each environment pulls
-        state ``indices[f]`` toward ``measurements[env, f]`` (by default ``indices[f] = f``; a single index:
-        every factor pulls that state)."""
-        self._add_builtin("prior", [(states, indices)], measurements, loss, "Problem.add_prior")
-
-    def add_between(
-        self,
-        states: StateBatch,
-        measurements: wp.array,
-        pairs: Any,
-        loss: RobustLoss | None = None,
-        right: StateBatch | None = None,
-    ) -> None:
-        """Adds between factors ``r = Log(Δ L⁻¹ R)`` (``l - r - δ`` for vectors): factor ``f`` of each
-        environment relates states ``pairs[f, 0]`` (L) and ``pairs[f, 1]`` (R, of ``right`` if given)
-        with the measurement ``measurements[env, f]``."""
-        pairs = np.asarray(pairs, dtype=np.int64)
-        if pairs.ndim != 2 or pairs.shape[1] != 2:
-            raise ValueError("Problem.add_between: pairs must be an (n, 2) array of state indices.")
-        self._add_builtin(
-            "between",
-            [(states, pairs[:, 0]), (right or states, pairs[:, 1])],
-            measurements,
-            loss,
-            "Problem.add_between",
-        )
+        source = "prior" if isinstance(factor, PriorFactor) else "between"
+        spec = _ItemSpec(source, tuple(b.kind for b, _ in slots), kind.tangent, (kind.dtype,), constraint=constraint)
+        return _FactorBatch(spec, slots, [measurements], None, 0.0, self.device)
 
     def _data_arrays(self, data, owner: str) -> list[wp.array]:
         """The per-factor data arrays as 2D ``(environments or 1, factors)`` arrays of one factor count."""
@@ -431,29 +406,12 @@ class Problem:
             out.append(array)
         return out
 
-    @staticmethod
-    def _residual_dim(function, owner: str) -> int:
-        """The length of the vector ``function`` is annotated to return (1 for a ``float``)."""
-        returned = getattr(getattr(function, "func", None), "__annotations__", {}).get("return")
-        if returned in warp._src.types.scalar_types or returned is float:
-            return 1
-        if warp._src.types.type_is_vector(returned):
-            return returned._length_
-        raise TypeError(
-            f"{owner}: {function.key} needs a return type, which sets the residual dimension "
-            f"(got {'none' if returned is None else warp._src.types.type_repr(returned)}). "
-            "Fix: annotate it, e.g. def f(...) -> wp.vec3 (or -> float for one residual)."
-        )
-
-    def _add_custom(self, owner, residual, states, data, jacobian, loss, step, constraint):
-        for name, function in (("residual", residual), ("jacobian", jacobian)):
-            if function is not None and not isinstance(function, wp.Function):
-                raise TypeError(f"{owner}: {name} must be a @wp.func (got {type(function).__name__}).")
-        data = self._data_arrays(data, owner)
-        slots = self._slots(states, data[0].shape[1] if data else None, owner)
+    def _custom(self, factor: CustomFactor, owner, constraint) -> _FactorBatch:
+        data = self._data_arrays(factor.data, owner)
+        slots = self._slots(factor.slots, data[0].shape[1] if data else None, owner)
         if not 1 <= len(slots) <= 2:
             raise ValueError(f"{owner}: factors read one or two states (got {len(slots)} slots).")
-        m = self._residual_dim(residual, owner)
+        m = factor.residual_dim
         cols = sum(b.tangent for b, _ in slots)
         if m > 64 or cols > 64:
             raise ValueError(
@@ -465,84 +423,59 @@ class Problem:
             tuple(b.kind for b, _ in slots),
             m,
             tuple(a.dtype for a in data),
-            residual,
-            jacobian,
+            factor.residual,
+            factor.jacobian,
             constraint,
         )
-        factor = _FactorBatch(spec, slots, data, loss, step, self.device)
-        self.factor_batches.append(factor)
-        return factor
+        return _FactorBatch(spec, slots, data, None, factor.numeric_step, self.device)
 
-    def add_custom(
-        self,
-        residual: wp.Function,
-        states: Any,
-        data: wp.array | Sequence[wp.array] | None = None,
-        *,
-        loss: RobustLoss | None = None,
-        jacobian: wp.Function | None = None,
-        numeric_step: float = 1e-3,
-    ) -> None:
-        """Adds a batch of factors whose residual is a Warp function.
+    def _factor_batch(self, factor: Factor, owner: str, constraint: bool) -> _FactorBatch:
+        if isinstance(factor, CustomFactor):
+            batch = self._custom(factor, owner, constraint)
+        elif isinstance(factor, (PriorFactor, BetweenFactor)):
+            batch = self._builtin(factor, owner, constraint)
+        else:
+            raise TypeError(
+                f"{owner}: factor must be a PriorFactor, BetweenFactor or CustomFactor (got {type(factor).__name__}). "
+                "Fix: write the residual as a @wp.func and pass ls.CustomFactor(residual, slots, data)."
+            )
+        self.factor_batches.append(batch)
+        return batch
 
-        Each environment gets the same factors, ``f = 0 .. F-1``. Factor ``f`` reads one state per
-        slot and one entry of each data array, and ``residual`` maps them to the factor's residual
-        vector:
+    def add_factor(self, factor: Factor, loss: RobustLoss | None = None) -> None:
+        """Adds a batch of factors to the cost of every environment.
+
+        .. code-block:: python
+
+            problem.add_factor(ls.BetweenFactor(poses[pairs[:, 0]], poses[pairs[:, 1]], odometry))
+            problem.add_factor(ls.CustomFactor(point_alignment, poses[0], data=(model, observed)), loss=loss)
+
+        Args:
+            factor: A :class:`PriorFactor`, :class:`BetweenFactor` or :class:`CustomFactor` (a
+                residual written as a Warp function).
+            loss: Optional robust loss applied to each factor's squared residual norm, e.g.
+                ``RobustLoss("cauchy", 0.1)`` for measurements with outliers.
+        """
+        batch = self._factor_batch(factor, "Problem.add_factor", False)
+        batch.loss = loss or RobustLoss()
+
+    def add_constraint(self, factor: Factor, kind: str = "equality") -> None:
+        """Adds constraints ``c(x) = 0`` (``kind="equality"``) or ``c(x) <= 0`` (``"inequality"``),
+        row by row, solved by :class:`ConstrainedSolver` (augmented Lagrangian).
+
+        ``factor`` is any factor of :meth:`add_factor`; its residual rows are the constraint values
+        ``c``. Usually a :class:`CustomFactor`:
 
         .. code-block:: python
 
             @wp.func
-            def point_alignment(pose: wp.mat44, model_point: wp.vec3, observed_point: wp.vec3) -> wp.vec3:
-                return wp.transform_point(pose, model_point) - observed_point
+            def on_unit_sphere(p: wp.vec3) -> float:
+                return wp.dot(p, p) - 1.0
 
 
-            problem.add_custom(point_alignment, poses[0], data=(model_points, observed_points))
-
-        The arguments are the slot states (in their dtypes), then ``data[0][env, f]``,
-        ``data[1][env, f]``, ...: ``residual(x0[, x1], d0, d1, ...)``. Its return type sets the
-        residual dimension: a vector (``-> wp.vec3``: 3) or ``-> float`` (1).
-
-        The Jacobian, with respect to each state's tangent under right perturbation (``x ⊞ δ``), is
-        ``jacobian(...)`` if given (same arguments; returns a ``(residual dimension) x (sum of the
-        slots' tangent sizes)`` matrix), otherwise central differences with step ``numeric_step`` on the
-        manifold, in the same kernel.
-
-        Args:
-            residual: A ``@wp.func`` with a return type: a vector, or ``float``.
-            states: The states each factor reads: one slot or a list of two. A slot is ``batch[index]``,
-                every factor reading state ``index`` of its environment, or ``batch[indices]``,
-                factor ``f`` reading state ``indices[f]`` (the same as the pairs ``(batch, index)``).
-            data: Per-factor inputs (measurements, geometry, ...): one CUDA array or a tuple of up
-                to four, each passed to ``residual`` as its own argument. Each is ``(environments,
-                factors)``, or ``(factors,)`` shared by every environment; any dtype, including a
-                ``@wp.struct``. The number of factors is their second dimension (or, without data,
-                the length of an index array).
-            loss: Optional robust loss.
-            jacobian: Optional ``@wp.func`` returning the analytic Jacobian.
-            numeric_step: Step of the numeric Jacobian.
-        """
-        self._add_custom("Problem.add_custom", residual, states, data, jacobian, loss, numeric_step, False)
-
-    def add_constraint(
-        self,
-        constraint: wp.Function,
-        states: Any,
-        data: wp.array | Sequence[wp.array] | None = None,
-        *,
-        kind: str = "equality",
-        jacobian: wp.Function | None = None,
-        numeric_step: float = 1e-3,
-    ) -> None:
-        """Adds constraints ``c(x) = 0`` (``kind="equality"``) or ``c(x) <= 0`` (``"inequality"``),
-        row by row, solved by :class:`ConstrainedSolver` (augmented Lagrangian).
-
-        ``constraint`` is a Warp function like a custom residual (:meth:`add_custom`): it takes the
-        slot states and one entry of each data array and returns the constraint values (its return
-        type, a vector or ``float``, sets their number); ``jacobian`` is optional likewise (numeric otherwise).
+            problem.add_constraint(ls.CustomFactor(on_unit_sphere, points[:]))
         """
         if kind not in ("equality", "inequality"):
             raise ValueError(f"Problem.add_constraint: kind must be 'equality' or 'inequality' (got {kind!r}).")
-        factor = self._add_custom(
-            "Problem.add_constraint", constraint, states, data, jacobian, None, numeric_step, True
-        )
-        factor.inequality = int(kind == "inequality")
+        batch = self._factor_batch(factor, "Problem.add_constraint", True)
+        batch.inequality = int(kind == "inequality")

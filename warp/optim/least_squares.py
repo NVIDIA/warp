@@ -14,10 +14,14 @@ Usage:
         import warp.optim.least_squares
 """
 
+from warp._src.optim.least_squares import BetweenFactor as BetweenFactor
 from warp._src.optim.least_squares import ConstrainedSolver as ConstrainedSolver
 from warp._src.optim.least_squares import ConstrainedSolveResult as ConstrainedSolveResult
+from warp._src.optim.least_squares import CustomFactor as CustomFactor
 from warp._src.optim.least_squares import CustomManifold as CustomManifold
+from warp._src.optim.least_squares import Factor as Factor
 from warp._src.optim.least_squares import Manifold as Manifold
+from warp._src.optim.least_squares import PriorFactor as PriorFactor
 from warp._src.optim.least_squares import Problem as Problem
 from warp._src.optim.least_squares import RobustLoss as RobustLoss
 from warp._src.optim.least_squares import Solver as Solver
