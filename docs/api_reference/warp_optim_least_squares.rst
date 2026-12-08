@@ -13,17 +13,17 @@ API
    :nosignatures:
    :toctree: _generated
 
+   AugmentedLagrangianOptimizer
    BetweenFactor
-   ConstrainedSolveResult
-   ConstrainedSolver
    CustomFactor
    CustomManifold
    Factor
+   GaussNewtonOptimizer
+   LevenbergMarquardtOptimizer
    Manifold
+   OptimizationResult
    PriorFactor
    Problem
    RobustLoss
-   SolveResult
-   Solver
    StateBatch
    Termination

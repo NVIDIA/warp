@@ -22,29 +22,34 @@ Layout of this package:
 - ``_factors``: the factors (prior, between, custom);
 - ``_kernels``: the kernels, generated per factor and state kind;
 - ``_problem``: states, factors and the problem;
-- ``_solver``: the unconstrained solver;
-- ``_constrained``: the augmented-Lagrangian solver.
+- ``_optimizer``: the Gauss-Newton and Levenberg-Marquardt optimizers and the result;
+- ``_augmented_lagrangian``: the augmented-Lagrangian optimizer (constraints).
 """
 
-from warp._src.optim.least_squares._constrained import ConstrainedSolver, ConstrainedSolveResult
+from warp._src.optim.least_squares._augmented_lagrangian import AugmentedLagrangianOptimizer
 from warp._src.optim.least_squares._factors import BetweenFactor, CustomFactor, Factor, PriorFactor
+from warp._src.optim.least_squares._optimizer import (
+    GaussNewtonOptimizer,
+    LevenbergMarquardtOptimizer,
+    OptimizationResult,
+    Termination,
+)
 from warp._src.optim.least_squares._problem import Problem, StateBatch
-from warp._src.optim.least_squares._solver import Solver, SolveResult, Termination
 from warp._src.optim.least_squares._types import CustomManifold, Manifold, RobustLoss
 
 __all__ = [
+    "AugmentedLagrangianOptimizer",
     "BetweenFactor",
-    "ConstrainedSolveResult",
-    "ConstrainedSolver",
     "CustomFactor",
     "CustomManifold",
     "Factor",
+    "GaussNewtonOptimizer",
+    "LevenbergMarquardtOptimizer",
     "Manifold",
+    "OptimizationResult",
     "PriorFactor",
     "Problem",
     "RobustLoss",
-    "SolveResult",
-    "Solver",
     "StateBatch",
     "Termination",
 ]

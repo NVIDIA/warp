@@ -160,8 +160,11 @@ _al_update_group = _builtin(
     },
 )
 
-# cuNLSDx step::Termination codes (SolveResult.reason).
+# Termination codes (OptimizationResult.reason): cuNLSDx step::Termination, then the augmented Lagrangian's.
 _MAX_ITERATIONS = 6
+_FEASIBLE = 10
+_PENALTY_STALLED = 11
+_MAX_OUTER_ITERATIONS = 12
 
 
 def _loss_builtins(m: int, cols: int):

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The solvers' kernels: generated per factor and state kind (cached), and the fixed step-control
+"""The optimizers' kernels: generated per factor and state kind (cached), and the fixed step-control
 and augmented-Lagrangian kernels."""
 
 import itertools
@@ -11,7 +11,9 @@ from typing import Any
 
 import warp as wp
 from warp._src.optim.least_squares._build import (
+    _FEASIBLE,
     _MAX_ITERATIONS,
+    _PENALTY_STALLED,
     _al_builtins,
     _al_update_group,
     _al_update_row,
@@ -678,7 +680,7 @@ def _outer_kernel(
     num_running: wp.array(dtype=wp.int32),
 ):
     """One outer step per environment, after the rows (_row_kernel): penalty growth per constraint
-    batch (cuNLSDx ``al::UpdateGroup``), and this solver's stopping policy: done once feasible,
+    batch (cuNLSDx ``al::UpdateGroup``), and this optimizer's stopping policy: done once feasible,
     stalled once a batch stalls at max_penalty."""
     env = wp.tid()
     if running[env] == 0:
@@ -706,10 +708,10 @@ def _outer_kernel(
     worst_violation[env] = worst
     if worst <= tolerance:
         running[env] = 0
-        status[env] = 1  # feasible
+        status[env] = _FEASIBLE
     elif stalled != 0:
         running[env] = 0
-        status[env] = 2  # stalled at max_penalty
+        status[env] = _PENALTY_STALLED
     else:
         wp.atomic_add(num_running, 0, 1)
 
@@ -718,5 +720,5 @@ def _outer_kernel(
 def _forget_multipliers_kernel(rows: int, status: wp.array(dtype=wp.int32), multipliers: wp.array(dtype=float)):
     """A warm start keeps an environment's multipliers only if its last solve ended feasible."""
     k = wp.tid()
-    if status[k // rows] != 1:
+    if status[k // rows] != _FEASIBLE:
         multipliers[k] = 0.0

@@ -102,7 +102,7 @@ class _FactorBatch:
         self.columns = wp.array(cols, dtype=wp.int32, device=device)
         self.kernel = _cached(spec, lambda: _item_kernel(spec))
         self.assemble = _cached(("assemble", spec.m, self.dims), lambda: _assemble_kernel(spec.m, self.dims))
-        # Constraints: kind, and the multipliers and penalty a ConstrainedSolver sets.
+        # Constraints: kind, and the multipliers and penalty an AugmentedLagrangianOptimizer sets.
         self.inequality = 0
         self.multipliers: wp.array | None = None
         self.penalty: wp.array | None = None
@@ -188,9 +188,9 @@ class Problem:
     """A batch of nonlinear least-squares problems of one shape, one per environment.
 
     Every array has a leading environment dimension. The cost of an environment is half the sum
-    over its factors of the (robustified) squared residual norm. :meth:`Solver.solve` updates the
+    over its factors of the (robustified) squared residual norm. An optimizer's ``optimize`` updates the
     state arrays in place; problems with constraints (:meth:`add_constraint`) are solved by
-    :class:`ConstrainedSolver`.
+    :class:`AugmentedLagrangianOptimizer`.
 
     Example: align 10,000 point sets, each to its own observations, in one solve. The residual
     is a Warp function of the pose and of one entry of each data array.
@@ -209,7 +209,7 @@ class Problem:
         poses = problem.add_states(initial_poses, ls.Manifold.SE3)  # (10000, 1) wp.mat44
         # One factor per point (model_points, observed_points: (10000, 32) wp.vec3), all reading pose 0.
         problem.add_factor(ls.CustomFactor(point_alignment, poses[0], data=(model_points, observed_points)))
-        result = ls.Solver().solve(problem)
+        result = ls.LevenbergMarquardtOptimizer().optimize(problem)
 
     Built-in factors (:class:`PriorFactor`, :class:`BetweenFactor`) cover the common cases without a
     residual function, e.g. a pose graph:
@@ -461,7 +461,7 @@ class Problem:
 
     def add_constraint(self, factor: Factor, kind: str = "equality") -> None:
         """Adds constraints ``c(x) = 0`` (``kind="equality"``) or ``c(x) <= 0`` (``"inequality"``),
-        row by row, solved by :class:`ConstrainedSolver` (augmented Lagrangian).
+        row by row, solved by :class:`AugmentedLagrangianOptimizer`.
 
         ``factor`` is any factor of :meth:`add_factor`; its residual rows are the constraint values
         ``c``. Usually a :class:`CustomFactor`:

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The unconstrained solver (Solver, SolveResult): Levenberg-Marquardt or Gauss-Newton over every
+"""The unconstrained optimizers (GaussNewtonOptimizer, LevenbergMarquardtOptimizer) and the result of
+every optimizer (OptimizationResult, Termination): Gauss-Newton or Levenberg-Marquardt over every
 environment at once, as a pipeline of kernels."""
 
 import enum
@@ -31,13 +32,16 @@ from warp._src.optim.least_squares._kernels import (
 from warp._src.optim.least_squares._problem import Problem
 
 # ---------------------------------------------------------------------------------------------
-# The solvers
+# The optimizers
 # ---------------------------------------------------------------------------------------------
 
 
 class Termination(enum.IntEnum):
-    """Why an environment's solve stopped: the values of :attr:`SolveResult.reason` (cuNLSDx's
-    ``step::Termination`` and ``step::Convergence`` codes)."""
+    """Why an environment's solve stopped: the values of :attr:`OptimizationResult.reason`.
+
+    Codes 0 to 9 are cuNLSDx's ``step::Termination`` and ``step::Convergence`` (Gauss-Newton and
+    Levenberg-Marquardt); 10 to 12 are the augmented Lagrangian's.
+    """
 
     NOT_SOLVED = 0
     """Left out of the solve (``active``), or never started."""
@@ -57,33 +61,47 @@ class Termination(enum.IntEnum):
     """As ``MAX_REJECTED_STEPS``, with the last step or its cost not finite."""
     NON_FINITE_COST = 9
     """Not started: the initial cost was not finite."""
+    FEASIBLE = 10
+    """Converged (augmented Lagrangian): every constraint within ``constraint_tolerance``."""
+    PENALTY_STALLED = 11
+    """Augmented Lagrangian: a constraint's violation stopped falling at ``max_penalty``."""
+    MAX_OUTER_ITERATIONS = 12
+    """Augmented Lagrangian: still infeasible at ``max_outer_iterations``."""
 
     @staticmethod
     def is_converged(reason) -> np.ndarray:
-        """Which environments converged (``COST_TOLERANCE`` .. ``NO_COST_DECREASE``), from a NumPy array
-        of reasons (or a ``wp.array``, copied to the host)."""
+        """Which environments converged (``COST_TOLERANCE`` .. ``NO_COST_DECREASE``, ``FEASIBLE``), from a
+        NumPy array of reasons (or a ``wp.array``, copied to the host)."""
         reason = reason.numpy() if isinstance(reason, wp.array) else np.asarray(reason)
-        return (reason >= Termination.COST_TOLERANCE) & (reason <= Termination.NO_COST_DECREASE)
+        unconstrained = (reason >= Termination.COST_TOLERANCE) & (reason <= Termination.NO_COST_DECREASE)
+        return unconstrained | (reason == Termination.FEASIBLE)
 
 
 @dataclass
-class SolveResult:
-    """Per-environment outcome of a solve (CUDA arrays; NumPy copies via ``.numpy()``).
+class OptimizationResult:
+    """Per-environment outcome of an optimizer's solve (CUDA arrays; NumPy copies via ``.numpy()``).
 
-    The arrays are the solver's buffers for the problem: the next solve of the same problem
+    The arrays are the optimizer's buffers for the problem: the next solve of the same problem
     overwrites them (``wp.clone`` to keep them).
 
     Attributes:
-        initial_cost: Cost before the solve.
+        initial_cost: Cost before the solve (with constraints: of the factors, without them).
         final_cost: Cost after it.
-        iterations: Iterations each environment ran.
+        iterations: Iterations each environment ran (augmented Lagrangian: the inner
+            Levenberg-Marquardt iterations, summed over the outer ones).
         reason: Why it stopped, a :class:`Termination` code per environment.
+        violation: Augmented Lagrangian only: the largest constraint violation (|c| for
+            equalities, max(c, 0) for inequalities); ``None`` otherwise.
+        outer_iterations: Augmented Lagrangian only: outer (multiplier) iterations each
+            environment ran; ``None`` otherwise.
     """
 
     initial_cost: wp.array
     final_cost: wp.array
     iterations: wp.array
     reason: wp.array
+    violation: wp.array | None = None
+    outer_iterations: wp.array | None = None
 
     def converged(self) -> np.ndarray:
         """Which environments converged, as a NumPy bool array (copies ``reason`` to the host: not
@@ -115,7 +133,7 @@ class _System:
 
 
 class _Workspace:
-    """The solver's buffers for one problem, kept between solves (and between AL inner solves).
+    """The optimizer's buffers for one problem, kept between solves (and between AL inner solves).
 
     ``current`` is the linearization at the states, ``trial`` the one at the trial states x ⊞ δ:
     each iteration linearizes once, at the trial, and an accepted step copies it to ``current``.
@@ -139,7 +157,7 @@ class _Workspace:
         self.initial_cost = wp.empty(E, dtype=float, device=dev)
         # The inner loop's test (capture_while): iterations run, environments still active, go.
         self.loop = {name: wp.zeros(1, dtype=wp.int32, device=dev) for name in ("count", "num_active", "go")}
-        self.al = None  # the ConstrainedSolver's state (_ALState), kept between solves
+        self.al = None  # the AugmentedLagrangianOptimizer's state (_ALState), kept between solves
         self.solve_kernel = _cached(("solve", n), lambda: _solve_kernel(n))
         self.accept_items = [
             _cached(("accept_items", f.m, sum(f.dims)), lambda f=f: _accept_items_kernel(f.m, sum(f.dims)))
@@ -171,43 +189,19 @@ def _max_dense_unknowns(device) -> int:
     return n
 
 
-class Solver:
-    """Levenberg-Marquardt or Gauss-Newton over every environment of a :class:`Problem` at once.
+class _Optimizer:
+    """What the Gauss-Newton and Levenberg-Marquardt optimizers share: the iteration (Gauss-Newton
+    is Levenberg-Marquardt without damping) and ``optimize``."""
 
-    Each iteration solves the damped normal equations at the states, linearizes at the trial
-    states x ⊞ δ, and takes or rejects the step per environment (cuNLSDx ``step``). The test is
-    built to converge below the float32 resolution of the cost: the actual reduction is summed
-    factor by factor (exact where residuals do not change), and a step whose predicted reduction is
-    below that resolution (about 2e-6 of the cost; near a constrained optimum, where objective and
-    constraints balance) is taken iff it lowers the gradient norm |g|, which float32 resolves
-    far more finely. A taken step's linearization is the next iteration's.
-
-    Solves read nothing back during a graph capture, so after one solve of a problem (which
-    allocates its buffers and loads its kernels), ``solve`` can be captured in a CUDA graph
-    (``wp.ScopedCapture``) and replayed, converging or ``real_time``. Outside a capture the
-    converging loop reads its flag back after each iteration.
-
-    Args:
-        method: ``"levenberg_marquardt"`` or ``"gauss_newton"``.
-        max_iterations: Iterations per solve.
-        cost_tolerance, state_tolerance, relative_reduction_tolerance: Convergence tests, per
-            environment (cuNLSDx ``step::StepTolerances``).
-        real_time: Run exactly ``max_iterations`` iterations; otherwise stop once every
-            environment has converged (a ``wp.capture_while`` loop on a device flag).
-        initial_lambda, lambda_min, lambda_max, lambda_upscale, lambda_downscale,
-        lambda_downscale_threshold, min_diagonal, step_accept_threshold,
-        max_consecutive_rejected_steps: Levenberg-Marquardt damping (cuNLSDx
-            ``step::DampingRule``).
-    """
+    _gauss_newton = 0
 
     def __init__(
         self,
-        method: str = "levenberg_marquardt",
-        max_iterations: int = 50,
-        cost_tolerance: float = 1e-10,
-        state_tolerance: float = 1e-10,
-        relative_reduction_tolerance: float = 1e-8,
-        real_time: bool = False,
+        max_iterations: int,
+        cost_tolerance: float,
+        state_tolerance: float,
+        relative_reduction_tolerance: float,
+        real_time: bool,
         initial_lambda: float = 1e-4,
         lambda_min: float = 1e-10,
         lambda_max: float = 1e10,
@@ -218,9 +212,6 @@ class Solver:
         step_accept_threshold: float = 1e-3,
         max_consecutive_rejected_steps: int = 10,
     ):
-        if method not in ("levenberg_marquardt", "gauss_newton"):
-            raise ValueError(f"Solver: unknown method {method!r}.")
-        self.method = method
         self.max_iterations = max_iterations
         self.real_time = real_time
         self.tolerances = (state_tolerance, cost_tolerance, relative_reduction_tolerance, step_accept_threshold)
@@ -261,14 +252,14 @@ class Solver:
         return ws
 
     @staticmethod
-    def _check(problem: Problem) -> None:
+    def _check(problem: Problem, owner: str) -> None:
         n = problem.num_unknowns
         if n == 0 or not problem.factor_batches:
-            raise ValueError("Solver.solve: the problem has no free states or no factors.")
+            raise ValueError(f"{owner}: the problem has no free states or no factors.")
         limit = _max_dense_unknowns(problem.device)
         if n > limit:
             raise ValueError(
-                f"Solver.solve: {n} unknowns per environment exceed the dense tile solve's limit of {limit} on "
+                f"{owner}: {n} unknowns per environment exceed the dense tile solve's limit of {limit} on "
                 f"{problem.device.name} (got {n}, expected <= {limit}). Fix: make some states constant, split the "
                 "problem, or use a GPU with more shared memory per block."
             )
@@ -406,15 +397,17 @@ class Solver:
                 device=dev,
             )
 
-    def solve(self, problem: Problem, active: wp.array | None = None) -> SolveResult:
+    def optimize(self, problem: Problem, active: wp.array | None = None) -> OptimizationResult:
         """Solves every environment of ``problem`` (or those with ``active[env] != 0``); updates its
         state arrays in place."""
         if problem.constraints and not getattr(problem, "_in_constrained_solve", False):
-            raise ValueError("Solver.solve: the problem has constraints. Fix: use ConstrainedSolver.")
-        self._check(problem)
+            raise ValueError(
+                f"{type(self).__name__}.optimize: the problem has constraints. Fix: use AugmentedLagrangianOptimizer."
+            )
+        self._check(problem, f"{type(self).__name__}.optimize")
         ws = self._workspace(problem)
         s, i = ws.scalars, ws.ints
-        gn = int(self.method == "gauss_newton")
+        gn = self._gauss_newton
         s["lam"].fill_(0.0 if gn else self.damping[0])
         i["accept"].zero_()
         # The environments to solve: every one, or those with active[env] != 0 (the others are
@@ -452,4 +445,95 @@ class Solver:
             ws.loop["go"].fill_(1)
             wp.capture_while(ws.loop["go"], self._iteration, problem=problem, ws=ws, gn=gn, test=True)
         wp.launch(_finish_kernel, dim=problem.num_envs, inputs=[i["active"], i["reason"]], device=problem.device)
-        return SolveResult(ws.initial_cost, s["cost"], i["iterations"], i["reason"])
+        return OptimizationResult(ws.initial_cost, s["cost"], i["iterations"], i["reason"])
+
+
+class GaussNewtonOptimizer(_Optimizer):
+    """Gauss-Newton over every environment of a :class:`Problem` at once: full steps, no damping.
+
+    Fast on well-posed problems near their solution (a linear least-squares problem with an
+    analytic Jacobian converges in one step); an environment stops when a full step does not
+    lower its cost. :class:`LevenbergMarquardtOptimizer` is the robust default. See it for the
+    step test and graph capture, which both optimizers share.
+
+    Args:
+        max_iterations: Iterations per solve.
+        cost_tolerance, state_tolerance: Convergence tests, per environment (cuNLSDx
+            ``step::StepTolerances``).
+        real_time: Run exactly ``max_iterations`` iterations; otherwise stop once every
+            environment has converged (a ``wp.capture_while`` loop on a device flag).
+    """
+
+    _gauss_newton = 1
+
+    def __init__(
+        self,
+        max_iterations: int = 50,
+        cost_tolerance: float = 1e-10,
+        state_tolerance: float = 1e-10,
+        real_time: bool = False,
+    ):
+        super().__init__(max_iterations, cost_tolerance, state_tolerance, 1e-8, real_time)
+
+
+class LevenbergMarquardtOptimizer(_Optimizer):
+    """Levenberg-Marquardt over every environment of a :class:`Problem` at once.
+
+    Each iteration solves the damped normal equations at the states, linearizes at the trial
+    states x ⊞ δ, and takes or rejects the step per environment (cuNLSDx ``step``), raising the
+    damping after a rejected step and lowering it after a good one. The test is built to converge
+    below the float32 resolution of the cost: the actual reduction is summed factor by factor
+    (exact where residuals do not change), and a step whose predicted reduction is below that
+    resolution (about 2e-6 of the cost; near a constrained optimum, where objective and
+    constraints balance) is taken iff it lowers the gradient norm |g|, which float32 resolves far
+    more finely. A taken step's linearization is the next iteration's.
+
+    Solves read nothing back during a graph capture, so after one solve of a problem (which
+    allocates its buffers and loads its kernels), ``optimize`` can be captured in a CUDA graph
+    (``wp.ScopedCapture``) and replayed, converging or ``real_time``. Outside a capture the
+    converging loop reads its flag back after each iteration.
+
+    Args:
+        max_iterations: Iterations per solve.
+        cost_tolerance, state_tolerance, relative_reduction_tolerance: Convergence tests, per
+            environment (cuNLSDx ``step::StepTolerances``).
+        real_time: Run exactly ``max_iterations`` iterations; otherwise stop once every
+            environment has converged (a ``wp.capture_while`` loop on a device flag).
+        initial_lambda, lambda_min, lambda_max, lambda_upscale, lambda_downscale,
+        lambda_downscale_threshold, min_diagonal, step_accept_threshold,
+        max_consecutive_rejected_steps: The damping (cuNLSDx ``step::DampingRule``).
+    """
+
+    def __init__(
+        self,
+        max_iterations: int = 50,
+        cost_tolerance: float = 1e-10,
+        state_tolerance: float = 1e-10,
+        relative_reduction_tolerance: float = 1e-8,
+        real_time: bool = False,
+        initial_lambda: float = 1e-4,
+        lambda_min: float = 1e-10,
+        lambda_max: float = 1e10,
+        lambda_upscale: float = 2.0,
+        lambda_downscale: float = 1.0 / 3.0,
+        lambda_downscale_threshold: float = 0.25,
+        min_diagonal: float = 1e-6,
+        step_accept_threshold: float = 1e-3,
+        max_consecutive_rejected_steps: int = 10,
+    ):
+        super().__init__(
+            max_iterations,
+            cost_tolerance,
+            state_tolerance,
+            relative_reduction_tolerance,
+            real_time,
+            initial_lambda,
+            lambda_min,
+            lambda_max,
+            lambda_upscale,
+            lambda_downscale,
+            lambda_downscale_threshold,
+            min_diagonal,
+            step_accept_threshold,
+            max_consecutive_rejected_steps,
+        )

@@ -23,13 +23,13 @@
 #   one entry of each per-factor data array (p, q, n); its return type sets
 #   the residual size (float: 1);
 # - optionally, its Jacobian with respect to the tangent of each state. The
-#   solver updates a pose as T ⊞ δ = T Exp(δ), δ = [φ, u] (rotation first,
+#   optimizer updates a pose as T ⊞ δ = T Exp(δ), δ = [φ, u] (rotation first,
 #   in the scan's frame), so to first order T ⊞ δ maps p to
 #   R (p + cross(φ, p) + u) + t. With a = Rᵀ n, the normal in the scan's frame,
 #
 #       dr/dφ = cross(p, a),    dr/du = a.
 #
-# Without a Jacobian function, the solver uses central differences on the
+# Without a Jacobian function, the optimizer uses central differences on the
 # manifold: easier, but float32 differences are less exact, which can cost
 # iterations. The example solves every scan three times (plain least
 # squares, the robust loss, and the robust loss with numeric derivatives)
@@ -149,12 +149,12 @@ class Example:
         )
         problem.add_factor(factor, loss=loss)
 
-        solver = ls.Solver(max_iterations=50)
-        solver.solve(problem)  # the first solve compiles the kernels: time a second one
+        optimizer = ls.LevenbergMarquardtOptimizer(max_iterations=50)
+        optimizer.optimize(problem)  # the first solve compiles the kernels: time a second one
         wp.copy(poses, wp.array(self.start, dtype=wp.transform))
         wp.synchronize()
         start = time.perf_counter()
-        result = solver.solve(problem)
+        result = optimizer.optimize(problem)
         wp.synchronize()
         return poses.numpy(), result, time.perf_counter() - start
 

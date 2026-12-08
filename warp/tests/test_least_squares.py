@@ -110,7 +110,7 @@ def test_groups_recover_the_truth(test, device):
         with test.subTest(manifold=manifold.name):
             num_states = 4 if manifold != ls.Manifold.SL4 else 2
             problem, states, truth = _chain_problem(manifold, 16, num_states, rng, 0.2, device)
-            result = ls.Solver(max_iterations=40).solve(problem)
+            result = ls.LevenbergMarquardtOptimizer(max_iterations=40).optimize(problem)
             final = result.final_cost.numpy()
             test.assertLess(final.max(), 1e-8, f"{manifold.name}: final cost {final.max():.3g}")
             test.assertLess(np.abs(states.numpy() - truth).max(), 1e-3)
@@ -139,14 +139,14 @@ def test_se3_pose_graph(test, device):
     init[:, 1:] = truth[:, 1:] @ np.array(
         [[_random_element(ls.Manifold.SE3, rng, 0.2) for _ in range(P - 1)] for _ in range(E)]
     )
-    for method in ("levenberg_marquardt", "gauss_newton"):
-        with test.subTest(method=method):
+    for optimizer in (ls.LevenbergMarquardtOptimizer, ls.GaussNewtonOptimizer):
+        with test.subTest(optimizer=optimizer.__name__):
             poses = wp.array(init.astype(np.float32), dtype=wp.mat44, device=device)
             problem = ls.Problem(E)
             x = problem.add_states(poses, ls.Manifold.SE3, constant=[0])
             between = wp.array(meas.astype(np.float32), dtype=wp.mat44, device=device)
             problem.add_factor(ls.BetweenFactor(x[pairs[:, 0]], x[pairs[:, 1]], between))
-            result = ls.Solver(method=method, max_iterations=30).solve(problem)
+            result = optimizer(max_iterations=30).optimize(problem)
             test.assertLess(result.final_cost.numpy().max(), 1e-3)
             reason = result.reason.numpy()
             test.assertTrue(ls.Termination.is_converged(reason).all())  # every environment converged
@@ -216,7 +216,7 @@ def test_se3_transform_storage(test, device):
         problem.add_factor(ls.PriorFactor(x[[0]], wp.array(anchor.astype(np.float32), dtype=dtype, device=device)))
         between = wp.array(measured.astype(np.float32), dtype=dtype, device=device)
         problem.add_factor(ls.BetweenFactor(x[pairs[:, 0]], x[pairs[:, 1]], between))
-        result = ls.Solver(max_iterations=40).solve(problem)
+        result = ls.LevenbergMarquardtOptimizer(max_iterations=40).optimize(problem)
         reason = result.reason.numpy()
         test.assertTrue(ls.Termination.is_converged(reason).all(), dtype)
         solved[dtype] = poses.numpy()
@@ -245,7 +245,7 @@ def test_se3_transform_custom_factor(test, device):
     x = problem.add_states(poses, ls.Manifold.SE3)
     data = tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b))
     problem.add_factor(ls.CustomFactor(transformed_point, x[0], data=data))
-    ls.Solver(max_iterations=40).solve(problem)
+    ls.LevenbergMarquardtOptimizer(max_iterations=40).optimize(problem)
     test.assertLess(np.abs(_to_matrices(poses.numpy()[:, 0]) - truth).max(), 1e-4)
 
 
@@ -264,7 +264,7 @@ def test_huber_rejects_outliers(test, device):
         measurements = wp.array(meas.astype(np.float32), dtype=wp.vec3, device=device)
         # Every factor pulls state 0.
         problem.add_factor(ls.PriorFactor(s[0], measurements), loss=ls.RobustLoss(kind, 0.1))
-        ls.Solver(max_iterations=50).solve(problem)
+        ls.LevenbergMarquardtOptimizer(max_iterations=50).optimize(problem)
         errors[kind] = np.abs(x.numpy()[:, 0] - target).max()
     test.assertGreater(errors["trivial"], 1.0)
     test.assertLess(errors["huber"], 0.1)
@@ -273,7 +273,7 @@ def test_huber_rejects_outliers(test, device):
 def test_real_time_runs_a_fixed_count(test, device):
     rng = np.random.default_rng(4)
     problem, _, _ = _chain_problem(ls.Manifold.SE2, 8, 5, rng, 0.2, device)
-    result = ls.Solver(max_iterations=7, real_time=True).solve(problem)
+    result = ls.LevenbergMarquardtOptimizer(max_iterations=7, real_time=True).optimize(problem)
     test.assertTrue((result.iterations.numpy() <= 7).all())
     test.assertLess(result.final_cost.numpy().max(), 1e-6)
 
@@ -288,7 +288,7 @@ def test_argument_checks(test, device):
     x = big.add_states(wp.zeros((1, 30), dtype=wp.mat44, device=device), ls.Manifold.SE3)
     big.add_factor(ls.PriorFactor(x[:], wp.zeros((1, 30), dtype=wp.mat44, device=device)))
     with test.assertRaises(ValueError):  # 180 unknowns > the dense tile limit
-        ls.Solver().solve(big)
+        ls.LevenbergMarquardtOptimizer().optimize(big)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -343,7 +343,7 @@ def test_custom_point_to_point(test, device):
         problem = ls.Problem(E)
         x = problem.add_states(poses, ls.Manifold.SE3)
         problem.add_factor(ls.CustomFactor(point_to_point, x[0], data=(a, b), jacobian=jacobian))
-        result = ls.Solver(max_iterations=30).solve(problem)
+        result = ls.LevenbergMarquardtOptimizer(max_iterations=30).optimize(problem)
         test.assertLess(result.final_cost.numpy().max(), 1e-8, name)
         solutions[name] = poses.numpy()[:, 0]
         test.assertLess(np.abs(solutions[name] - truth).max(), 1e-3, name)
@@ -378,7 +378,7 @@ def test_custom_two_slots_of_two_kinds(test, device):
     problem.add_factor(ls.PriorFactor(x[:], wp.array(poses_true.astype(np.float32), dtype=wp.mat44, device=device)))
     observations = wp.array(obs.astype(np.float32), dtype=wp.vec3, device=device)
     problem.add_factor(ls.CustomFactor(body_frame_point, [x[pose_idx], p[point_idx]], data=observations))
-    result = ls.Solver(max_iterations=40).solve(problem)
+    result = ls.LevenbergMarquardtOptimizer(max_iterations=40).optimize(problem)
     test.assertLess(result.final_cost.numpy().max(), 1e-8)
     test.assertLess(np.abs(points.numpy() - points_true).max(), 1e-3)
 
@@ -396,7 +396,7 @@ def test_custom_factor_with_huber(test, device):
     problem = ls.Problem(E)
     x = problem.add_states(poses, ls.Manifold.SE3)
     problem.add_factor(ls.CustomFactor(point_to_point, x[0], data=(a, b)), loss=ls.RobustLoss("cauchy", 0.1))
-    ls.Solver(max_iterations=60).solve(problem)
+    ls.LevenbergMarquardtOptimizer(max_iterations=60).optimize(problem)
     test.assertLess(np.abs(poses.numpy()[:, 0] - truth)[:, :3, 3].max(), 0.05)
 
 
@@ -451,10 +451,15 @@ def test_constraint_equality_sphere(test, device):
     for jacobian in (None, on_unit_sphere_jacobian):
         problem, s, x = _point_problem(device, targets)
         problem.add_constraint(ls.CustomFactor(on_unit_sphere, s[0], jacobian=jacobian), kind="equality")
-        result = ls.ConstrainedSolver(constraint_tolerance=1e-5).solve(problem)
-        test.assertTrue((result.status.numpy() == 1).all())
+        result = ls.AugmentedLagrangianOptimizer(constraint_tolerance=1e-5).optimize(problem)
+        test.assertTrue((result.reason.numpy() == ls.Termination.FEASIBLE).all())
         test.assertLess(result.violation.numpy().max(), 1e-5)
         test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-3)
+        # The result reports the objective (the priors) before and after: |t|² / 2, then (|t| - 1)² / 2.
+        norms = np.linalg.norm(targets, axis=1)
+        test.assertTrue(result.converged().all())
+        test.assertLess(np.abs(result.initial_cost.numpy() - 0.5 * norms**2).max(), 1e-4)
+        test.assertLess(np.abs(result.final_cost.numpy() - 0.5 * (norms - 1.0) ** 2).max(), 1e-3)
 
 
 def test_constraint_tight_tolerance_keeps_multipliers(test, device):
@@ -469,9 +474,9 @@ def test_constraint_tight_tolerance_keeps_multipliers(test, device):
     targets = rng.normal(size=(256, 3)) * 2.0
     problem, s, _ = _point_problem(device, targets)
     problem.add_constraint(ls.CustomFactor(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian))
-    solver = ls.ConstrainedSolver(constraint_tolerance=1e-5)
-    result = solver.solve(problem)
-    test.assertTrue((result.status.numpy() == 1).all())
+    optimizer = ls.AugmentedLagrangianOptimizer(constraint_tolerance=1e-5)
+    result = optimizer.optimize(problem)
+    test.assertTrue((result.reason.numpy() == ls.Termination.FEASIBLE).all())
     test.assertLess(result.violation.numpy().max(), 1e-5)
     test.assertLessEqual(problem._workspace.al.penalty.numpy().max(), 1e3)
     multipliers = problem.constraints[0].multipliers.numpy()[:, 0, 0]
@@ -490,10 +495,10 @@ def test_constraint_inequality_half_space(test, device):
     problem, s, x = _point_problem(device, targets)
     planes = wp.array(plane, dtype=wp.vec4, device=device)
     problem.add_constraint(ls.CustomFactor(below_plane, s[0], planes), kind="inequality")
-    result = ls.ConstrainedSolver().solve(problem)
+    result = ls.AugmentedLagrangianOptimizer().optimize(problem)
     expected = targets.copy()
     expected[::2, 2] = b[::2]  # projected onto the plane
-    test.assertTrue((result.status.numpy() == 1).all())
+    test.assertTrue((result.reason.numpy() == ls.Termination.FEASIBLE).all())
     test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-3)
 
 
@@ -510,11 +515,11 @@ def test_constraint_on_a_lie_group_state(test, device):
         ls.PriorFactor(x[0], wp.array(targets[:, None].astype(np.float32), dtype=wp.mat44, device=device))
     )
     problem.add_constraint(ls.CustomFactor(pose_on_ground, x[0]))
-    with test.assertRaises(ValueError):  # constraints need the constrained solver
-        ls.Solver().solve(problem)
-    result = ls.ConstrainedSolver().solve(problem)
+    with test.assertRaises(ValueError):  # constraints need the augmented Lagrangian
+        ls.LevenbergMarquardtOptimizer().optimize(problem)
+    result = ls.AugmentedLagrangianOptimizer().optimize(problem)
     solved = poses.numpy()[:, 0]
-    test.assertTrue((result.status.numpy() == 1).all())
+    test.assertTrue((result.reason.numpy() == ls.Termination.FEASIBLE).all())
     test.assertLess(np.abs(solved[:, 2, 3]).max(), 1e-4)  # the constraint tolerance
     # The rotation and the in-plane position follow the prior.
     test.assertLess(np.abs(solved[:, :3, :3] - targets[:, :3, :3]).max(), 1e-3)
@@ -542,8 +547,8 @@ def test_builtin_factor_as_constraint(test, device):
     problem.add_factor(ls.PriorFactor(p[:], wp.array(targets.astype(np.float32), dtype=wp.vec3, device=device)))
     delta = wp.array(offsets.astype(np.float32), dtype=wp.vec3, device=device)
     problem.add_constraint(ls.BetweenFactor(p[0], p[1], delta))
-    result = ls.ConstrainedSolver(constraint_tolerance=1e-5).solve(problem)
-    test.assertTrue((result.status.numpy() == 1).all())
+    result = ls.AugmentedLagrangianOptimizer(constraint_tolerance=1e-5).optimize(problem)
+    test.assertTrue((result.reason.numpy() == ls.Termination.FEASIBLE).all())
     left = 0.5 * (targets[:, 0] + targets[:, 1] + offsets[:, 0])
     solved = x.numpy()
     test.assertLess(np.abs(solved[:, 0] - left).max(), 1e-3)
@@ -575,7 +580,7 @@ def test_box_bounds_clamp_priors(test, device):
     v = problem.add_states(scalars, ls.Manifold.VECTOR, upper=scalar_upper)
     problem.add_factor(ls.PriorFactor(s[:], wp.array(targets.astype(np.float32), dtype=wp.vec3, device=device)))
     problem.add_factor(ls.PriorFactor(v[:], wp.array(targets[:, :, 0].astype(np.float32), dtype=float, device=device)))
-    ls.Solver(max_iterations=40).solve(problem)
+    ls.LevenbergMarquardtOptimizer(max_iterations=40).optimize(problem)
     solved = x.numpy()
     test.assertTrue(np.all(solved >= lower.astype(np.float32)) and np.all(solved <= upper.astype(np.float32)))
     test.assertLess(np.abs(solved - np.clip(targets, lower, upper)).max(), 1e-4)
@@ -593,7 +598,7 @@ def test_box_bounds_hold_a_coupled_component(test, device):
     s = problem.add_states(p, ls.Manifold.VECTOR, upper=[0.2, np.inf])
     problem.add_factor(ls.PriorFactor(s[0], wp.zeros((E, 1), dtype=wp.vec2, device=device)))
     problem.add_factor(ls.CustomFactor(sum_to_two, s[0]))
-    ls.Solver(max_iterations=50).solve(problem)
+    ls.LevenbergMarquardtOptimizer(max_iterations=50).optimize(problem)
     test.assertLess(np.abs(p.numpy()[:, 0] - [0.2, 180.0 / 101.0]).max(), 1e-4)
     with test.assertRaises(ValueError):  # Lie groups take constraints, not box bounds
         ls.Problem(1).add_states(wp.zeros((1, 1), dtype=wp.mat33, device=device), ls.Manifold.SO3, upper=1.0)
@@ -627,7 +632,7 @@ def test_shared_data(test, device):
         problem = ls.Problem(E)
         s = problem.add_states(x, ls.Manifold.VECTOR)
         problem.add_factor(ls.CustomFactor(offset_from, s[0], data, jacobian=offset_from_jacobian))
-        ls.Solver(method="gauss_newton").solve(problem)  # linear, analytic Jacobian: one exact step
+        ls.GaussNewtonOptimizer().optimize(problem)  # linear, analytic Jacobian: one exact step
         results.append(x.numpy()[:, 0])
     test.assertLess(np.abs(results[0] - anchors.mean(axis=0)).max(), 1e-5)
     test.assertLess(np.abs(results[0] - results[1]).max(), 1e-6)
@@ -655,7 +660,7 @@ def test_single_state_batch_and_slots(test, device):
     """One-state batches, slots and the convergence report.
 
     A 1D state array is one state per environment, solved in place; batch[0] is the slot
-    (batch, 0); SolveResult.converged() reads the Termination codes.
+    (batch, 0); OptimizationResult.converged() reads the Termination codes.
     """
     rng = np.random.default_rng(12)
     E, F = 16, 5
@@ -667,7 +672,7 @@ def test_single_state_batch_and_slots(test, device):
         s = problem.add_states(x, ls.Manifold.VECTOR)
         slot = s[0] if one_dimensional else (s, 0)
         problem.add_factor(ls.CustomFactor(offset_from, slot, anchors, jacobian=offset_from_jacobian))
-        result = ls.Solver(method="gauss_newton").solve(problem)  # linear: one exact step
+        result = ls.GaussNewtonOptimizer().optimize(problem)  # linear: one exact step
         test.assertTrue(result.converged().all())
         test.assertTrue(ls.Termination.is_converged(result.reason).all())
         solutions.append(x.numpy().reshape(E, 3))
@@ -703,7 +708,7 @@ def test_custom_data_arrays(test, device):
     # Exact Jacobian: a numeric one in float32 moves the optimum by ~1e-4 (Gauss-Newton converges
     # where J̃ᵀr = 0 for the approximate J̃).
     problem.add_factor(ls.CustomFactor(weighted_offset, s[0], data=data, jacobian=weighted_offset_jacobian))
-    ls.Solver(method="gauss_newton").solve(problem)
+    ls.GaussNewtonOptimizer().optimize(problem)
     w2 = (weights * scales) ** 2
     expected = np.einsum("f,efi->ei", w2, positions[None] + shifts) / w2.sum()
     test.assertLess(np.abs(x.numpy()[:, 0] - expected).max(), 1e-5)
@@ -804,7 +809,7 @@ def test_custom_manifold_sphere(test, device):
     test.assertEqual(s.tangent, 2)
     planes = wp.array(points.astype(np.float32), dtype=wp.vec3, device=device)
     problem.add_factor(ls.CustomFactor(distance_to_plane, s[0], planes))
-    ls.Solver(max_iterations=30).solve(problem)
+    ls.LevenbergMarquardtOptimizer(max_iterations=30).optimize(problem)
     solved = x.numpy()[:, 0]
     test.assertLess(np.abs(np.linalg.norm(solved, axis=1) - 1.0).max(), 1e-5)  # stays on the sphere
     test.assertLess((1.0 - np.abs(np.sum(solved * normals, axis=1))).max(), 1e-6)  # n and -n: one plane
@@ -834,7 +839,7 @@ def test_custom_manifold_quaternion(test, device):
     s = problem.add_states(q, QUATERNION)
     data = tuple(wp.array(v.astype(np.float32), dtype=wp.vec3, device=device) for v in (a, b))
     problem.add_factor(ls.CustomFactor(rotated_point, s[0], data=data))
-    ls.Solver(max_iterations=40).solve(problem)
+    ls.LevenbergMarquardtOptimizer(max_iterations=40).optimize(problem)
     solved = q.numpy()[:, 0]
     test.assertLess(np.abs(np.linalg.norm(solved, axis=1) - 1.0).max(), 1e-5)
     test.assertLess((1.0 - np.abs(np.sum(solved * truth, axis=1))).max(), 1e-6)  # q and -q: one rotation
@@ -873,12 +878,12 @@ def test_constrained_warm_start(test, device):
     for warm in (True, False):
         problem, s, _ = _point_problem(device, targets)
         problem.add_constraint(ls.CustomFactor(on_unit_sphere, s[0], jacobian=on_unit_sphere_jacobian))
-        solver = ls.ConstrainedSolver(warm_start=warm)
-        first = solver.solve(problem)
-        test.assertTrue((first.status.numpy() == 1).all())
+        optimizer = ls.AugmentedLagrangianOptimizer(warm_start=warm)
+        first = optimizer.optimize(problem)
+        test.assertTrue((first.reason.numpy() == ls.Termination.FEASIBLE).all())
         test.assertTrue((first.iterations.numpy() >= first.outer_iterations.numpy()).all())
-        again = solver.solve(problem)
-        test.assertTrue((again.status.numpy() == 1).all())
+        again = optimizer.optimize(problem)
+        test.assertTrue((again.reason.numpy() == ls.Termination.FEASIBLE).all())
         outer[warm] = again.outer_iterations.numpy()
     test.assertEqual(np.median(outer[True]), 1)
     test.assertLess(outer[True].mean(), outer[False].mean())
@@ -896,17 +901,17 @@ def test_graph_capture(test, device):
     targets = rng.normal(size=(32, 3)) * 2.0
     cases = []
     problem, x, _ = _chain_problem(ls.Manifold.SE3, 8, 6, rng, 0.3, device)
-    cases.append((problem, x, ls.Solver(max_iterations=30)))
+    cases.append((problem, x, ls.LevenbergMarquardtOptimizer(max_iterations=30)))
     problem, _, p = _point_problem(device, targets)
     problem.add_constraint(ls.CustomFactor(on_unit_sphere, problem.state_batches[0][0]))
-    cases.append((problem, p, ls.ConstrainedSolver(constraint_tolerance=1e-5)))
-    for problem, states, solver in cases:
+    cases.append((problem, p, ls.AugmentedLagrangianOptimizer(constraint_tolerance=1e-5)))
+    for problem, states, optimizer in cases:
         start = wp.clone(states)
-        solver.solve(problem)
+        optimizer.optimize(problem)
         direct = states.numpy()
         wp.copy(states, start)
         with wp.ScopedCapture(device) as capture:
-            solver.solve(problem)
+            optimizer.optimize(problem)
         wp.copy(states, start)
         wp.capture_launch(capture.graph)
         test.assertLess(np.abs(states.numpy() - direct).max(), 1e-5)
