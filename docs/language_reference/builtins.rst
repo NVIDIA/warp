@@ -7,6 +7,12 @@ Built-Ins
 
 .. currentmodule:: warp._src.lang
 
+.. toctree::
+   :hidden:
+   :glob:
+
+   signature_notation/*
+
 Scalar Math
 -----------
 
