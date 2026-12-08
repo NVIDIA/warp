@@ -731,6 +731,26 @@ arbitrary operations are permitted. However, the result of the form must remain 
 This strategy is demonstrated in the <code class="docutils literal notranslate"><span class="pre">example_mixed_elasticity.py</span></code> example.</p>
 </div>
 </section>
+<section id="matrix-free-operators">
+<h2>Matrix-free operators<a class="headerlink" href="#matrix-free-operators" title="Link to this heading">#</a></h2>
+<p>Iterative solvers only need the products of a bilinear form with vectors. With <code class="docutils literal notranslate"><span class="pre">assembly=&quot;matrix_free&quot;</span></code>,
+<a class="reference internal" href="../api_reference/_generated/warp.fem.integrate.html#warp.fem.integrate" title="warp.fem.integrate"><code class="xref py py-func docutils literal notranslate"><span class="pre">integrate()</span></code></a> returns a <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.LinearOperator.html#warp.optim.linear.LinearOperator" title="warp.optim.linear.LinearOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.optim.linear.LinearOperator</span></code></a> instead of a <a class="reference internal" href="../api_reference/_generated/warp.sparse.BsrMatrix.html#warp.sparse.BsrMatrix" title="warp.sparse.BsrMatrix"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.sparse.BsrMatrix</span></code></a>:
+the integrand is evaluated once at each quadrature point, and each product sums these values against the test and
+trial shape functions without forming the matrix. This saves memory and assembly time for high-order spaces, whose
+matrices have many nonzeros per row:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">operator</span> <span class="o">=</span> <span class="n">integrate</span><span class="p">(</span>
+    <span class="n">diffusion_form</span><span class="p">,</span> <span class="n">fields</span><span class="o">=</span><span class="p">{</span><span class="s2">"u"</span><span class="p">:</span> <span class="n">trial</span><span class="p">,</span> <span class="s2">"v"</span><span class="p">:</span> <span class="n">test</span><span class="p">},</span> <span class="n">values</span><span class="o">=</span><span class="p">{</span><span class="s2">"nu"</span><span class="p">:</span> <span class="n">viscosity</span><span class="p">},</span> <span class="n">assembly</span><span class="o">=</span><span class="s2">"matrix_free"</span>
+<span class="p">)</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">rhs</span><span class="p">)</span>
+<span class="n">wp</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">linear</span><span class="o">.</span><span class="n">cg</span><span class="p">(</span><span class="n">operator</span><span class="p">,</span> <span class="n">b</span><span class="o">=</span><span class="n">rhs</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="n">x</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>The operator has the same shape and accepts the same vectors as the matrix that <code class="docutils literal notranslate"><span class="pre">assembly=&quot;dispatch&quot;</span></code> would
+assemble, and the integrand has the same restrictions. Operators keep the quadrature point values, along with the
+geometry, space, and quadrature in effect when they were built, so they must be rebuilt when any of those change.
+An operator built during CUDA graph capture may only be used within that capture.</p>
+</section>
 <section id="differentiating-an-energy">
 <h2>Differentiating an energy<a class="headerlink" href="#differentiating-an-energy" title="Link to this heading">#</a></h2>
 <p>Bind a valued field to test and trial directions to assemble variations from one
@@ -1230,6 +1250,7 @@ This can be used to visualize discrete fields in VTK-aware viewers such as <code
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#integrands">Integrands</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#quadrature">Quadrature</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#basic-workflow">Basic Workflow</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#matrix-free-operators">Matrix-free operators</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#differentiating-an-energy">Differentiating an energy</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#introductory-examples">Introductory Examples</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#advanced-usages">Advanced Usages</a><ul class="nav section-nav flex-column">

@@ -32,6 +32,7 @@
    .. autosummary::
    
       ~BasisSpace.BasisArg
+      ~BasisSpace.element_independent_weights
       ~BasisSpace.geometry
       ~BasisSpace.moves_node_samples
       ~BasisSpace.supports_nodal_assembly

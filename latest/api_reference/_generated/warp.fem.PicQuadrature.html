@@ -568,34 +568,37 @@ but prevents changing the quadrature domain a-posteriori.</p></li>
 <tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.evaluation_point_count" title="warp.fem.PicQuadrature.evaluation_point_count"><code class="xref py py-obj docutils literal notranslate"><span class="pre">evaluation_point_count</span></code></a>()</p></td>
 <td><p>Number of locations at which the quadrature rule is evaluated.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.fill_arg" title="warp.fem.PicQuadrature.fill_arg"><code class="xref py py-obj docutils literal notranslate"><span class="pre">fill_arg</span></code></a>(args, device)</p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">evaluation_points_per_element</span></code>()</p></td>
+<td><p>Number of evaluation indices reserved for each element, if they are laid out regularly.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.fill_arg" title="warp.fem.PicQuadrature.fill_arg"><code class="xref py py-obj docutils literal notranslate"><span class="pre">fill_arg</span></code></a>(args, device)</p></td>
 <td><p>Fill the quadrature argument structure for device functions.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.fill_element_mask" title="warp.fem.PicQuadrature.fill_element_mask"><code class="xref py py-obj docutils literal notranslate"><span class="pre">fill_element_mask</span></code></a>(mask)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.fill_element_mask" title="warp.fem.PicQuadrature.fill_element_mask"><code class="xref py py-obj docutils literal notranslate"><span class="pre">fill_element_mask</span></code></a>(mask)</p></td>
 <td><p>Fills a mask array such that all non-empty elements are set to 1, all empty elements to zero.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.has_unique_evaluation_indices" title="warp.fem.PicQuadrature.has_unique_evaluation_indices"><code class="xref py py-obj docutils literal notranslate"><span class="pre">has_unique_evaluation_indices</span></code></a>()</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.has_unique_evaluation_indices" title="warp.fem.PicQuadrature.has_unique_evaluation_indices"><code class="xref py py-obj docutils literal notranslate"><span class="pre">has_unique_evaluation_indices</span></code></a>()</p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.max_points_per_element" title="warp.fem.PicQuadrature.max_points_per_element"><code class="xref py py-obj docutils literal notranslate"><span class="pre">max_points_per_element</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.max_points_per_element" title="warp.fem.PicQuadrature.max_points_per_element"><code class="xref py py-obj docutils literal notranslate"><span class="pre">max_points_per_element</span></code></a>()</p></td>
 <td><p>Maximum number of quadrature points per element.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_coords</span></code>(elt_arg, qp_arg, ...)</p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_coords</span></code>(elt_arg, qp_arg, ...)</p></td>
 <td><p>Coordinate values in element of the element's qp_index'th quadrature point.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_count</span></code>(elt_arg, qp_arg, ...)</p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_count</span></code>(elt_arg, qp_arg, ...)</p></td>
 <td><p>Number of quadrature points for a given element.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_evaluation_index</span></code>(elt_arg, qp_arg, ...)</p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_evaluation_index</span></code>(elt_arg, qp_arg, ...)</p></td>
 <td><p>Quadrature point index according to evaluation order.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_index</span></code>(elt_arg, qp_arg, ...)</p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_index</span></code>(elt_arg, qp_arg, ...)</p></td>
 <td><p>Global index of the element's qp_index'th  quadrature point.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_weight</span></code>(elt_arg, qp_arg, ...)</p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_weight</span></code>(elt_arg, qp_arg, ...)</p></td>
 <td><p>Weight of the element's qp_index'th quadrature point.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.total_point_count" title="warp.fem.PicQuadrature.total_point_count"><code class="xref py py-obj docutils literal notranslate"><span class="pre">total_point_count</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.total_point_count" title="warp.fem.PicQuadrature.total_point_count"><code class="xref py py-obj docutils literal notranslate"><span class="pre">total_point_count</span></code></a>()</p></td>
 <td><p>Number of unique quadrature points.</p></td>
 </tr>
 </tbody>
@@ -619,10 +622,13 @@ but prevents changing the quadrature domain a-posteriori.</p></li>
 <tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.domain" title="warp.fem.PicQuadrature.domain"><code class="xref py py-obj docutils literal notranslate"><span class="pre">domain</span></code></a></p></td>
 <td><p>Domain over which this quadrature is defined</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">evaluation_point_element_index</span></code></p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">element_independent_points</span></code></p></td>
+<td><p>Whether every element uses the same quadrature points, in the same order, in reference coordinates.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">evaluation_point_element_index</span></code></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.name" title="warp.fem.PicQuadrature.name"><code class="xref py py-obj docutils literal notranslate"><span class="pre">name</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.PicQuadrature.name" title="warp.fem.PicQuadrature.name"><code class="xref py py-obj docutils literal notranslate"><span class="pre">name</span></code></a></p></td>
 <td><p>Unique name of the quadrature rule.</p></td>
 </tr>
 </tbody>
@@ -636,7 +642,7 @@ but prevents changing the quadrature domain a-posteriori.</p></li>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.fem.PicQuadrature.domain">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">domain</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L38-L41"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.PicQuadrature.domain" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">domain</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L41-L44"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.PicQuadrature.domain" title="Link to this definition">#</a></dt>
 <dd><p>Domain over which this quadrature is defined</p>
 </dd></dl>
 

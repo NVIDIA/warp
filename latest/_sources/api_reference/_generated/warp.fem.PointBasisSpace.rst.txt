@@ -32,6 +32,7 @@
    .. autosummary::
    
       ~PointBasisSpace.BasisArg
+      ~PointBasisSpace.element_independent_weights
       ~PointBasisSpace.geometry
       ~PointBasisSpace.kernel_values
       ~PointBasisSpace.moves_node_samples

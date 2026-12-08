@@ -13,6 +13,7 @@
       ~Quadrature.arg_value
       ~Quadrature.element_index_arg_value
       ~Quadrature.evaluation_point_count
+      ~Quadrature.evaluation_points_per_element
       ~Quadrature.fill_arg
       ~Quadrature.has_unique_evaluation_indices
       ~Quadrature.max_points_per_element
@@ -33,6 +34,7 @@
       ~Quadrature.Arg
       ~Quadrature.ElementIndexArg
       ~Quadrature.domain
+      ~Quadrature.element_independent_points
       ~Quadrature.evaluation_point_element_index
    
    

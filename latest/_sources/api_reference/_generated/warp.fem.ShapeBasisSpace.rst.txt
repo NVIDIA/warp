@@ -32,6 +32,7 @@
    .. autosummary::
    
       ~ShapeBasisSpace.BasisArg
+      ~ShapeBasisSpace.element_independent_weights
       ~ShapeBasisSpace.geometry
       ~ShapeBasisSpace.moves_node_samples
       ~ShapeBasisSpace.name
