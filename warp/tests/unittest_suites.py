@@ -131,6 +131,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.fem.test_fem_geometry import TestFemGeometry
     from warp.tests.fem.test_fem_integrate import TestFemIntegrate
     from warp.tests.fem.test_fem_linalg import TestFemLinalg
+    from warp.tests.fem.test_fem_matrix_free import TestFemMatrixFree
     from warp.tests.fem.test_fem_multi_env import TestFemMultiEnv
     from warp.tests.fem.test_fem_quadrature import TestFemQuadrature
     from warp.tests.fem.test_fem_shape import TestFemShape
@@ -421,6 +422,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestFemGeometry,
         TestFemIntegrate,
         TestFemLinalg,
+        TestFemMatrixFree,
         TestFemMultiEnv,
         TestFemQuadrature,
         TestFemShape,
@@ -1119,6 +1121,7 @@ def llvm_cuda_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoade
         "warp.tests.fem.test_fem_fp64.TestFemFp64": [no_shfl_64, no_atomic_bitwise],
         "warp.tests.fem.test_fem_geometry.TestFemGeometry": [no_atomic_bitwise],
         "warp.tests.fem.test_fem_integrate.TestFemIntegrate": [no_shfl_64],
+        "warp.tests.fem.test_fem_matrix_free.TestFemMatrixFree": [no_shfl_64],
         "warp.tests.fem.test_fem_multi_env.TestFemMultiEnv": [no_atomic_bitwise],
         "warp.tests.fem.test_fem_quadrature.TestFemQuadrature": [no_shfl_64],
         "warp.tests.test_apic.TestApic": [mathdx, aot_apic],

@@ -32,10 +32,20 @@ from warp._src.fem.field import (
 )
 from warp._src.fem.field.bound import _BATCHED_DOF_INDEX, BoundField, _JetLayout
 from warp._src.fem.field.virtual import (
+    ElementDispatchPlan,
+    borrow_dispatch_basis_table,
+    borrow_dispatch_element_offsets,
+    evaluate_bilinear_dispatch_integrand,
+    launch_linear_element_dispatch,
     make_bilinear_dispatch_kernel,
-    make_linear_dispatch_kernel,
+    make_bilinear_element_dispatch_kernel,
+    make_linear_element_dispatch_kernel,
+    make_linear_node_sum_dispatch_kernel,
+    plan_element_dispatch,
+    supports_dispatch_basis_table,
 )
 from warp._src.fem.linalg import array_axpy, basis_coefficient
+from warp._src.fem.matrix_free import build_matrix_free_operator
 from warp._src.fem.operator import (
     Integrand,
     Operator,
@@ -1997,6 +2007,86 @@ def _generate_integrate_kernel(
     return kernel, FieldStruct(), ValueStruct()
 
 
+def _plan_element_dispatch(
+    test: LocalTestField,
+    trial: LocalTrialField,
+    quadrature: Quadrature,
+    device,
+):
+    """Return launch parameters for the per-element dispatch kernel, or ``None`` to use the pair kernel."""
+
+    if not device.is_cuda or test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT == 0:
+        return None
+
+    # With fewer (test node, trial node) pairs per element than a hexahedron of degree 1 (where both kernels
+    # perform about the same), a block has too few work items and the pair kernel is preferred
+    pair_count = test.space.topology.MAX_NODES_PER_ELEMENT * trial.space.topology.MAX_NODES_PER_ELEMENT
+    if pair_count < _ELEMENT_DISPATCH_MIN_NODE_PAIRS:
+        return None
+
+    # The per-element kernel runs one block per element: with few elements, most of the device stays idle,
+    # while the pair kernel spreads node pairs (and, with tiles, quadrature points) over all threads
+    if test.domain.element_count() < _ELEMENT_DISPATCH_MIN_BLOCKS_PER_SM * device.sm_count:
+        return None
+
+    # Shared memory is allocated dynamically by tile kernels, so blocks may use up to the device's opt-in limit.
+    # Staying well below it keeps several blocks resident per multiprocessor; larger elements are chunked.
+    return plan_element_dispatch(
+        test,
+        trial,
+        quadrature,
+        use_test_table=supports_dispatch_basis_table(test, quadrature),
+        use_trial_table=supports_dispatch_basis_table(trial, quadrature),
+        shared_budget=min(_ELEMENT_DISPATCH_SHARED_BUDGET, device.max_shared_memory_per_block),
+    )
+
+
+_ELEMENT_DISPATCH_SHARED_BUDGET = 48 * 1024
+_ELEMENT_DISPATCH_MIN_NODE_PAIRS = 64
+_ELEMENT_DISPATCH_MIN_BLOCKS_PER_SM = 1
+
+_DISPATCH_TILE_SIZE = 32
+"""Number of threads sharing the quadrature points of a node pair (bilinear) or element node (linear)."""
+_DISPATCH_TILE_MIN_POINTS = 3 * _DISPATCH_TILE_SIZE
+"""Average number of quadrature points per element above which tiles are considered."""
+_LINEAR_DISPATCH_TILE_MAX_WORK_PER_SM = 256
+"""Number of (element, test node, node dof) items per multiprocessor below which linear dispatch uses tiles."""
+
+
+def _linear_dispatch_tile_size(test: LocalTestField, quadrature: Quadrature, device) -> int:
+    """Number of threads per (element, test node) for :func:`make_linear_element_dispatch_kernel`."""
+
+    if not device.is_cuda:
+        return 1
+
+    # One thread per (element, node) is best whenever there is enough work to fill the device. With little work
+    # but many quadrature points per element, splitting the points over the threads of a tile keeps the device
+    # busy. Tiles are whole blocks, so they are wasteful otherwise.
+    element_count = test.domain.element_count()
+    if quadrature.evaluation_point_count() < _DISPATCH_TILE_MIN_POINTS * element_count:
+        return 1
+    work = element_count * test.space.topology.MAX_NODES_PER_ELEMENT * test.node_dof_count
+    if work >= _LINEAR_DISPATCH_TILE_MAX_WORK_PER_SM * device.sm_count:
+        return 1
+    return _DISPATCH_TILE_SIZE
+
+
+class _DispatchKernels(NamedTuple):
+    """Kernels of the second stage of dispatched assembly, which sums quadrature point values into nodes."""
+
+    dispatch_kernel: wp.Kernel | None
+    """Bilinear (test node, trial node) pair kernel, or ``None`` when the bilinear element kernel is used.
+    For linear forms, kernel adding up the per (element, node) sums of ``element_kernel`` for each node."""
+    tile_size: int
+    """Number of threads per node pair of ``dispatch_kernel`` (bilinear forms) or per (element, node) of
+    ``element_kernel`` (linear forms)."""
+    element_kernel: wp.Kernel | None = None
+    """Bilinear kernel processing each element in one block, or linear kernel summing over each element's
+    quadrature points for each of its nodes."""
+    element_plan: ElementDispatchPlan | None = None
+    """Launch parameters of the bilinear ``element_kernel``."""
+
+
 def _generate_auxiliary_kernels(
     quadrature: Quadrature,
     test: TestField | None,
@@ -2005,42 +2095,83 @@ def _generate_auxiliary_kernels(
     fused_mapped_atomic: bool,
     device,
     kernel_options: dict[str, Any] | None = None,
-) -> list[tuple[wp.Kernel, int]]:
+) -> _DispatchKernels | None:
     if test is None or not isinstance(test, LocalTestField):
-        return ()
+        return None
 
     # For dispatched assembly, generate additional kernels
-    # heuristic to use tiles for "long" quadratures
-    dispatch_tile_size = 32
-    qp_eval_count = quadrature.evaluation_point_count()
 
     if trial is None:
-        if (
-            not device.is_cuda
-            or qp_eval_count * test.space_restriction.total_node_element_count()
-            < 3 * dispatch_tile_size * test.space_restriction.node_count() * test.domain.element_count()
-        ):
-            dispatch_tile_size = 1
-        dispatch_kernel = make_linear_dispatch_kernel(
-            test, quadrature, accumulate_dtype, dispatch_tile_size, kernel_options
-        )
-    else:
-        if not device.is_cuda or qp_eval_count < 3 * dispatch_tile_size * test.domain.element_count():
-            dispatch_tile_size = 1
-        dispatch_kernel = make_bilinear_dispatch_kernel(
-            test,
-            trial,
-            quadrature,
-            accumulate_dtype,
-            dispatch_tile_size,
-            kernel_options=kernel_options,
-            fused_mapped_atomic=fused_mapped_atomic,
+        # Sums over each element's quadrature points for each of its test nodes, then over each node's elements
+        use_test_table = supports_dispatch_basis_table(test, quadrature)
+        tile_size = _linear_dispatch_tile_size(test, quadrature, device)
+        return _DispatchKernels(
+            dispatch_kernel=make_linear_node_sum_dispatch_kernel(test, accumulate_dtype, kernel_options),
+            tile_size=tile_size,
+            element_kernel=make_linear_element_dispatch_kernel(
+                test, quadrature, accumulate_dtype, use_test_table, tile_size, kernel_options
+            ),
         )
 
-    return ((dispatch_kernel, dispatch_tile_size),)
+    # Heuristic to use tiles for "long" quadratures
+    dispatch_tile_size = _DISPATCH_TILE_SIZE
+    if (
+        not device.is_cuda
+        or quadrature.evaluation_point_count() < _DISPATCH_TILE_MIN_POINTS * test.domain.element_count()
+    ):
+        dispatch_tile_size = 1
+
+    element_plan = _plan_element_dispatch(test, trial, quadrature, device)
+    if element_plan is not None:
+        return _DispatchKernels(
+            dispatch_kernel=None,
+            tile_size=1,
+            element_kernel=make_bilinear_element_dispatch_kernel(
+                test,
+                trial,
+                quadrature,
+                accumulate_dtype,
+                element_plan,
+                kernel_options=kernel_options,
+                fused_mapped_atomic=fused_mapped_atomic,
+            ),
+            element_plan=element_plan,
+        )
+
+    dispatch_kernel = make_bilinear_dispatch_kernel(
+        test,
+        trial,
+        quadrature,
+        accumulate_dtype,
+        dispatch_tile_size,
+        kernel_options=kernel_options,
+        fused_mapped_atomic=fused_mapped_atomic,
+    )
+    return _DispatchKernels(dispatch_kernel, dispatch_tile_size)
 
 
-def _as_2d_array(array, shape, dtype):
+def _release_temporaries(*temporaries):
+    for temporary in temporaries:
+        if temporary is not None:
+            temporary.release()
+
+
+def _fill_integrand_arguments(
+    integrand: Integrand,
+    fields: dict[str, Any],
+    values: dict[str, Any],
+    field_arg_values: StructInstance,
+    value_struct_values: StructInstance,
+    device,
+):
+    """Fill the field and value argument structs of an integrand kernel."""
+    for k, v in fields.items():
+        if not isinstance(v, GeometryDomain):
+            v.fill_eval_arg(getattr(field_arg_values, k), device=device)
+    cache.populate_argument_struct(value_struct_values, values, func_name=integrand.name)
+
+
+def _array_view(array, shape, dtype):
     return wp.array(
         data=None,
         ptr=array.ptr,
@@ -2048,7 +2179,7 @@ def _as_2d_array(array, shape, dtype):
         device=array.device,
         shape=shape,
         dtype=dtype,
-        grad=None if array.grad is None else _as_2d_array(array.grad, shape, dtype),
+        grad=None if array.grad is None else _array_view(array.grad, shape, dtype),
     )
 
 
@@ -2116,7 +2247,7 @@ def _count_integrate_bsr_rows_from_sorted_rows(
 def _launch_integrate_kernel(
     integrand: Integrand,
     kernel: wp.Kernel,
-    auxiliary_kernels: list[tuple[wp.Kernel, int]],
+    auxiliary_kernels: _DispatchKernels | None,
     field_arg_values: StructInstance,
     value_struct_values: StructInstance,
     domain: GeometryDomain,
@@ -2134,7 +2265,9 @@ def _launch_integrate_kernel(
     add_to_output: bool,
     bsr_options: dict[str, Any] | None,
     device,
+    kernel_options: dict[str, Any] | None,
     reverse_over_forward: bool = False,
+    matrix_free: bool = False,
 ):
     # Set-up launch arguments
     domain_elt_arg = domain.element_arg_value(device=device)
@@ -2143,15 +2276,11 @@ def _launch_integrate_kernel(
     if quadrature is not None:
         qp_arg = quadrature.arg_value(device=device)
 
-    for k, v in fields.items():
-        if not isinstance(v, GeometryDomain):
-            v.fill_eval_arg(getattr(field_arg_values, k), device=device)
-
     if differentiation_options is not None:
         values = values | {"_fd_test_step": differentiation_options["test_step"]}
         if trial is not None:
             values["_fd_trial_step"] = differentiation_options["trial_step"]
-    cache.populate_argument_struct(value_struct_values, values, func_name=integrand.name)
+    _fill_integrand_arguments(integrand, fields, values, field_arg_values, value_struct_values, device)
 
     if reverse_over_forward:
         # Arguments of the function that the kernel differentiates in reverse
@@ -2269,7 +2398,7 @@ def _launch_integrate_kernel(
         output_view = (
             output
             if output.ndim == 2
-            else _as_2d_array(
+            else _array_view(
                 output,
                 shape=(test.space_partition.node_count(), test.node_dof_count),
                 dtype=type_scalar_type(output_dtype),
@@ -2322,23 +2451,61 @@ def _launch_integrate_kernel(
                     stacklevel=2,
                 )
             else:
-                dispatch_kernel, dispatch_tile_size = auxiliary_kernels[0]
-                wp.launch(
-                    kernel=dispatch_kernel,
-                    dim=(test.space_restriction.node_count(), dispatch_tile_size),
-                    block_dim=dispatch_tile_size if dispatch_tile_size > 1 else None,
-                    inputs=[
+                test_table = (
+                    borrow_dispatch_basis_table(
+                        test,
+                        quadrature,
                         qp_arg,
                         domain_elt_arg,
                         domain_elt_index_arg,
-                        test_arg,
-                        test.space.basis.basis_arg_value(device),
-                        test.space.topology.topo_arg_value(device),
-                        local_result,
-                        output_view,
-                    ],
+                        temporary_store,
+                        device,
+                        kernel_options,
+                    )
+                    if supports_dispatch_basis_table(test, quadrature)
+                    else None
+                )
+                element_offsets = borrow_dispatch_element_offsets(
+                    test, test_arg, temporary_store, device, kernel_options
+                )
+
+                node_sums = cache.borrow_temporary(
+                    temporary_store,
+                    shape=(test.space_restriction.total_node_element_count(),),
+                    dtype=cache.cached_vec_type(length=test.node_dof_count, dtype=accumulate_dtype),
+                    requires_grad=output.requires_grad,
                     device=device,
                 )
+
+                # One (Taylor dof, test value dof) matrix per evaluation point
+                qp_values = _array_view(
+                    local_result,
+                    shape=(local_result.shape[0],),
+                    dtype=cache.cached_mat_type(
+                        shape=(test.TAYLOR_DOF_COUNT, test.value_dof_count), dtype=local_scalar_type
+                    ),
+                )
+
+                launch_linear_element_dispatch(
+                    auxiliary_kernels.element_kernel,
+                    auxiliary_kernels.dispatch_kernel,
+                    auxiliary_kernels.tile_size,
+                    test,
+                    qp_arg,
+                    domain_elt_arg,
+                    domain_elt_index_arg,
+                    test_arg,
+                    test.space.basis.basis_arg_value(device),
+                    test.space.topology.topo_arg_value(device),
+                    element_offsets,
+                    test_table,
+                    qp_values,
+                    node_sums,
+                    output_view,
+                    device,
+                )
+
+                _release_temporaries(node_sums, element_offsets, test_table)
 
             local_result.release()
 
@@ -2361,6 +2528,43 @@ def _launch_integrate_kernel(
         return output
 
     # Bilinear form
+
+    if isinstance(test, LocalTestField):
+        # First stage of dispatched assembly, shared with matrix-free operators
+        local_result = evaluate_bilinear_dispatch_integrand(
+            kernel,
+            field_arg_values,
+            value_struct_values,
+            quadrature,
+            test,
+            trial,
+            temporary_store,
+            device,
+            batched=batched_local,
+            domain_arg=domain_elt_arg,
+            domain_index_arg=domain_elt_index_arg,
+        )
+
+        if matrix_free:
+            if test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT == 0:
+                log_warning(
+                    f"Test and/or trial fields are never evaluated in integrand '{integrand.name}', operator will be zero",
+                    category=UserWarning,
+                    stacklevel=2,
+                )
+            # The operator sums in the geometry's scalar type, regardless of accumulate_dtype
+            return build_matrix_free_operator(
+                local_result=local_result,
+                domain=domain,
+                quadrature=quadrature,
+                test=test,
+                trial=trial,
+                output_dtype=output_dtype,
+                device=device,
+                kernel_options=kernel_options,
+                temporary_store=temporary_store,
+                test_tile_size=_linear_dispatch_tile_size(test, quadrature, device),
+            )
 
     if test.node_dof_count == 1 and trial.node_dof_count == 1:
         block_type = output_dtype
@@ -2538,43 +2742,6 @@ def _launch_integrate_kernel(
             device=device,
         )
     elif isinstance(test, LocalTestField):
-        local_scalar_type = domain.geometry.scalar_type
-        qp_eval_count = quadrature.evaluation_point_count()
-        local_result = cache.borrow_temporary(
-            temporary_store=temporary_store,
-            device=device,
-            requires_grad=False,
-            shape=(
-                test.value_dof_count,
-                trial.value_dof_count,
-                qp_eval_count,
-                test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT,
-            ),
-            dtype=local_scalar_type,
-        )
-
-        wp.launch(
-            kernel=kernel,
-            dim=qp_eval_count
-            if batched_local
-            else (
-                qp_eval_count,
-                test.value_dof_count,
-                trial.value_dof_count,
-                trial.TAYLOR_DOF_COUNT,
-            ),
-            inputs=[
-                qp_arg,
-                quadrature.element_index_arg_value(device),
-                domain_elt_arg,
-                domain_elt_index_arg,
-                field_arg_values,
-                value_struct_values,
-                local_result,
-            ],
-            device=device,
-        )
-
         if test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT == 0:
             log_warning(
                 f"Test and/or trial fields are never evaluated in integrand '{integrand.name}', result will be zero",
@@ -2588,35 +2755,74 @@ def _launch_integrate_kernel(
             if triplet_cols is not None:
                 triplet_cols.fill_(-1)
         else:
-            dispatch_kernel, dispatch_tile_size = auxiliary_kernels[0]
             trial_partition_arg = trial.space_partition.partition_arg_value(device)
-            wp.launch(
-                kernel=dispatch_kernel,
-                dim=(
-                    test.space_restriction.total_node_element_count(),
-                    trial.space.topology.MAX_NODES_PER_ELEMENT,
-                    dispatch_tile_size,
-                ),
-                block_dim=dispatch_tile_size if dispatch_tile_size > 1 else None,
-                inputs=[
-                    qp_arg,
-                    domain_elt_arg,
-                    domain_elt_index_arg,
+
+            # Arguments shared by the element and pair kernels
+            field_inputs = [
+                qp_arg,
+                domain_elt_arg,
+                domain_elt_index_arg,
+                test_arg,
+                test.space.basis.basis_arg_value(device),
+                test.space.topology.topo_arg_value(device),
+                trial_partition_arg,
+                trial.space.basis.basis_arg_value(device),
+                trial.space.topology.topo_arg_value(device),
+            ]
+            triplet_outputs = [
+                triplet_rows,
+                triplet_cols,
+                triplet_map._triplet_blocks if fused_mapped_atomic else None,
+                triplet_values,
+            ]
+            max_trial_nodes = trial.space.topology.MAX_NODES_PER_ELEMENT
+
+            if auxiliary_kernels.element_kernel is not None:
+                plan = auxiliary_kernels.element_plan
+
+                # Element-independent weights, tabulated once
+                basis_tables = [
+                    borrow_dispatch_basis_table(
+                        field,
+                        quadrature,
+                        qp_arg,
+                        domain_elt_arg,
+                        domain_elt_index_arg,
+                        temporary_store,
+                        device,
+                        kernel_options,
+                    )
+                    if use_table
+                    else None
+                    for field, use_table in ((test, plan.use_test_table), (trial, plan.use_trial_table))
+                ]
+                element_offsets = borrow_dispatch_element_offsets(
+                    test,
                     test_arg,
-                    test.space.basis.basis_arg_value(device),
-                    test.space.topology.topo_arg_value(device),
-                    trial_partition_arg,
-                    trial.space.basis.basis_arg_value(device),
-                    trial.space.topology.topo_arg_value(device),
-                    trial.space.topology.MAX_NODES_PER_ELEMENT,
-                    local_result,
-                    triplet_rows,
-                    triplet_cols,
-                    triplet_map._triplet_blocks if fused_mapped_atomic else None,
-                    triplet_values,
-                ],
-                device=device,
-            )
+                    temporary_store,
+                    device,
+                    kernel_options,
+                    max_trial_nodes=max_trial_nodes,
+                    triplet_rows=triplet_rows,
+                    triplet_cols=triplet_cols,
+                )
+                wp.launch(
+                    kernel=auxiliary_kernels.element_kernel,
+                    dim=(domain.element_count(), plan.block_dim),
+                    block_dim=plan.block_dim,
+                    inputs=[*field_inputs, element_offsets, local_result, *basis_tables, *triplet_outputs],
+                    device=device,
+                )
+                _release_temporaries(element_offsets, *basis_tables)
+            else:
+                dispatch_tile_size = auxiliary_kernels.tile_size
+                wp.launch(
+                    kernel=auxiliary_kernels.dispatch_kernel,
+                    dim=(test.space_restriction.total_node_element_count(), max_trial_nodes, dispatch_tile_size),
+                    block_dim=dispatch_tile_size if dispatch_tile_size > 1 else None,
+                    inputs=[*field_inputs, max_trial_nodes, local_result, *triplet_outputs],
+                    device=device,
+                )
 
         local_result.release()
 
@@ -2710,7 +2916,7 @@ _NODE_OPERATORS = {
 
 def _pick_assembly_strategy(assembly: str | None, operators: dict[str, set[Operator]], arguments: IntegrandArguments):
     if assembly is not None:
-        if assembly not in ("generic", "nodal", "dispatch"):
+        if assembly not in ("generic", "nodal", "dispatch", "matrix_free"):
             raise ValueError(f"Invalid assembly strategy'{assembly}'")
         return assembly
 
@@ -2720,6 +2926,32 @@ def _pick_assembly_strategy(assembly: str | None, operators: dict[str, set[Opera
     uses_virtual_node_operator = _NODE_OPERATORS & (test_operators | trial_operators)
 
     return "generic" if uses_virtual_node_operator else "dispatch"
+
+
+def _check_matrix_free_arguments(
+    integrand: Integrand,
+    arguments: IntegrandArguments,
+    trial: TrialField | None,
+    output: Any,
+    add: bool,
+    bsr_options: dict[str, Any] | None,
+):
+    if trial is None:
+        raise ValueError("assembly='matrix_free' requires a bilinear form, with both test and trial fields")
+    if output is not None or add:
+        raise ValueError("assembly='matrix_free' returns a new linear operator and does not accept 'output' or 'add'")
+    if bsr_options is not None:
+        raise ValueError("assembly='matrix_free' does not build a sparse matrix and does not accept 'bsr_options'")
+
+    test_operators = integrand.operators.get(arguments.test_name, set())
+    trial_operators = integrand.operators.get(arguments.trial_name, set())
+    node_operators = _NODE_OPERATORS & (test_operators | trial_operators)
+    if node_operators:
+        names = ", ".join(sorted(op.name for op in node_operators))
+        raise ValueError(
+            f"assembly='matrix_free' cannot evaluate node operators ({names}) on test or trial fields in integrand "
+            f"'{integrand.name}'; use 'generic' or 'nodal' assembly instead"
+        )
 
 
 def integrate(
@@ -2743,6 +2975,10 @@ def integrate(
     """
     Integrates a constant, linear or bilinear form, and returns a scalar, array, or sparse matrix, respectively.
 
+    With ``assembly="matrix_free"``, bilinear forms are returned as a :class:`warp.optim.linear.LinearOperator`
+    instead of a sparse matrix. Rebuild the operator when the integrand inputs, geometry, spaces, or quadrature
+    change. Applications reuse the same scratch storage and must run serially when using CUDA streams.
+
     Args:
         integrand: Form to be integrated, must have :func:`integrand` decorator
         domain: Integration domain. If None, deduced from fields
@@ -2759,6 +2995,7 @@ def integrate(
             - "nodal": For linear or bilinear forms, use the test function nodes as the quadrature points. Assumes Lagrange interpolation functions are used, and no differential or DG operator is evaluated on the test or trial functions.
             - "generic": Single-pass integration and shape-function evaluation. Makes no assumption about the integrand's content, but may lead to many redundant computations.
             - "dispatch": For linear or bilinear forms, first evaluate the form at quadrature points then dispatch to nodes in a second pass. More efficient for integrands that are expensive to evaluate. Incompatible with `at_node` and `node_index` operators on test or trial functions.
+            - "matrix_free": For bilinear forms only, evaluate the form at quadrature points as in "dispatch", but instead of assembling a sparse matrix, return a :class:`warp.optim.linear.LinearOperator` that applies the form to vectors (for instance in :func:`warp.optim.linear.cg`). The operator has the same shape and accepts the same vectors as the matrix that "dispatch" would assemble, and stores the per-quadrature-point values for its whole lifetime. Sums are computed in the geometry's scalar type, regardless of ``accumulate_dtype``. The operator must be rebuilt when the geometry, spaces, quadrature, fields or values change; it must not be applied concurrently on several CUDA streams, and if built during CUDA graph capture, it may only be used within that capture. Has the same restrictions as "dispatch", and cannot be combined with ``output``, ``add`` or ``bsr_options``.
             - `None` (default): Automatically picks a suitable assembly strategy (either "generic" or "dispatch")
         add: If True and `output` is provided, add the integration result to `output` instead of replacing its content
         bsr_options: Additional options to be passed to the sparse matrix construction algorithm.
@@ -2896,6 +3133,11 @@ def integrate(
     # Jets and reverse-over-forward evaluate dispatched energies once per quadrature point
     batched_local = False
 
+    matrix_free = assembly == "matrix_free"
+    if matrix_free:
+        _check_matrix_free_arguments(integrand, arguments, trial, output, add, bsr_options)
+        assembly = "dispatch"
+
     if assembly == "dispatch":
         if test is not None:
             test = LocalTestField(test)
@@ -2986,14 +3228,18 @@ def integrate(
         kernel_options=kernel_options,
     )
 
-    auxiliary_kernels = _generate_auxiliary_kernels(
-        quadrature=quadrature,
-        test=test,
-        trial=trial,
-        accumulate_dtype=accumulate_dtype,
-        fused_mapped_atomic=fused_mapped_atomic,
-        device=device,
-        kernel_options=kernel_options,
+    auxiliary_kernels = (
+        None
+        if matrix_free
+        else _generate_auxiliary_kernels(
+            quadrature=quadrature,
+            test=test,
+            trial=trial,
+            accumulate_dtype=accumulate_dtype,
+            fused_mapped_atomic=fused_mapped_atomic,
+            device=device,
+            kernel_options=kernel_options,
+        )
     )
 
     return _launch_integrate_kernel(
@@ -3017,7 +3263,9 @@ def integrate(
         add_to_output=add,
         bsr_options=bsr_options,
         device=device,
+        kernel_options=kernel_options,
         reverse_over_forward=differentiation == "reverse_over_forward",
+        matrix_free=matrix_free,
     )
 
 
@@ -3896,10 +4144,7 @@ def _launch_interpolate_kernel(
     dest_values_require_grad = isinstance(dest, BsrMatrix) and dest.values.requires_grad
     row_compress_bsr = construction_policy in (_BSR_CONSTRUCTION_ROW_COMPRESS, _BSR_CONSTRUCTION_AUTO)
 
-    for k, v in fields.items():
-        if not isinstance(v, GeometryDomain):
-            v.fill_eval_arg(getattr(field_arg_values, k), device=device)
-    cache.populate_argument_struct(value_struct_values, values, func_name=integrand.name)
+    _fill_integrand_arguments(integrand, fields, values, field_arg_values, value_struct_values, device)
 
     if space_restriction is not None:
         dest_space_restriction_arg = space_restriction.node_arg_value(device=device)

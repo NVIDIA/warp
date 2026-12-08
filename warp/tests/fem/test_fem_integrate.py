@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import unittest
 
 import numpy as np
@@ -8,6 +9,7 @@ import numpy as np
 import warp as wp
 import warp.fem as fem
 from warp._src.fem.integrate import _fem_bsr_triplet_maps
+from warp.examples.fem import utils as fem_example_utils
 from warp.fem import (
     D,
     Domain,
@@ -19,6 +21,7 @@ from warp.fem import (
     integrand,
     normal,
 )
+from warp.fem.utils import grid_to_tets
 from warp.sparse import bsr_copy, bsr_set_zero, bsr_zeros
 from warp.tests.fem.utils import (
     bilinear_field,
@@ -1315,6 +1318,294 @@ def test_restriction_rebuild(test, device):
         )
 
 
+@integrand
+def _value_grad_form(s: Sample, u: Field, v: Field):
+    # values and gradients, not symmetric
+    return u(s) * v(s) + grad(u, s)[0] * v(s) + wp.dot(grad(u, s), grad(v, s))
+
+
+@integrand
+def _curl_form(s: Sample, u: Field, v: Field):
+    return wp.dot(u(s), v(s)) + wp.dot(curl(u, s), curl(v, s))
+
+
+@integrand
+def _vector_value_grad_form(s: Sample, u: Field, v: Field):
+    return wp.dot(u(s), v(s)) + grad(u, s)[0, 1] * v(s)[2] + wp.ddot(D(u, s), D(v, s))
+
+
+def _nedelec_tet_space():
+    """Nédélec space on a tetrahedral mesh of the unit cube, with several value dofs per node dof."""
+    x = np.linspace(0.0, 1.0, 3)
+    positions = np.transpose(np.meshgrid(x, x, x, indexing="ij"), axes=(1, 2, 3, 0)).reshape(-1, 3)
+    tets = wp.array(grid_to_tets(2, 2, 2), dtype=int)
+    tet_geo = fem.Tetmesh(tets, wp.array(positions, dtype=wp.vec3))
+    return fem.make_polynomial_space(tet_geo, degree=1, element_basis=fem.ElementBasis.NEDELEC_FIRST_KIND)
+
+
+def _dense(m):
+    m.nnz_sync()
+    offsets, columns, values = m.offsets.numpy(), m.columns.numpy(), m.values.numpy()
+    br, bc = m.block_shape
+    dense = np.zeros((m.nrow * br, m.ncol * bc))
+    for row in range(m.nrow):
+        for k in range(offsets[row], offsets[row + 1]):
+            dense[row * br : (row + 1) * br, columns[k] * bc : (columns[k] + 1) * bc] += np.reshape(values[k], (br, bc))
+    return dense
+
+
+def _grid_for_element_dispatch(cells_per_sm: float = 1.0):
+    """Grid with at least ``cells_per_sm`` cells per multiprocessor of the current CUDA device.
+
+    Dispatched bilinear assembly processes each element in one thread block only when there are at least as many
+    elements as multiprocessors.
+    """
+    res = max(2, math.ceil((cells_per_sm * wp.get_device().sm_count) ** (1.0 / 3.0)))
+    return fem.Grid3D(res=wp.vec3i(res))
+
+
+def _explicit_gauss_quadrature(domain, points_per_axis: int):
+    """Tensor-product Gauss-Legendre rule on hexahedra, given explicitly for each element.
+
+    The points are the same in every element, but explicit quadratures do not declare it, so dispatched assembly
+    evaluates shape functions in each element instead of tabulating them once.
+    """
+    x, w = np.polynomial.legendre.leggauss(points_per_axis)
+    x, w = 0.5 * (x + 1.0), 0.5 * w
+    points = np.stack(np.meshgrid(x, x, x, indexing="ij"), axis=-1).reshape(-1, 3)
+    weights = np.einsum("i,j,k->ijk", w, w, w).reshape(-1)
+    element_count = domain.element_count()
+    return fem.ExplicitQuadrature(
+        domain,
+        points=wp.array(np.tile(points, (element_count, 1, 1)), dtype=wp.vec3),
+        weights=wp.array(np.tile(weights, (element_count, 1)), dtype=float),
+    )
+
+
+def _assert_same_action(test, actual, expected, tol=1.0e-5):
+    """Compare two sparse matrices through their products with a random vector."""
+    rng = np.random.default_rng(42)
+    cols = expected.block_shape[1]
+    values = rng.uniform(-1.0, 1.0, size=(expected.ncol, cols))
+    if cols == 1:
+        x = wp.array(values[:, 0], dtype=expected.scalar_type)
+    else:
+        x = wp.array(values, dtype=wp.types.vector(cols, expected.scalar_type))
+    ref = (expected @ x).numpy()
+    scale = np.max(np.abs(ref))
+    test.assertGreater(scale, 0.0)
+    np.testing.assert_allclose((actual @ x).numpy(), ref, rtol=0.0, atol=tol * scale)
+
+
+def test_element_dispatch_assembly(test, device):
+    """Dispatched bilinear assembly matches generic assembly on meshes with an element per multiprocessor."""
+
+    def check(form, space, domain, quadrature, **kwargs):
+        fields = {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)}
+        expected = fem.integrate(form, quadrature=quadrature, fields=fields, assembly="generic", **kwargs)
+        actual = fem.integrate(form, quadrature=quadrature, fields=fields, assembly="dispatch", **kwargs)
+        _assert_same_action(test, actual, expected)
+
+    with wp.ScopedDevice(device):
+        # Keep an element per multiprocessor once a third of the cells are masked out
+        geo = _grid_for_element_dispatch(cells_per_sm=1.5)
+        domain = fem.Cells(geo)
+
+        # scalar space, non-symmetric form, on a subdomain, with mapped sparse construction
+        space = fem.make_polynomial_space(geo, degree=2)
+        mask = wp.array(np.arange(geo.cell_count()) % 3 != 1, dtype=int)
+        subdomain = fem.Subdomain(domain, element_mask=mask)
+        check(
+            _value_grad_form,
+            space,
+            subdomain,
+            # 4^3 quadrature points for 3^3 nodes, so that shape function tables are not square
+            fem.RegularQuadrature(subdomain, order=6),
+            bsr_options={"construction": "mapped"},
+        )
+        # same fields with a different accumulation type: kernels must not be shared with the previous check
+        check(
+            _value_grad_form,
+            space,
+            subdomain,
+            fem.RegularQuadrature(subdomain, order=6),
+            accumulate_dtype=wp.float32,
+            bsr_options={"construction": "mapped"},
+        )
+
+        # shape functions evaluated in each element, with too many quadrature points for shared memory at once
+        check(_value_grad_form, space, subdomain, _explicit_gauss_quadrature(subdomain, 4))
+
+        # vector-valued shape functions: several value dofs per node dof
+        nedelec = fem.make_polynomial_space(geo, degree=1, element_basis=fem.ElementBasis.NEDELEC_FIRST_KIND)
+        check(_curl_form, nedelec, domain, fem.RegularQuadrature(domain, order=2))
+
+        # vector space with several node dofs, particle quadrature with a varying number of points per cell
+        vspace = fem.make_polynomial_space(geo, degree=1, dtype=wp.vec3)
+        rng = np.random.default_rng(123)
+        positions = wp.array(rng.uniform(0.01, 0.99, size=(2 * geo.cell_count(), 3)), dtype=wp.vec3)
+        check(_vector_value_grad_form, vspace, domain, fem.PicQuadrature(domain, positions=positions))
+
+
+def test_element_dispatch_pic_capture(test, device):
+    """Capturing dispatched assembly with particle quadrature, with uneven particle counts and empty cells."""
+    with wp.ScopedDevice(device):
+        geo = _grid_for_element_dispatch()
+        domain = fem.Cells(geo)
+        space = fem.make_polynomial_space(geo, degree=1)
+        fields = {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)}
+
+        positions = wp.array([(x, x, x) for x in (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.65)], dtype=wp.vec3)
+        quadrature = fem.PicQuadrature(domain, positions=positions)
+        bsr_options = {"construction": "row_compress", "topology": "padded"}
+        matrix = fem.integrate(
+            bilinear_form, fields=fields, quadrature=quadrature, assembly="dispatch", bsr_options=bsr_options
+        )
+        expected = _dense(matrix)
+        test.assertGreater(np.max(np.abs(expected)), 0.0)
+        matrix.values.zero_()
+
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            fem.integrate(
+                bilinear_form,
+                fields=fields,
+                quadrature=quadrature,
+                assembly="dispatch",
+                output=matrix,
+                bsr_options={**bsr_options, "capacity": "reuse"},
+            )
+        wp.capture_launch(capture.graph)
+
+        np.testing.assert_allclose(_dense(matrix), expected, rtol=1.0e-6, atol=1.0e-7)
+
+
+@integrand
+def side_dispatch_boundary_form(s: Sample, domain: Domain, u: Field, v: Field):
+    n = normal(domain, s)
+    return u(s) * v(s) + wp.dot(grad(u, s), n) * v(s)
+
+
+@integrand
+def side_dispatch_interior_form(s: Sample, domain: Domain, u: Field, v: Field):
+    n = normal(domain, s)
+    return (
+        fem.jump(u, s) * fem.jump(v, s)
+        - wp.dot(fem.grad_average(u, s), n) * fem.jump(v, s)
+        + fem.outer(u, s) * fem.inner(v, s)
+        + wp.dot(fem.grad_outer(u, s), n) * fem.outer(v, s)
+    )
+
+
+def test_element_dispatch_side_assembly(test, device):
+    """Dispatched side assembly matches generic assembly, with a side per multiprocessor."""
+    rng = np.random.default_rng(123)
+    sm_count = wp.get_device(device).sm_count
+    res_2d = max(3, math.ceil(math.sqrt(sm_count)))
+    res_3d = max(2, math.ceil((sm_count / 12.0) ** (1.0 / 3.0)))
+
+    def rotated_trimesh():
+        positions, tri_vidx = fem_example_utils.gen_trimesh(res=wp.vec2i(res_2d))
+        # Rotate triangle vertices to cover more edge orientations
+        tri_vidx = tri_vidx.numpy()
+        shift = rng.integers(0, 3, size=tri_vidx.shape[0])
+        tri_vidx = np.array([np.roll(t, s) for t, s in zip(tri_vidx, shift, strict=True)])
+        return fem.Trimesh2D(wp.array(tri_vidx, dtype=int), positions)
+
+    def tetmesh():
+        positions, tet_vidx = fem_example_utils.gen_tetmesh(res=wp.vec3i(res_3d))
+        return fem.Tetmesh(tet_vidx, positions)
+
+    with wp.ScopedDevice(device):
+        for geo in (fem.Grid2D(res=wp.vec2i(res_2d, res_2d - 1)), rotated_trimesh(), tetmesh()):
+            for degree, discontinuous in ((1, False), (2, True)):
+                space = fem.make_polynomial_space(geo, degree=degree, discontinuous=discontinuous)
+
+                for domain, form in (
+                    (fem.BoundarySides(geo), side_dispatch_boundary_form),
+                    (fem.Sides(geo), side_dispatch_interior_form if discontinuous else side_dispatch_boundary_form),
+                ):
+                    fields = {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)}
+                    quadrature = fem.RegularQuadrature(domain, order=2 * degree)
+                    expected = fem.integrate(form, fields=fields, quadrature=quadrature, assembly="generic")
+                    actual = fem.integrate(form, fields=fields, quadrature=quadrature, assembly="dispatch")
+                    _assert_same_action(test, actual, expected, tol=1.0e-4)
+
+
+@integrand
+def _linear_value_grad_form(s: Sample, domain: Domain, v: Field):
+    x = domain(s)
+    return wp.sin(3.0 * x[0]) * v(s) + x[1] * grad(v, s)[0]
+
+
+@integrand
+def _linear_vector_form(s: Sample, domain: Domain, v: Field):
+    x = domain(s)
+    return wp.dot(x, v(s)) + x[2] * div(v, s)
+
+
+@integrand
+def _linear_curl_form(s: Sample, domain: Domain, v: Field):
+    return wp.dot(domain(s), v(s)) + curl(v, s)[0]
+
+
+@integrand
+def _linear_side_form(s: Sample, domain: Domain, v: Field):
+    x = domain(s)
+    n = normal(domain, s)
+    return x[0] * fem.jump(v, s) + x[1] * fem.outer(v, s) + wp.dot(fem.grad_outer(v, s), n)
+
+
+def test_linear_dispatch_assembly(test, device):
+    """Dispatched linear-form assembly matches generic assembly."""
+
+    def check(form, space, domain, quadrature, **kwargs):
+        v = fem.make_test(space, domain=domain)
+        ref = fem.integrate(form, quadrature=quadrature, fields={"v": v}, assembly="generic", **kwargs).numpy()
+        scale = np.max(np.abs(ref))
+        test.assertGreater(scale, 0.0)
+
+        res = fem.integrate(form, quadrature=quadrature, fields={"v": v}, assembly="dispatch", **kwargs)
+        np.testing.assert_allclose(res.numpy(), ref, rtol=0.0, atol=1.0e-5 * scale)
+
+        # adding to an existing output
+        fem.integrate(form, quadrature=quadrature, fields={"v": v}, assembly="dispatch", output=res, add=True, **kwargs)
+        np.testing.assert_allclose(res.numpy(), 2.0 * ref, rtol=0.0, atol=2.0e-5 * scale)
+
+    with wp.ScopedDevice(device):
+        geo = fem.Grid3D(res=wp.vec3i(2))
+        domain = fem.Cells(geo)
+
+        # scalar space on a subdomain, with float64 and float32 accumulation
+        space = fem.make_polynomial_space(geo, degree=2)
+        mask = wp.array(np.arange(geo.cell_count()) % 3 != 1, dtype=int)
+        subdomain = fem.Subdomain(domain, element_mask=mask)
+        quadrature = fem.RegularQuadrature(subdomain, order=6)
+        check(_linear_value_grad_form, space, subdomain, quadrature)
+        check(_linear_value_grad_form, space, subdomain, quadrature, accumulate_dtype=wp.float32)
+
+        # many quadrature points per element on few elements, which CUDA devices split over the threads of a tile,
+        # with shape functions tabulated once or evaluated in each element
+        check(_linear_value_grad_form, space, subdomain, fem.RegularQuadrature(subdomain, order=9))
+        check(_linear_value_grad_form, space, subdomain, _explicit_gauss_quadrature(subdomain, 5))
+
+        # vector space with several node dofs, particle quadrature with a varying number of points per cell
+        vspace = fem.make_polynomial_space(geo, degree=1, dtype=wp.vec3)
+        rng = np.random.default_rng(123)
+        positions = wp.array(rng.uniform(0.01, 0.99, size=(40, 3)), dtype=wp.vec3)
+        check(_linear_vector_form, vspace, domain, fem.PicQuadrature(domain, positions=positions))
+
+        # vector-valued shape functions: several value dofs per node dof
+        nedelec = _nedelec_tet_space()
+        tet_domain = fem.Cells(nedelec.geometry)
+        check(_linear_curl_form, nedelec, tet_domain, fem.RegularQuadrature(tet_domain, order=2))
+
+        # sides of a discontinuous space: nodes of both adjacent cells
+        geo_2d = fem.Grid2D(res=wp.vec2i(3, 2))
+        dg_space = fem.make_polynomial_space(geo_2d, degree=2, discontinuous=True)
+        sides = fem.Sides(geo_2d)
+        check(_linear_side_form, dg_space, sides, fem.RegularQuadrature(sides, order=4))
+
+
 # -- Device setup and test registration --
 
 devices = get_test_devices()
@@ -1505,11 +1796,27 @@ add_function_test(
     TestFemIntegrate, "test_interpolate_first_row_compression", test_interpolate_first_row_compression, devices=devices
 )
 add_function_test(
+    TestFemIntegrate, "test_element_dispatch_assembly", test_element_dispatch_assembly, devices=cuda_devices
+)
+add_function_test(
+    TestFemIntegrate,
+    "test_element_dispatch_pic_capture",
+    test_element_dispatch_pic_capture,
+    devices=[d for d in get_test_devices_with_graph_capture_allocation_and_cuda_graph_module_load() if d.is_cuda],
+)
+add_function_test(
     TestFemIntegrate, "test_capturability", test_capturability, devices=devices_with_graph_capture_allocation
 )
 add_function_test(TestFemIntegrate, "test_restriction_rebuild", test_restriction_rebuild, devices=devices)
 add_function_test(TestFemIntegrate, "test_at_node_test_field", test_at_node_test_field, devices=devices)
 add_function_test(TestFemIntegrate, "test_lookup_test_field", test_lookup_test_field, devices=devices)
+add_function_test(
+    TestFemIntegrate,
+    "test_element_dispatch_side_assembly",
+    test_element_dispatch_side_assembly,
+    devices=cuda_devices,
+)
+add_function_test(TestFemIntegrate, "test_linear_dispatch_assembly", test_linear_dispatch_assembly, devices=devices)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, failfast=True)

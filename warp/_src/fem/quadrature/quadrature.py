@@ -26,6 +26,9 @@ class QuadraturePointElementIndex:
 class Quadrature:
     """Interface class for quadrature rules."""
 
+    element_independent_points = False
+    """Whether every element uses the same quadrature points, in the same order, in reference coordinates."""
+
     @wp.struct
     class Arg:
         """Structure containing arguments to be passed to device functions"""
@@ -82,6 +85,15 @@ class Quadrature:
 
     def max_points_per_element(self):
         """Maximum number of points per element if known, or ``None`` otherwise"""
+        return None
+
+    def evaluation_points_per_element(self) -> int | None:
+        """Number of evaluation indices reserved for each element, if they are laid out regularly.
+
+        When not ``None``, :meth:`point_evaluation_index` returns ``N * domain_element_index + qp_index``, where
+        ``N`` is the returned count, so the evaluation points of each element are contiguous. The default makes no
+        such guarantee.
+        """
         return None
 
     @staticmethod
@@ -240,6 +252,9 @@ class _QuadratureWithRegularEvaluationPoints(Quadrature):
     def has_unique_evaluation_indices(self) -> bool:
         return True
 
+    def evaluation_points_per_element(self) -> int:
+        return self._EVALUATION_POINTS_PER_ELEMENT
+
     def _make_regular_point_evaluation_index(self):
         N = self._EVALUATION_POINTS_PER_ELEMENT
 
@@ -280,6 +295,8 @@ class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
             ``"xiao_gimbutas"`` (fewest points) or ``"witherden_vincent"`` (fully symmetric).
             If ``None``, choose the default rule for the reference element.
     """
+
+    element_independent_points = True
 
     # Cache common formulas so we do dot have to do h2d transfer for each call
     class CachedFormula:

@@ -16,6 +16,67 @@ from .topology import SpaceTopology
 wp.set_module_options({"enable_backward": False})
 
 
+def borrow_element_partition_nodes(
+    domain: GeometryDomain,
+    topology: SpaceTopology,
+    partition: SpacePartition,
+    temporary_store: cache.TemporaryStore | None,
+    device,
+) -> wp.array:
+    """Borrow and fill a (domain element, node in element) array of partition node indices.
+
+    Rows of null elements and columns past an element's node count hold ``NULL_NODE_INDEX``. ``topology`` is the
+    topology of the space restricted to ``domain`` (its trace for side domains).
+    """
+
+    @cache.dynamic_kernel(
+        suffix=(domain.name, topology.name, partition.name),
+        kernel_options={"max_unroll": 8},
+    )
+    def fill_element_node_indices(
+        element_arg: domain.ElementArg,
+        domain_index_arg: domain.ElementIndexArg,
+        topo_arg: topology.TopologyArg,
+        partition_arg: partition.PartitionArg,
+        element_node_indices: wp.array2d[int],
+    ):
+        domain_element_index = wp.tid()
+        element_index = domain.element_index(domain_index_arg, domain_element_index)
+
+        max_nodes_per_element = element_node_indices.shape[1]
+        if element_index == NULL_ELEMENT_INDEX:
+            element_node_count = 0
+        else:
+            element_node_count = topology.element_node_count(element_arg, topo_arg, element_index)
+
+        for n in range(element_node_count):
+            space_nidx = topology.element_node_index(element_arg, topo_arg, element_index, n)
+            partition_nidx = partition.partition_node_index(partition_arg, space_nidx)
+            element_node_indices[domain_element_index, n] = partition_nidx
+        for n in range(element_node_count, max_nodes_per_element):
+            element_node_indices[domain_element_index, n] = NULL_NODE_INDEX
+
+    element_node_indices = cache.borrow_temporary(
+        temporary_store,
+        shape=(domain.element_count(), topology.MAX_NODES_PER_ELEMENT),
+        dtype=int,
+        device=device,
+    )
+    wp.launch(
+        dim=element_node_indices.shape[0],
+        kernel=fill_element_node_indices,
+        inputs=[
+            domain.element_arg_value(device),
+            domain.element_index_arg_value(device),
+            topology.topo_arg_value(device),
+            partition.partition_arg_value(device),
+            element_node_indices,
+        ],
+        device=device,
+    )
+    return element_node_indices
+
+
 class SpaceRestriction:
     """Restriction of a space partition to a given :class:`GeometryDomain`."""
 
@@ -90,51 +151,8 @@ class SpaceRestriction:
             return
 
         max_nodes_per_element = self.space_topology.MAX_NODES_PER_ELEMENT
-
-        @cache.dynamic_kernel(
-            suffix=(self.domain.name, self.space_topology.name, self.space_partition.name),
-            kernel_options={"max_unroll": 8},
-        )
-        def fill_element_node_indices(
-            element_arg: self.domain.ElementArg,
-            domain_index_arg: self.domain.ElementIndexArg,
-            topo_arg: self.space_topology.TopologyArg,
-            partition_arg: self.space_partition.PartitionArg,
-            element_node_indices: wp.array2d(dtype=int),
-        ):
-            domain_element_index = wp.tid()
-            element_index = self.domain.element_index(domain_index_arg, domain_element_index)
-
-            max_nodes_per_element = element_node_indices.shape[1]
-            if element_index == NULL_ELEMENT_INDEX:
-                element_node_count = 0
-            else:
-                element_node_count = self.space_topology.element_node_count(element_arg, topo_arg, element_index)
-
-            for n in range(element_node_count):
-                space_nidx = self.space_topology.element_node_index(element_arg, topo_arg, element_index, n)
-                partition_nidx = self.space_partition.partition_node_index(partition_arg, space_nidx)
-                element_node_indices[domain_element_index, n] = partition_nidx
-            for n in range(element_node_count, max_nodes_per_element):
-                element_node_indices[domain_element_index, n] = NULL_NODE_INDEX
-
-        element_node_indices = cache.borrow_temporary(
-            temporary_store,
-            shape=(self.domain.element_count(), max_nodes_per_element),
-            dtype=int,
-            device=device,
-        )
-        wp.launch(
-            dim=element_node_indices.shape[0],
-            kernel=fill_element_node_indices,
-            inputs=[
-                self.domain.element_arg_value(device),
-                self.domain.element_index_arg_value(device),
-                self.space_topology.topo_arg_value(device),
-                self.space_partition.partition_arg_value(device),
-                element_node_indices,
-            ],
-            device=device,
+        element_node_indices = borrow_element_partition_nodes(
+            self.domain, self.space_topology, self.space_partition, temporary_store, device
         )
 
         # Build compressed map from node to element indices
