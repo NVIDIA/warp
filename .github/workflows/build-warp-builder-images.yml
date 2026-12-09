@@ -180,7 +180,7 @@ jobs:
             --volume "${GITHUB_WORKSPACE}:/workspace" \
             --env WARP_CACHE_PATH=/tmp/warp-cache-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}-cuda12 \
             "${IMAGE}" \
-            uv run --no-python-downloads --python 3.12 build_lib.py --cuda-path=/opt/cuda
+            uv run --no-build --no-python-downloads --python 3.12 build_lib.py --cuda-path=/opt/cuda
 
       - name: Build Warp with embedded CUDA Toolkit 13.5.0
         env:
@@ -190,7 +190,7 @@ jobs:
             --volume "${GITHUB_WORKSPACE}:/workspace" \
             --env WARP_CACHE_PATH=/tmp/warp-cache-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}-cuda13 \
             "${IMAGE}" \
-            uv run --no-python-downloads --python 3.12 build_lib.py --cuda-path=/opt/cuda
+            uv run --no-build --no-python-downloads --python 3.12 build_lib.py --cuda-path=/opt/cuda
 
       - name: Publish images
         env:

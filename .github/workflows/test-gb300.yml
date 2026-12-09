@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: GB300 GPU Tests
+
+on:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: linux-arm64-gpu-gb300-latest-1
+    # Share this key with every job in this repository that uses the GB300 pool.
+    concurrency:
+      group: nv-gpu-arm64-gb300-1gpu
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:24.04
+      options: -u root --security-opt seccomp=unconfined --shm-size 16g
+      env:
+        NVIDIA_VISIBLE_DEVICES: ${{ env.NVIDIA_VISIBLE_DEVICES }}
+    timeout-minutes: 45
+    env:
+      PYTHONFAULTHANDLER: "1"
+      UV_PYTHON: "3.14"
+      WARP_CACHE_PATH: /tmp/warp-cache-${{ github.run_id }}-${{ github.run_attempt }}-gb300
+    steps:
+      - name: Display GPU information
+        run: nvidia-smi
+
+      - name: Setup proxy cache
+        uses: nv-gha-runners/setup-proxy-cache@main
+        with:
+          enable-apt: true
+
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y build-essential git git-lfs
+          git lfs install
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+          lfs: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
+        with:
+          version: "0.13.6"
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Download Warp build artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: build-artifact-ubuntu-aarch64-cuda13
+          path: .
+
+      - name: Report Warp diagnostics
+        # Fail if the GPU is unavailable so the suite cannot pass on CPU alone.
+        run: uv run --no-build --locked --extra dev --extra torch-cu13 --extra cutile --group tests-cu13 python -c "import warp as wp; wp.print_diagnostics(); assert wp.get_cuda_devices(), 'No CUDA device visible to Warp'"
+
+      - name: Run tests
+        run: uv run --no-build --locked --extra dev --extra torch-cu13 --extra cutile --group tests-cu13 -m warp.tests --junit-report-xml rspec.xml -s autodetect
+
+      - name: Test summary
+        if: always()
+        uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5  # v2.6
+        with:
+          paths: rspec.xml
+          show: fail
