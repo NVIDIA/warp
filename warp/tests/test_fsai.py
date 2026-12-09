@@ -10,7 +10,7 @@ import numpy as np
 import warp as wp
 import warp.sparse as sp
 from warp._src.optim import fsai as fsai_module
-from warp.optim.linear import FSAI, cg, cr, preconditioner
+from warp.optim.linear import FSAI, KrylovSolve, MultiRHSOperator, cg, cr, preconditioner
 from warp.tests.unittest_utils import add_function_test, get_cuda_test_devices, get_test_devices
 
 
@@ -922,6 +922,229 @@ def test_float16_capture_refit(test, device):
     np.testing.assert_array_equal(y.numpy(), before)
 
 
+def _batch_algorithms(device):
+    """Return the FSAI batch strategies available on ``device``."""
+    if wp.get_device(device).is_cuda:
+        return ("rows", "columns")
+    return ("rows",)
+
+
+def test_batch(test, device, dtype):
+    """Check batched application across factor types, batch sizes, strategies and aliases."""
+    # Odd rows and batch sizes exercise both transpose and RHS tile tails. References use
+    # the stored coefficients, so factor quantization is not application error.
+    rng = np.random.default_rng(37)
+    tolerance = {"rtol": 5e-5, "atol": 2e-6} if dtype == wp.float32 else {"rtol": 1e-12, "atol": 1e-13}
+    for factor_dtype in (wp.float16, wp.float32, wp.float64):
+        pre = FSAI(
+            _matrix(_path(41), device, wp.float16 if factor_dtype == wp.float16 else wp.float64),
+            max_row_size=8,
+            factor_dtype=factor_dtype,
+        )
+        g = _dense(pre.G).astype(np.float64)
+        for algorithm in _batch_algorithms(device):
+            test.assertIs(pre.reserve_batch(33, algorithm=algorithm, dtype=dtype), pre)
+            test.assertEqual(pre.batch_algorithm, algorithm)
+            for count in (1, 2, 7, 24, 33):
+                host = rng.normal(size=(count, 41))
+                for alias in (False, True):
+                    x = wp.array(host, dtype=dtype, device=device)
+                    out = x if alias else wp.empty_like(x)
+                    y = wp.array(host * 0.3, dtype=dtype, device=device)
+                    pre.matvec(x, y, out, 0.75, -0.25)
+                    expected = 0.75 * (host @ g.T @ g) - 0.25 * host * 0.3
+                    np.testing.assert_allclose(out.numpy(), expected, **tolerance)
+                # Zero coefficients do not read the corresponding inputs.
+                x.fill_(float("nan"))
+                y.fill_(2)
+                pre.matvec(x, y, out, 0, 0.5)
+                np.testing.assert_array_equal(out.numpy(), np.ones(host.shape))
+                y.fill_(float("nan"))
+                pre.matvec(x, y, out, 0, 0)
+                np.testing.assert_array_equal(out.numpy(), np.zeros(host.shape))
+                x.fill_(1)
+                pre.matvec(x, y, out, 1, 0)
+                np.testing.assert_allclose(out.numpy(), np.ones(host.shape) @ g.T @ g, rtol=5e-5, atol=2e-6)
+
+
+def test_batch_auto(test, device):
+    """Check that the automatic batch strategy follows the prepared batched product rule."""
+    is_cuda = wp.get_device(device).is_cuda
+    short = FSAI(_matrix(_path(41), device), max_row_size=8)
+    long = FSAI(_matrix(_path(41), device), max_row_size=32, kap_tolerance=0.0)
+    test.assertLessEqual(short.G.mean_row_count_sync(), 16)
+    test.assertGreater(long.G.mean_row_count_sync(), 16)
+    test.assertIsNone(long.batch_algorithm)
+    test.assertEqual(short.reserve_batch(24).batch_algorithm, "rows")
+    test.assertEqual(long.reserve_batch(2).batch_algorithm, "rows")
+    # Without a named strategy, a larger reservation keeps the current one.
+    test.assertEqual(long.reserve_batch(24).batch_algorithm, "rows")
+    test.assertEqual(long.reserve_batch(24, algorithm="auto").batch_algorithm, "columns" if is_cuda else "rows")
+    # MultiRHSOperator keeps a pinned strategy unless it names another one.
+    long.reserve_batch(4, algorithm="rows")
+    operator = MultiRHSOperator(long, 8)
+    test.assertEqual(operator.algorithm, "rows")
+    if is_cuda:
+        MultiRHSOperator(long, 8, algorithm="columns")
+        test.assertEqual(long.batch_algorithm, "columns")
+        test.assertEqual(operator.algorithm, "columns")
+
+
+def test_batch_multi_rhs_operator(test, device):
+    """Check that MultiRHSOperator and KrylovSolve apply FSAI to whole batches, not one RHS at a time."""
+    a = _path(41)
+    pre = FSAI(_matrix(a, device), max_row_size=8)
+    g = _dense(pre.G)
+    rhs = np.random.default_rng(11).normal(size=(5, 41))
+    x = wp.array(rhs.ravel(), dtype=wp.float64, device=device)
+    loop = MultiRHSOperator(pre, 5, algorithm="loop")
+    test.assertEqual(loop.algorithm, "loop")
+    expected = wp.empty_like(x)
+    loop.matvec(x, expected, expected, 1, 0)
+    np.testing.assert_allclose(expected.numpy().reshape(5, 41), rhs @ g.T @ g, rtol=1e-12, atol=1e-13)
+    # The single-vector product runs only when FSAI is applied one RHS at a time.
+    with mock.patch.object(fsai_module, "_matvec", side_effect=AssertionError("FSAI applied one RHS at a time")):
+        operator = MultiRHSOperator(pre, 5)
+        test.assertEqual(operator.algorithm, pre.batch_algorithm)
+        out = wp.empty_like(x)
+        operator.matvec(x, out, out, 1, 0)
+        np.testing.assert_allclose(out.numpy(), expected.numpy(), rtol=1e-12, atol=1e-13)
+        solver = KrylovSolve(_matrix(a, device), 5, method="cg", M=pre, tol=1e-10)
+        b = wp.array(rhs, dtype=wp.float64, device=device)
+        solution = wp.empty_like(b)
+        solver.solve(b, solution)
+    np.testing.assert_array_equal(solver.converged.numpy(), np.ones(5))
+    np.testing.assert_allclose(solution.numpy(), np.linalg.solve(a, rhs.T).T, rtol=1e-8, atol=1e-8)
+
+
+def test_batch_capture(test, device):
+    """Check that captured batches observe factor updates and survive a larger reservation."""
+    # Deferred construction keeps padded factor rows, covering both formats.
+    for deferred in (False, True):
+        pre = FSAI(
+            _matrix(_path(41), device),
+            max_row_size=8,
+            factor_dtype=wp.float32,
+            reuse_pattern=True,
+            defer_pattern=deferred,
+        )
+        pre.reserve_batch(7, dtype=wp.float64)
+        x = wp.ones((7, 41), dtype=wp.float64, device=device)
+        out = wp.empty_like(x)
+        pre.matvec(x, out, out, 1, 0)
+        wp.synchronize_device(device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            pre.matvec(x, out, out, 1, 0)
+        with wp.ScopedCapture(device=device, force_module_load=False):
+            with test.assertRaises(RuntimeError):
+                pre.reserve_batch(8, dtype=wp.float64)
+        # The graph keeps addressing its original scratch, so new allocations must not reuse it.
+        pre.reserve_batch(33, dtype=wp.float64)
+        others = [wp.full((7, 41), 7.0, dtype=wp.float64, device=device) for _ in range(4)]
+        for scale in (1.0, 2.0, 0.5):
+            # Complete the first launch before changing inputs.
+            x.fill_(scale)
+            wp.capture_launch(capture.graph)
+            g = _dense(pre.G).astype(np.float64)
+            gt = _dense(pre.GT).astype(np.float64)
+            np.testing.assert_allclose(out.numpy(), np.full((7, 41), scale) @ g.T @ gt.T, rtol=1e-12, atol=1e-13)
+            pre.G.values.fill_(0.125)
+            pre.GT.values.fill_(0.25)
+        for other in others:
+            np.testing.assert_array_equal(other.numpy(), np.full((7, 41), 7.0))
+
+
+def test_batch_validation(test, device):
+    """Check that invalid reservations and batches raise before output mutation."""
+    pre = FSAI(_matrix(_path(5), device))
+    x = wp.ones((2, 5), dtype=wp.float64, device=device)
+    out = wp.full((2, 5), 123.0, dtype=wp.float64, device=device)
+    with test.assertRaises(ValueError):
+        pre.matvec(x, out, out, 1, 0)
+    # One row of the matrix scalar type is a single vector and needs no reservation.
+    g = _dense(pre.G)
+    row = wp.empty((1, 5), dtype=wp.float64, device=device)
+    pre.matvec(x[:1], row, row, 1, 0)
+    np.testing.assert_allclose(row.numpy(), np.ones((1, 5)) @ g.T @ g, rtol=1e-12, atol=1e-13)
+    invalid = ({"count": 0}, {"count": 2, "dtype": wp.float16}, {"count": 2, "algorithm": "loop"})
+    for kwargs in (*invalid, {"count": 2, "algorithm": "ROWS"}):
+        with test.assertRaises(ValueError):
+            pre.reserve_batch(**kwargs)
+    if not wp.get_device(device).is_cuda:
+        with test.assertRaises(ValueError):
+            pre.reserve_batch(2, algorithm="columns")
+    # Batches of an empty system are rejected at reservation and at application.
+    empty = FSAI(sp.bsr_zeros(0, 0, wp.float64, device=device))
+    with test.assertRaises(ValueError):
+        empty.reserve_batch(2)
+    none = wp.empty((2, 0), dtype=wp.float64, device=device)
+    with test.assertRaises(ValueError):
+        empty.matvec(none, none, none, 1, 0)
+    for count in (True, 2.5):
+        with test.assertRaises(TypeError):
+            pre.reserve_batch(count)
+    test.assertIsNone(pre.batch_algorithm)
+    pre.reserve_batch(2)
+    storage = wp.ones((3, 5), dtype=wp.float64, device=device)
+    shifted = wp.ones(6, dtype=wp.float64, device=device)
+    for args in (
+        (wp.ones((2, 5), dtype=wp.float32, device=device), out, out),
+        (wp.ones((2, 10), dtype=wp.float64, device=device)[:, ::2], out, out),
+        (x, wp.ones((2, 4), dtype=wp.float64, device=device), out),
+        (wp.ones((3, 5), dtype=wp.float64, device=device), storage, storage),
+        (storage[:2], x, storage[1:]),
+        # A single row still rejects an output shifted against an input.
+        (x[:1], shifted[:5].reshape((1, 5)), shifted[1:].reshape((1, 5))),
+    ):
+        before = [a.numpy().copy() for a in args]
+        with test.assertRaises(ValueError):
+            pre.matvec(*args, 1, 0)
+        for a, value in zip(args, before, strict=True):
+            np.testing.assert_array_equal(a.numpy(), value)
+    # Python float means float32, as elsewhere in Warp.
+    pre.reserve_batch(2, dtype=float)
+    single = wp.ones((2, 5), dtype=wp.float32, device=device)
+    pre.matvec(single, single, single, 1, 0)
+    np.testing.assert_allclose(single.numpy(), np.ones((2, 5)) @ g.T @ g, rtol=1e-6)
+
+
+def test_single_vector_validation(test, device):
+    """Reject single vectors and single-row batches of the wrong length before any write."""
+    pre = FSAI(_matrix(_path(5), device)).reserve_batch(2)
+    for shape in ((4,), (1, 4)):
+        # The short arrays view a longer buffer, so a write past their end would change it.
+        buffer = wp.full(10, 123.0, dtype=wp.float64, device=device)
+        short = buffer[:4].reshape(shape)
+        full = wp.ones((*shape[:-1], 5), dtype=wp.float64, device=device)
+        for args in ((full, short, short), (full, full, short), (short, full, full)):
+            with test.assertRaises(ValueError):
+                pre.matvec(*args, 1, 1)
+        np.testing.assert_array_equal(buffer.numpy(), np.full(10, 123.0))
+        np.testing.assert_array_equal(full.numpy(), np.ones(full.shape))
+
+
+def test_batch_streams(test, device):
+    """Check that eager batches and single vectors from different streams share scratch safely."""
+    pre = FSAI(_matrix(_path(41), device), max_row_size=8).reserve_batch(7)
+    x = wp.ones((7, 41), dtype=wp.float64, device=device)
+    y = wp.full((3, 41), 2.0, dtype=wp.float64, device=device)
+    v = wp.full(41, 3.0, dtype=wp.float64, device=device)
+    a, b, c = wp.empty_like(x), wp.empty_like(y), wp.empty_like(v)
+    pre.matvec(x, a, a, 1, 0)
+    pre.matvec(y, b, b, 1, 0)
+    pre.matvec(v, c, c, 1, 0)
+    wp.synchronize_device(device)
+    streams = [wp.Stream(device) for _ in range(3)]
+    for stream, (source, result) in zip(streams, ((x, a), (y, b), (v, c)), strict=True):
+        with wp.ScopedStream(stream):
+            pre.matvec(source, result, result, 1, 0)
+    wp.synchronize_device(device)
+    g = _dense(pre.G)
+    np.testing.assert_allclose(a.numpy(), np.ones((7, 41)) @ g.T @ g, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(b.numpy(), np.full((3, 41), 2.0) @ g.T @ g, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(c.numpy(), np.full(41, 3.0) @ g.T @ g, rtol=1e-12, atol=1e-13)
+
+
 class TestFSAI(unittest.TestCase):
     def test_invalid_arguments(self):
         """Check that invalid arguments and matrices raise specific errors."""
@@ -1029,6 +1252,13 @@ for func in (test_application, test_refit_and_rollback, test_block_selection_mat
 for func in (test_float16_factors, test_float16_pivot_guard):
     add_function_test(TestFSAI, func.__name__, func, devices=devices)
 add_function_test(TestFSAI, "test_float16_capture_refit", test_float16_capture_refit, devices=get_cuda_test_devices())
+
+for dtype in (wp.float32, wp.float64):
+    add_function_test(TestFSAI, f"test_batch_{dtype.__name__}", test_batch, devices=devices, dtype=dtype)
+for func in (test_batch_auto, test_batch_multi_rhs_operator, test_batch_validation, test_single_vector_validation):
+    add_function_test(TestFSAI, func.__name__, func, devices=devices)
+for func in (test_batch_capture, test_batch_streams):
+    add_function_test(TestFSAI, func.__name__, func, devices=get_cuda_test_devices())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
