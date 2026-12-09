@@ -87,6 +87,15 @@ def _cuda_device_scope(device) -> contextlib.AbstractContextManager:
     return device.context_guard if device.is_cuda else _NO_SCOPE
 
 
+def _check_native_strides(operation, *strides):
+    """Reject byte strides that ctypes would silently wrap when passed as native ``int`` arguments."""
+    for stride in strides:
+        if not -(1 << 31) <= stride <= (1 << 31) - 1:
+            raise ValueError(
+                f"{operation}() requires byte strides that fit in a signed 32-bit integer, got {stride} bytes."
+            )
+
+
 def _array_scan_scalar_type(dtype: type) -> type:
     """Return the scalar type that :func:`array_scan` scans for ``dtype``, or raise if unsupported."""
     if wp._src.types.type_is_scalar(dtype) or wp._src.types.type_is_vector(dtype):
@@ -254,6 +263,13 @@ def array_scan(
     dtype_size = wp._src.types.type_size_in_bytes(in_array.dtype)
     in_stride = in_array.strides[0] if in_array.ndim == 1 and not in_array.is_contiguous else dtype_size
     out_stride = out_array.strides[0] if out_array.ndim == 1 and not out_array.is_contiguous else dtype_size
+
+    if in_array.size == 1:
+        # a single element only reads index 0, so its stride doesn't matter
+        in_stride = out_stride = dtype_size
+
+    # check before tracking, so a rejected stride leaves an APIC capture untouched
+    _check_native_strides("array_scan", in_stride, out_stride)
 
     from warp._src.context import _get_apic_capture_for_device, runtime  # noqa: PLC0415
 
@@ -916,6 +932,10 @@ def array_sum(
         if has_reduction_work:
             scalar_size = wp._src.types.type_size_in_bytes(scalar_type)
             _validate_apic_array_reduction_layout("array_sum", (values,), out, axis, output_shape, scalar_size)
+        elif value_count == 0 and not out.is_contiguous:
+            # out.zero_() needs this descriptor: build it before tracking, so a rejected stride
+            # leaves the capture untouched
+            out.__ctype__()
         apic_capture.track_array(values)
         apic_capture.track_array(out)
 
@@ -953,7 +973,11 @@ def array_sum(
             return out.numpy()[0]
         return out
 
-    stride = values.strides[axis]
+    # a single value per reduction only reads index 0, so its stride doesn't matter
+    stride = values.strides[axis] if value_count > 1 else 0
+    # an empty output never calls into native code, so its stride doesn't matter either
+    if out.size > 0:
+        _check_native_strides("array_sum", stride)
     with _cuda_device_scope(values.device):
         for idx in np.ndindex(output_shape):
             out_offset = sum(i * s for i, s in zip(idx, out.strides, strict=True))
@@ -1094,6 +1118,10 @@ def array_inner(
         if has_reduction_work:
             scalar_size = wp._src.types.type_size_in_bytes(scalar_type)
             _validate_apic_array_reduction_layout("array_inner", (a, b), out, axis, output_shape, scalar_size)
+        elif count == 0 and not out.is_contiguous:
+            # out.zero_() needs this descriptor: build it before tracking, so a rejected stride
+            # leaves the capture untouched
+            out.__ctype__()
         apic_capture.track_array(a)
         apic_capture.track_array(b)
         apic_capture.track_array(out)
@@ -1134,8 +1162,12 @@ def array_inner(
             return out.numpy()[0]
         return out
 
-    stride_a = a.strides[axis]
-    stride_b = b.strides[axis]
+    # a single value per reduction only reads index 0, so its strides don't matter
+    stride_a = a.strides[axis] if count > 1 else 0
+    stride_b = b.strides[axis] if count > 1 else 0
+    # an empty output never calls into native code, so its strides don't matter either
+    if out.size > 0:
+        _check_native_strides("array_inner", stride_a, stride_b)
 
     with _cuda_device_scope(a.device):
         for idx in np.ndindex(output_shape):

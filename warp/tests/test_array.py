@@ -4852,6 +4852,180 @@ def test_array_wide_access_disabled(test, device):
         module.mark_modified()
 
 
+# A byte stride of 2**32 + 4 wraps to 4 when truncated to the native int32 stride,
+# so a missing range check reads or writes in-bounds memory instead of crashing.
+WRAPPING_STRIDE = 2**32 + 4
+
+
+def _stride_range_view(backing, shape, strides, dtype=float):
+    return wp.array(ptr=backing.ptr, dtype=dtype, shape=shape, strides=strides, capacity=32, device=backing.device)
+
+
+@wp.kernel
+def read_second_element(a: wp.array[float], out: wp.array[float]):
+    out[0] = a[1]
+
+
+@wp.kernel
+def read_first_dim(a: wp.array[wp.uint8], out: wp.array[int]):
+    out[0] = a.shape[0]
+
+
+@wp.struct
+class StrideRangeStruct:
+    a: wp.array[float]
+
+
+class _ArrayInterfaceObject:
+    """Expose ``base``'s memory through ``__array_interface__`` with an arbitrary shape."""
+
+    def __init__(self, base, shape):
+        self.__array_interface__ = {
+            "data": (base.ctypes.data, False),
+            "shape": shape,
+            "strides": None,
+            "typestr": base.dtype.str,
+            "version": 3,
+        }
+
+
+def test_array_descriptor_stride_range(test, device):
+    """Reject strides outside the int32 range when building a native descriptor."""
+    backing = wp.array(np.arange(8, dtype=np.float32), device=device)
+
+    # Strides at the int32 bounds reach the native descriptor unchanged.
+    largest = _stride_range_view(backing, (2,), (2**31 - 1,), dtype=wp.uint8)
+    test.assertEqual(largest.__ctype__().strides[0], 2**31 - 1)
+
+    smallest = _stride_range_view(backing, (2,), (-(2**31),), dtype=wp.uint8)
+    test.assertEqual(smallest.__ctype__().strides[0], -(2**31))
+
+    above = _stride_range_view(backing, (2,), (2**31,), dtype=wp.uint8)
+    with test.assertRaisesRegex(ValueError, r"got 2147483648 bytes in dimension 0"):
+        above.__ctype__()
+
+    below = _stride_range_view(backing, (2,), (-(2**31) - 1,), dtype=wp.uint8)
+    with test.assertRaisesRegex(ValueError, r"got -2147483649 bytes in dimension 0"):
+        below.__ctype__()
+
+    wrapping = _stride_range_view(backing, (2,), (WRAPPING_STRIDE,), dtype=wp.uint8)
+    with test.assertRaisesRegex(ValueError, rf"got {WRAPPING_STRIDE} bytes in dimension 0"):
+        wrapping.__ctype__()
+
+    # A failed descriptor must not be cached.
+    with test.assertRaisesRegex(ValueError, rf"got {WRAPPING_STRIDE} bytes in dimension 0"):
+        wrapping.__ctype__()
+
+    view = _stride_range_view(backing, (2, 2), (8, WRAPPING_STRIDE))
+    with test.assertRaisesRegex(ValueError, rf"got {WRAPPING_STRIDE} bytes in dimension 1"):
+        view.__ctype__()
+
+
+def test_array_stride_range_launch(test, device):
+    """Reject an out-of-range stride before launching a kernel."""
+    backing = wp.array(np.arange(8, dtype=np.float32), device=device)
+    view = _stride_range_view(backing, (2,), (WRAPPING_STRIDE,))
+    out = wp.full(1, -1.0, dtype=float, device=device)
+
+    with test.assertRaisesRegex(ValueError, "dimension 0"):
+        wp.launch(read_second_element, dim=1, inputs=[view, out], device=device)
+
+    assert_np_equal(out.numpy(), np.array([-1.0], dtype=np.float32))
+
+
+def test_array_stride_range_copy_fill(test, device):
+    """Reject an out-of-range stride before filling or copying, leaving memory untouched."""
+    expected = np.arange(8, dtype=np.float32)
+    backing = wp.array(expected, device=device)
+    view = _stride_range_view(backing, (2,), (WRAPPING_STRIDE,))
+    src = wp.full(2, 42.0, dtype=float, device=device)
+
+    with test.assertRaisesRegex(ValueError, "dimension 0"):
+        view.fill_(42.0)
+
+    with test.assertRaisesRegex(ValueError, "dimension 0"):
+        wp.copy(view, src)
+
+    assert_np_equal(backing.numpy(), expected)
+
+
+def test_array_stride_range_struct_and_indexed(test, device):
+    """Reject an out-of-range stride in struct fields and indexed arrays."""
+    backing = wp.array(np.arange(8, dtype=np.float32), device=device)
+    view = _stride_range_view(backing, (2,), (WRAPPING_STRIDE,))
+
+    s = StrideRangeStruct()
+    with test.assertRaisesRegex(ValueError, "dimension 0"):
+        s.a = view
+
+    indices = wp.array([0, 1], dtype=int, device=device)
+    indexed = wp.indexedarray(view, [indices])
+    with test.assertRaisesRegex(ValueError, "dimension 0"):
+        indexed.__ctype__()
+
+
+@wp.kernel
+def write_second_column(a: wp.array2d[float]):
+    a[0, 1] = 7.0
+
+
+def test_array_unused_stride_range(test, device):
+    """Accept an oversized stride that only multiplies index 0, as on a dimension of size 1 or in an empty array."""
+    backing = wp.zeros(8, dtype=float, device=device)
+
+    # with one row, the row stride only ever multiplies row index 0
+    row = wp.array(ptr=backing.ptr, dtype=float, shape=(1, 2), strides=(WRAPPING_STRIDE, 4), capacity=32, device=device)
+    wp.launch(write_second_column, dim=1, inputs=[row], device=device)
+    assert_np_equal(backing.numpy(), np.array([0.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32))
+    # the descriptor keeps the stride's low 32 bits, which native dense-layout checks compare against
+    test.assertEqual(row.__ctype__().strides[0], 4)
+
+    # without elements, no stride ever addresses memory
+    empty = wp.array(ptr=backing.ptr, dtype=float, shape=(0, 2), strides=(4, 2**31), capacity=32, device=device)
+    test.assertEqual(empty.__ctype__().ndim, 2)
+
+    # a dimension of size 1 doesn't excuse an oversized stride on a used one
+    used = wp.array(
+        ptr=backing.ptr, dtype=float, shape=(2, 1), strides=(WRAPPING_STRIDE, 2**31), capacity=32, device=device
+    )
+    with test.assertRaisesRegex(ValueError, rf"got {WRAPPING_STRIDE} bytes in dimension 0"):
+        used.__ctype__()
+
+
+def test_array_slice_component_types(test, device):
+    """Accept any integer type for slice components, and reject non-integers."""
+    a = wp.array(np.arange(8, dtype=np.float32), device=device)
+
+    assert_np_equal(a[: np.uint32(5) : np.int64(2)].numpy(), np.array([0.0, 2.0, 4.0], dtype=np.float32))
+    assert_np_equal(a[np.int64(1) : np.uint8(7) : 2].numpy(), np.array([1.0, 3.0, 5.0], dtype=np.float32))
+
+    with test.assertRaises(TypeError):
+        a[::1.5]
+    with test.assertRaises(TypeError):
+        a[0.5:]
+    with test.assertRaises(TypeError):
+        a[:4.0]
+
+
+def test_array_slice_numpy_integer_stride_range(test, device):
+    """Compute sliced strides with Python ints, so NumPy-integer steps and strides can't wrap them."""
+    backing = wp.zeros(8, dtype=wp.uint8, device=device)
+
+    view = wp.array(ptr=backing.ptr, dtype=wp.uint8, shape=(5,), strides=(2**30,), capacity=8, device=device)
+    numpy_step = view[:: np.int32(4)]
+    test.assertEqual(numpy_step.strides, (2**32,))
+    with test.assertRaisesRegex(ValueError, r"got 4294967296 bytes in dimension 0"):
+        numpy_step.__ctype__()
+
+    numpy_view = wp.array(
+        ptr=backing.ptr, dtype=wp.uint8, shape=(5,), strides=(np.int32(2**30),), capacity=8, device=device
+    )
+    numpy_stride = numpy_view[::4]
+    test.assertEqual(numpy_stride.strides, (2**32,))
+    with test.assertRaisesRegex(ValueError, r"got 4294967296 bytes in dimension 0"):
+        numpy_stride.__ctype__()
+
+
 devices = get_test_devices()
 cuda_devices = get_cuda_test_devices()
 
@@ -4865,6 +5039,59 @@ class TestArray(unittest.TestCase):
         self.assertTrue(arr.pinned)
         self.assertEqual(arr.shape, (2,))
         assert_np_equal(arr.numpy(), np.array(((1.0, 2.0, 3.0), (-4.0, 0.5, 6.0)), dtype=np.float32))
+
+    def test_array_stride_range_interface(self):
+        """Reject out-of-range strides in objects passed through ``__array_interface__``."""
+        base = np.arange(8, dtype=np.float32)
+        view = np.lib.stride_tricks.as_strided(base, shape=(2,), strides=(WRAPPING_STRIDE,))
+        out = wp.full(1, -1.0, dtype=float, device="cpu")
+
+        with self.assertRaisesRegex(ValueError, "dimension 0"):
+            wp.launch(read_second_element, dim=1, inputs=[view, out], device="cpu")
+
+        assert_np_equal(out.numpy(), np.array([-1.0], dtype=np.float32))
+
+    def test_array_descriptor_shape_range(self):
+        """Reject dimensions that don't fit in a signed 32-bit integer when building a native descriptor."""
+        # torch, paddle, and JAX interop build descriptors directly from tensor shapes.
+        largest = wp._src.types.array_t(data=0, grad=0, ndim=1, shape=(2**31 - 1,), strides=(1,))
+        self.assertEqual(largest.shape[0], 2**31 - 1)
+
+        with self.assertRaisesRegex(ValueError, r"got 2147483648 in dimension 0"):
+            wp._src.types.array_t(data=0, grad=0, ndim=1, shape=(2**31,), strides=(1,))
+
+        with self.assertRaisesRegex(ValueError, r"got -2147483649 in dimension 0"):
+            wp._src.types.array_t(data=0, grad=0, ndim=1, shape=(-(2**31) - 1,), strides=(1,))
+
+        with self.assertRaisesRegex(ValueError, r"got 2147483648 in dimension 1"):
+            wp._src.types.array_t(data=0, grad=0, ndim=2, shape=(1, 2**31), strides=(1, 1))
+
+    def test_array_interface_shape_range(self):
+        """Reject dimensions that don't fit the native int32 shape in objects passed through ``__array_interface__``."""
+        # Zero strides give arbitrarily large shapes without allocating them.
+        base = np.zeros(8, dtype=np.uint8)
+        out = wp.full(1, -7, dtype=int, device="cpu")
+
+        largest = np.lib.stride_tricks.as_strided(base, shape=(2**31 - 1,), strides=(0,))
+        wp.launch(read_first_dim, dim=1, inputs=[largest, out], device="cpu")
+        assert_np_equal(out.numpy(), np.array([2**31 - 1]))
+
+        out.fill_(-7)
+        too_large = np.lib.stride_tricks.as_strided(base, shape=(2**31,), strides=(0,))
+        with self.assertRaisesRegex(ValueError, r"got 2147483648 in dimension 0"):
+            wp.launch(read_first_dim, dim=1, inputs=[too_large, out], device="cpu")
+
+        # NumPy can't produce negative shapes, but other array-interface objects can.
+        negative = _ArrayInterfaceObject(base, shape=(-1,))
+        with self.assertRaisesRegex(ValueError, r"must be non-negative, got -1 in dimension 0"):
+            wp.launch(read_first_dim, dim=1, inputs=[negative, out], device="cpu")
+
+        # A value below -2**31 would wrap to a valid-looking positive dimension.
+        wrapping = _ArrayInterfaceObject(base, shape=(-(2**32) + 5,))
+        with self.assertRaisesRegex(ValueError, r"must be non-negative, got -4294967291 in dimension 0"):
+            wp.launch(read_first_dim, dim=1, inputs=[wrapping, out], device="cpu")
+
+        assert_np_equal(out.numpy(), np.array([-7]))
 
     def test_literal_zero_step_slice_in_kernel(self):
         """Verify that literal zero-step array slices fail during code generation.
@@ -5080,6 +5307,23 @@ add_function_test(TestArray, "test_array3d_slicing", test_array3d_slicing, devic
 add_function_test(TestArray, "test_array4d_slicing", test_array4d_slicing, devices=devices)
 add_function_test(TestArray, "test_dynamic_array_slice", test_dynamic_array_slice, devices=devices)
 add_function_test(TestArray, "test_array_runtime_zero_step", test_array_runtime_zero_step, devices=devices)
+add_function_test(TestArray, "test_array_descriptor_stride_range", test_array_descriptor_stride_range, devices=devices)
+add_function_test(TestArray, "test_array_stride_range_launch", test_array_stride_range_launch, devices=devices)
+add_function_test(TestArray, "test_array_unused_stride_range", test_array_unused_stride_range, devices=devices)
+add_function_test(TestArray, "test_array_slice_component_types", test_array_slice_component_types, devices=devices)
+add_function_test(
+    TestArray,
+    "test_array_slice_numpy_integer_stride_range",
+    test_array_slice_numpy_integer_stride_range,
+    devices=devices,
+)
+add_function_test(TestArray, "test_array_stride_range_copy_fill", test_array_stride_range_copy_fill, devices=devices)
+add_function_test(
+    TestArray,
+    "test_array_stride_range_struct_and_indexed",
+    test_array_stride_range_struct_and_indexed,
+    devices=devices,
+)
 
 add_function_test(TestArray, "test_graph_fill_vecmat", test_graph_fill_vecmat, devices=cuda_devices)
 add_function_test(TestArray, "test_array_wide_access", test_array_wide_access, devices=devices)

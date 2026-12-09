@@ -3292,6 +3292,30 @@ class shape_t(ctypes.Structure):
         pass
 
 
+# Writes a descriptor's dimensions and byte strides as signed 32-bit integers, zeroing the unused
+# dimensions and raising struct.error when a value doesn't fit. Indexed by the number of dimensions.
+_ARRAY_DESCRIPTOR_FORMATS = tuple(
+    struct.Struct(f"={ndim}i{(ARRAY_MAX_DIMS - ndim) * 4}x{ndim}i") for ndim in range(ARRAY_MAX_DIMS + 1)
+)
+
+
+def _array_descriptor_range_error(shape, strides) -> ValueError | None:
+    """Return the error for the first dimension or stride that doesn't fit in a signed 32-bit integer, if any."""
+    try:
+        check_array_shape(shape)
+    except ValueError as error:
+        return error
+
+    for i, stride in enumerate(strides):
+        if not -(2**31) <= stride < 2**31:
+            return ValueError(
+                "Array byte strides must fit in a signed 32-bit integer to be passed to native code, "
+                f"got {stride} bytes in dimension {i}."
+            )
+
+    return None
+
+
 class array_t(ctypes.Structure):
     _fields_ = (
         ("data", ctypes.c_uint64),
@@ -3307,9 +3331,29 @@ class array_t(ctypes.Structure):
         self.grad = grad
         self.ndim = ndim
         self.flags = flags
-        for i in range(ndim):
-            self.shape[i] = shape[i]
-            self.strides[i] = strides[i]
+        shape = shape[:ndim]
+        strides = strides[:ndim]
+
+        # ctypes silently wraps out-of-range values, which would make kernels address the wrong memory,
+        # so write the dimensions and strides through struct, which rejects values that don't fit.
+        try:
+            _ARRAY_DESCRIPTOR_FORMATS[ndim].pack_into(self, _ARRAY_DESCRIPTOR_SHAPE_OFFSET, *shape, *strides)
+        except struct.error:
+            # A stride on a dimension of size 1, or in an empty array, only ever multiplies index 0,
+            # so don't reject it. Store its low 32 bits, as ctypes would: native code may compare
+            # it against a dense layout that it computes in 32 bits.
+            empty = 0 in shape
+            strides = tuple(
+                (stride + 2**31) % 2**32 - 2**31 if empty or dim_size == 1 else stride
+                for dim_size, stride in zip(shape, strides, strict=False)
+            )
+            try:
+                _ARRAY_DESCRIPTOR_FORMATS[ndim].pack_into(self, _ARRAY_DESCRIPTOR_SHAPE_OFFSET, *shape, *strides)
+            except struct.error:
+                error = _array_descriptor_range_error(shape, strides)
+                if error is None:
+                    raise
+                raise error from None
 
     # structured type description used when array_t is packed in a struct and shared via numpy structured array.
     @classmethod
@@ -3320,6 +3364,9 @@ class array_t(ctypes.Structure):
     def numpy_value(self):
         return (self.data, self.grad, list(self.shape), list(self.strides), self.ndim, self.flags)
 
+
+# _ARRAY_DESCRIPTOR_FORMATS writes the shape and then the strides, which follow it in array_t
+_ARRAY_DESCRIPTOR_SHAPE_OFFSET = array_t.shape.offset
 
 # NOTE: must match array_t._fields_
 array_t._numpy_dtype_ = {
@@ -3996,6 +4043,9 @@ def array_ctype_from_interface(interface: dict, dtype=None, owner=None):
     shape = interface.get("shape")
     strides = interface.get("strides")
     typestr = interface.get("typestr")
+
+    # the descriptor only rejects dimensions that don't fit in 32 bits, so also reject negative ones like wp.array()
+    check_array_shape(shape)
 
     element_dtype = dtype_from_numpy(np.dtype(typestr))
 
@@ -5065,13 +5115,11 @@ class array(Array[DType, NDim]):
 
         for idx, k in enumerate(key):
             if isinstance(k, slice):
-                start, stop, step = k.start, k.stop, k.step
-                if start is None:
-                    start = 0
-                if stop is None:
-                    stop = self.shape[idx]
-                if step is None:
-                    step = 1
+                # operator.index() rejects non-integers, and turns NumPy integers into Python ints,
+                # whose arithmetic can't wrap or overflow
+                start = 0 if k.start is None else operator.index(k.start)
+                stop = self.shape[idx] if k.stop is None else operator.index(k.stop)
+                step = 1 if k.step is None else operator.index(k.step)
                 if step == 0:
                     raise ValueError("slice step cannot be zero")
                 if start < 0:
@@ -5086,11 +5134,12 @@ class array(Array[DType, NDim]):
                 if stop < start:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
 
+                # cast stride to int, since NumPy integer arithmetic would silently wrap
+                # the new stride or the pointer offset
+                stride = int(self.strides[idx])
                 new_shape.append(-((stop - start) // -step))  # ceil division
-                new_strides.append(self.strides[idx] * step)
-
-                # cast stride to int to avoid Numpy int32 overflow when adding to large pointer addresses
-                ptr_offset += int(self.strides[idx]) * start
+                new_strides.append(stride * step)
+                ptr_offset += stride * start
 
             elif isinstance(k, array):
                 # note: index array properties will be checked during indexedarray construction
@@ -5327,11 +5376,13 @@ class array(Array[DType, NDim]):
             # write-after-read.
             self.mark_init()
             return
-        self._apic_ensure_tracked()
         if self.is_contiguous:
+            self._apic_ensure_tracked()
             # simple memset is usually faster than generic fill
             self.device.memset(self.ptr, 0, self.size * type_size_in_bytes(self.dtype))
         else:
+            # fill_() tracks the array only once its descriptor is built, so a rejected
+            # stride leaves an APIC capture untouched
             self.fill_(0)
         self.mark_init()
 
@@ -5409,6 +5460,8 @@ class array(Array[DType, NDim]):
             _check_fill_capturable(self.device, cvalue_size)
         else:
             _check_fill_capturable(self.device, cvalue_size, self.strides, self.dtype, value)
+        # build the descriptor before tracking, so a rejected stride leaves the capture untouched
+        carr = None if self.is_contiguous else self.__ctype__()
         self._apic_ensure_tracked()
 
         # prefer using memtile for contiguous arrays, because it should be faster than generic fill
@@ -5417,7 +5470,6 @@ class array(Array[DType, NDim]):
         else:
             # During an APIC capture on this device, the native fill records an array-fill
             # operation: record-only on CPU, record-and-execute on CUDA.
-            carr = self.__ctype__()
             carr_ptr = ctypes.pointer(carr)
 
             if self.device.is_cuda:
@@ -6159,6 +6211,9 @@ class noncontiguous_array_base(Array[DType, NDim]):
         except Exception as e:
             raise ValueError(f"Failed to convert the value to the array data type: {e}") from e
 
+        # build the descriptor before tracking, so a rejected stride leaves the capture untouched
+        ctype = self.__ctype__()
+
         apic_capture = warp._src.context._get_apic_capture_for_device(self.device)
         if apic_capture is not None:
             # During an APIC capture on this device, the native fill records an indexed
@@ -6178,7 +6233,6 @@ class noncontiguous_array_base(Array[DType, NDim]):
         cvalue_ptr = ctypes.pointer(cvalue)
         cvalue_size = ctypes.sizeof(cvalue)
 
-        ctype = self.__ctype__()
         ctype_ptr = ctypes.pointer(ctype)
 
         if self.device.is_cuda:

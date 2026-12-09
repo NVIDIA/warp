@@ -3304,6 +3304,52 @@ def test_save_load_memset(test, device):
         np.testing.assert_allclose(result.numpy(), np.zeros(n))
 
 
+def test_capture_rejected_stride_tracks_nothing(test, device):
+    """Leave the capture's memory regions unchanged when a call rejects an out-of-range stride."""
+    marker = wp.zeros(1, dtype=wp.float32, device=device)
+    scan_input = wp.zeros(2, dtype=wp.float32, device=device)
+    backing = wp.zeros(8, dtype=wp.float32, device=device)
+    # two elements whose byte stride doesn't fit in a signed 32-bit integer
+    view = wp.array(ptr=backing.ptr, dtype=wp.float32, shape=(2,), strides=(2**32 + 4,), capacity=32, device=device)
+    indices = wp.array([0, 1], dtype=wp.int32, device=device)
+    indexed = wp.indexedarray(view, [indices])
+    scratch_size = wp.utils.array_scan_temp_storage_size(2, wp.float32, device)
+    scratch = wp.empty(max(scratch_size, 1), dtype=wp.uint8, device=device)
+
+    # an empty reduction zeroes its output, whose column stride is rejected
+    empty = wp.zeros((0, 2), dtype=wp.float32, device=device)
+    out = wp.array(ptr=backing.ptr, dtype=wp.float32, shape=(1, 2), strides=(8, 2**32 + 4), capacity=32, device=device)
+
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False):
+        marker.fill_(1)
+        apic = wp._src.context._get_apic_capture_for_device(device)
+        regions = set(apic._regions)
+
+        with test.assertRaises(ValueError):
+            wp.utils.array_scan(scan_input, view, temp_storage=scratch)
+        test.assertEqual(set(apic._regions), regions)
+
+        with test.assertRaises(ValueError):
+            view.fill_(3)
+        test.assertEqual(set(apic._regions), regions)
+
+        with test.assertRaises(ValueError):
+            indexed.fill_(3)
+        test.assertEqual(set(apic._regions), regions)
+
+        with test.assertRaises(ValueError):
+            view.zero_()
+        test.assertEqual(set(apic._regions), regions)
+
+        with test.assertRaises(ValueError):
+            wp.utils.array_sum(empty, out=out, axis=0)
+        test.assertEqual(set(apic._regions), regions)
+
+        with test.assertRaises(ValueError):
+            wp.utils.array_inner(empty, empty, out=out, axis=0)
+        test.assertEqual(set(apic._regions), regions)
+
+
 def test_array_slicing(test, device):
     """Verify that array slices sharing a base allocation map to the same region."""
     n = 1024
@@ -7782,6 +7828,12 @@ add_function_test(
     devices=devices_with_cuda_graph_module_load,
 )
 add_function_test(TestApic, "test_array_slicing", test_array_slicing, devices=devices)
+add_function_test(
+    TestApic,
+    "test_capture_rejected_stride_tracks_nothing",
+    test_capture_rejected_stride_tracks_nothing,
+    devices=devices,
+)
 add_function_test(
     TestApic,
     "test_complex_pipeline",
