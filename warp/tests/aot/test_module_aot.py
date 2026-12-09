@@ -7,6 +7,8 @@ import importlib.util
 import io
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -367,6 +369,66 @@ def test_ptx_artifact_has_no_nul(test, device):
 
 
 class TestModuleAOT(unittest.TestCase):
+    def test_stripped_aot_unique_factory_uses_resolved_identity(self):
+        script = """\
+from pathlib import Path
+import sys
+
+import warp as wp
+
+
+def make_kernel(table):
+    @wp.func(module="unique")
+    def table_sum():
+        total = 0.0
+        for index in range(2):
+            total += wp.static(table[index])
+        return total
+
+    @wp.kernel(module="unique", enable_backward=False, module_options={"block_dim": 1, "cpu_compiler_flags": ""})
+    def sum_kernel(output: wp.array[float]):
+        output[0] = table_sum()
+
+    return sum_kernel
+
+
+def load_and_check(kernel, expected):
+    wp.load_aot_module(kernel.module, "cpu", module_dir=output_dir, strip_hash=True)
+    output = wp.empty(1, dtype=float, device="cpu")
+    wp.launch(kernel, dim=1, inputs=[output], device="cpu")
+    assert output.numpy()[0] == expected, (output.numpy()[0], expected)
+
+
+action, directory = sys.argv[1:]
+output_dir = Path(directory)
+wp.init()
+if action == "compile":
+    for value in (2.0, 4.0):
+        kernel = make_kernel([1.0, value])
+        wp.compile_aot_module(kernel.module, "cpu", module_dir=output_dir, strip_hash=True)
+elif action == "reverse":
+    for value in (4.0, 2.0):
+        load_and_check(make_kernel([1.0, value]), 1.0 + value)
+else:
+    kernel = make_kernel([1.0, 2.0])
+    wp.compile_aot_module(kernel.module, "cpu", module_dir=output_dir, strip_hash=True)
+    load_and_check(make_kernel([1.0, 2.0]), 3.0)
+"""
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            script_path = root / "factory_aot.py"
+            script_path.write_text(script, encoding="utf-8")
+            for action, directory in (("compile", "variants"), ("reverse", "variants"), ("equivalent", "single")):
+                with self.subTest(action=action):
+                    result = subprocess.run(
+                        [sys.executable, str(script_path), action, str(root / directory)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_module_compile_deviceless_ptx(self):
         """Test that a module can be compiled to PTX with an explicit arch and no device.
 

@@ -22,6 +22,35 @@ def _set_mode(deterministic, max_records):
     )
 
 
+def check_deferred_static_metadata(device):
+    scatter = []
+    captured = []
+
+    @wp.func(module="unique")
+    def amount() -> float:
+        return wp.static(captured[0])
+
+    @wp.kernel(
+        module="unique", enable_backward=False, module_options={"deterministic": wp.DeterministicMode.RUN_TO_RUN}
+    )
+    def scatter_or_store(output: wp.array[float]):
+        if wp.static(scatter.pop(0)):
+            wp.atomic_add(output, 0, amount())
+        else:
+            output[wp.tid()] = amount()
+
+    captured.append(1.0)
+    scatter.extend((True, False))
+    output = wp.zeros(2, dtype=float, device=device)
+    launch = wp.launch(scatter_or_store, dim=2, inputs=[output], device=device, record_cmd=True)
+    if scatter != [False]:
+        raise AssertionError("Recording the launch must use the static value that selected the binary")
+
+    launch.launch()
+    if output.numpy().tolist() != [2.0, 0.0]:
+        raise AssertionError("Expected both threads to add to the first output element")
+
+
 def main(device):
     counter = wp.zeros(1, dtype=wp.int32, device=device)
     slots = wp.empty(2 * THREAD_COUNT, dtype=wp.int32, device=device)
@@ -49,4 +78,6 @@ def main(device):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    device = sys.argv[1]
+    main(device)
+    check_deferred_static_metadata(device)

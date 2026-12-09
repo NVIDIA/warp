@@ -166,7 +166,7 @@ class TestModuleVariants(unittest.TestCase):
 
         def record_static_evaluation(index):
             static_evaluation_events.append(index)
-            return index + 1
+            return len(static_evaluation_events)
 
         @wp.func
         def write_evaluated_static_values(values_out: wp.array[int]):
@@ -184,7 +184,7 @@ class TestModuleVariants(unittest.TestCase):
         with mock.patch.object(wp.config, "cache_kernels", False):
             wp.launch(static_evaluation_kernel, dim=1, inputs=[values_out], device="cpu")
         np.testing.assert_array_equal(values_out.numpy(), [1, 2])
-        self.assertTrue(static_evaluation_events)
+        self.assertEqual(static_evaluation_events, [0, 1])
 
 
 devices = get_test_devices()

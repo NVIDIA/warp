@@ -1,14 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
+import gc
+import io
 import itertools
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import weakref
 from collections.abc import Mapping
 from importlib import util
+from typing import Any
+from unittest import mock
 
 import warp as wp
 from warp._src.context import ModuleBuilder, ModuleHasher
@@ -415,6 +421,215 @@ class TestModuleHasherKernelOptions(unittest.TestCase):
 
 
 class TestModuleHashing(unittest.TestCase):
+    def test_unique_module_deferred_statics_in_specialized_helpers(self):
+        def make_generic_kernel(table, fast_math):
+            @wp.func(module="unique")
+            def table_sum(value: Any):
+                total = value
+                for index in range(3):
+                    total += type(value)(wp.static(table[index]))
+                return total
+
+            @wp.kernel(module="unique", enable_backward=False, module_options={"fast_math": fast_math})
+            def sum_kernel(output: wp.array[wp.float64]):
+                output[0] = table_sum(wp.float64(0.0))
+
+            return sum_kernel
+
+        @wp.func(module="unique")
+        def double(value: float):
+            return 2.0 * value
+
+        def make_callable_kernel(table, fast_math):
+            @wp.func(module="unique")
+            def mapped_sum(operation: wp.Function):
+                total = 0.0
+                for index in range(3):
+                    total += operation(wp.static(table[index]))
+                return total
+
+            @wp.kernel(module="unique", enable_backward=False, module_options={"fast_math": fast_math})
+            def sum_kernel(output: wp.array[float]):
+                output[0] = mapped_sum(double)
+
+            return sum_kernel
+
+        tables = ([1.0, 2.0, 3.0], [3.0, 2.0, 3.0], [1.0, 2.0, 4.0])
+        precise_tables = (*tables, [1.0, 2.0, 3.00000000001])
+        for make, scale, dtype, cases in (
+            (make_generic_kernel, 1, wp.float64, precise_tables),
+            (make_callable_kernel, 2, float, tables),
+        ):
+            output = wp.empty(1, dtype=dtype, device="cpu")
+            for reverse in (False, True):
+                for table in reversed(cases) if reverse else cases:
+                    with self.subTest(helper=make.__name__, reverse=reverse, table=table):
+                        kernel = make(table, reverse)
+                        wp.launch(kernel, dim=1, inputs=[output], device="cpu")
+                        self.assertEqual(output.numpy()[0], scale * sum(table))
+                        repeat = make(list(table), reverse)
+                        wp.launch(repeat, dim=1, inputs=[output], device="cpu")
+                        self.assertEqual(output.numpy()[0], scale * sum(table))
+                        self.assertIs(repeat.module.load("cpu", block_dim=1), kernel.module.load("cpu", block_dim=1))
+
+    def test_unique_module_hashes_statics_folded_during_specialization(self):
+        def make_kernel(table):
+            @wp.func(module="unique")
+            def select(value: Any):
+                return wp.static(table[len(value)])
+
+            @wp.kernel(module="unique", enable_backward=False)
+            def select_kernel(output: wp.array[float]):
+                output[0] = select(wp.vec2(0.0))
+
+            return select_kernel
+
+        output = wp.empty(1, dtype=float, device="cpu")
+        first, second = (make_kernel([1.0, 2.0, value]) for value in (3.0, 5.0))
+        for kernel, expected in ((first, 3.0), (second, 5.0)):
+            wp.launch(kernel, dim=1, inputs=[output], device="cpu")
+            self.assertEqual(output.numpy()[0], expected)
+
+    def test_unique_module_deferred_statics_in_forward_referenced_helper(self):
+        @wp.func(module="unique")
+        def apply(operation: wp.Function):
+            return operation(0.0)
+
+        def make_kernel(table, call_style):
+            if call_style == "direct":
+
+                @wp.kernel(module="unique", enable_backward=False)
+                def direct_kernel(output: wp.array[float]):
+                    output[0] = table_sum(0.0)
+
+                kernel = direct_kernel
+            elif call_style == "alias":
+
+                @wp.kernel(module="unique", enable_backward=False)
+                def alias_kernel(output: wp.array[float]):
+                    operation = table_sum
+                    output[0] = operation(0.0)
+
+                kernel = alias_kernel
+            else:
+
+                @wp.kernel(module="unique", enable_backward=False)
+                def argument_kernel(output: wp.array[float]):
+                    output[0] = apply(table_sum)
+
+                kernel = argument_kernel
+
+            @wp.func(module="unique")
+            def table_sum(value: Any):
+                total = value
+                for index in range(2):
+                    total += type(value)(wp.static(table[index]))
+                return total
+
+            return kernel
+
+        output = wp.empty(1, dtype=float, device="cpu")
+        repeated_modules = []
+        for call_style in ("direct", "alias", "argument"):
+            with self.subTest(call_style=call_style):
+                first, second, repeat = (make_kernel([1.0, value], call_style) for value in (2.0, 4.0, 2.0))
+                for kernel, expected in ((first, 3.0), (second, 5.0), (repeat, 3.0)):
+                    wp.launch(kernel, dim=1, inputs=[output], device="cpu")
+                    self.assertEqual(output.numpy()[0], expected)
+                self.assertIs(repeat.module.load("cpu", block_dim=1), first.module.load("cpu", block_dim=1))
+                repeated_modules.append(weakref.ref(repeat.module))
+                del repeat, kernel
+
+        gc.collect()
+        for module in repeated_modules:
+            self.assertIsNone(module())
+
+    def test_unique_module_reuses_eager_static_callable(self):
+        @wp.func(module="unique")
+        def twice(value: float):
+            return 2.0 * value
+
+        def make_kernel(operation):
+            @wp.kernel(module="unique", enable_backward=False)
+            def apply_kernel(value: float, output: wp.array[float]):
+                output[0] = wp.static(operation)(value)
+
+            return apply_kernel
+
+        first = make_kernel(twice)
+        for _ in range(9):
+            self.assertIs(make_kernel(twice), first)
+
+    def test_unique_module_deferred_statics_with_global_helper_placeholder(self):
+        def make_kernel(table):
+            global _late_bound_static_helper
+
+            @wp.kernel(module="unique", enable_backward=False)
+            def sum_kernel(output: wp.array[float]):
+                output[0] = _late_bound_static_helper()
+
+            @wp.func(module="unique")
+            def _late_bound_static_helper():
+                result = 0.0
+                for index in range(2):
+                    result += wp.static(table[index])
+                return result
+
+            return sum_kernel
+
+        output = wp.empty(1, dtype=float, device="cpu")
+        for table in ([1.0, 2.0], [1.0, 4.0]):
+            with mock.patch.object(sys.modules[__name__], "_late_bound_static_helper", None, create=True):
+                kernel = make_kernel(table)
+                wp.launch(kernel, dim=1, inputs=[output], device="cpu")
+                self.assertEqual(output.numpy()[0], sum(table))
+
+    def test_unique_module_tracks_array_access_for_each_late_bound_kernel(self):
+        def make_kernel():
+            @wp.kernel(module="unique")
+            def copy_kernel(source: wp.array[float], target: wp.array[float]):
+                copy(source, target)
+
+            @wp.func(module="unique")
+            def copy(source: wp.array[float], target: wp.array[float]):
+                target[0] = source[0]
+
+            return copy_kernel
+
+        with mock.patch.object(wp.config, "verify_autograd_array_access", True):
+            first, second = make_kernel(), make_kernel()
+            a = wp.array([2.0], dtype=float, device="cpu", requires_grad=True)
+            b = wp.empty(1, dtype=float, device="cpu", requires_grad=True)
+            with contextlib.redirect_stderr(io.StringIO()) as warnings, wp.Tape():
+                wp.launch(first, dim=1, inputs=[a], outputs=[b], device="cpu")
+                wp.launch(second, dim=1, inputs=[b], outputs=[a], device="cpu")
+            self.assertTrue(b._is_read)
+            self.assertIn(
+                "is being written to but has already been read from in a previous launch", warnings.getvalue()
+            )
+            self.assertEqual(a.numpy()[0], 2.0)
+
+    def test_unique_generic_kernel_specializes_deferred_statics_before_reuse(self):
+        def make_kernel(table):
+            @wp.func(module="unique")
+            def add_table(value: Any):
+                for index in range(2):
+                    value += type(value)(wp.static(table[index]))
+                return value
+
+            @wp.kernel(module="unique", enable_backward=False)
+            def add_kernel(value: Any, output: wp.array[float]):
+                output[0] = float(add_table(value))
+
+            return add_kernel
+
+        first = make_kernel([1.0, 2.0])
+        second = make_kernel([1.0, 4.0])
+        output = wp.empty(1, dtype=float, device="cpu")
+        for kernel, value, expected in ((first, 1, 4.0), (second, 1.0, 6.0), (first, 1.0, 4.0)):
+            wp.launch(kernel, dim=1, inputs=[value, output], device="cpu")
+            self.assertEqual(output.numpy()[0], expected)
+
     def test_builtin_adjoint_dispatch_affects_module_hash(self):
         """Changes to a native adjoint call must invalidate cached kernels."""
 
