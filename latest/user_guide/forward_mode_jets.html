@@ -1198,6 +1198,39 @@ the kernel.</p></li>
 integers.</p></li>
 </ul>
 </section>
+<section id="numerical-range">
+<h3>Numerical range<a class="headerlink" href="#numerical-range" title="Link to this heading">#</a></h3>
+<p>Jet values follow the native operations, including where those overflow or underflow. For example, the float32
+<a class="reference internal" href="../language_reference/_generated/warp.length.html#warp._src.lang.length" title="warp._src.lang.length"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.length()</span></code></a> of <code class="docutils literal notranslate"><span class="pre">(1e20,</span> <span class="pre">1e20)</span></code> is <code class="docutils literal notranslate"><span class="pre">inf</span></code> for a jet, as it is natively.</p>
+<p>Derivatives follow the chain rule through each operation’s derivative formula, evaluated in the jet’s scalar type. They
+are accurate when the arguments, the derivatives, and the intermediate terms of those formulas are representable. Near
+the ends of the type’s range, an intermediate term can overflow or underflow although the derivative it contributes to
+is representable. The derivative then becomes <code class="docutils literal notranslate"><span class="pre">0</span></code>, <code class="docutils literal notranslate"><span class="pre">inf</span></code>, or <code class="docutils literal notranslate"><span class="pre">NaN</span></code>:</p>
+<ul class="simple">
+<li><p>Second-order jets form <span class="math notranslate nohighlight">\(f''(x)\, g g^T\)</span> from the outer product of the gradient <span class="math notranslate nohighlight">\(g\)</span> with itself. In
+float32 that product overflows for gradient components above about <code class="docutils literal notranslate"><span class="pre">1.8e19</span></code>, so the Hessian of
+<code class="docutils literal notranslate"><span class="pre">wp.sin(1e20</span> <span class="pre">*</span> <span class="pre">t)</span></code> at <code class="docutils literal notranslate"><span class="pre">t</span> <span class="pre">=</span> <span class="pre">0</span></code> is <code class="docutils literal notranslate"><span class="pre">NaN</span></code> rather than <code class="docutils literal notranslate"><span class="pre">0</span></code>.</p></li>
+<li><p>The derivatives of <a class="reference internal" href="../language_reference/_generated/warp.log.html#warp._src.lang.log" title="warp._src.lang.log"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.log()</span></code></a>, <a class="reference internal" href="../language_reference/_generated/warp.pow.html#warp._src.lang.pow" title="warp._src.lang.pow"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.pow()</span></code></a>, and <a class="reference internal" href="../language_reference/_generated/warp.cbrt.html#warp._src.lang.cbrt" title="warp._src.lang.cbrt"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.cbrt()</span></code></a>
+contain powers of the argument, such as <span class="math notranslate nohighlight">\(1 / x^2\)</span>, that overflow for small arguments. In float32, the second
+derivative of <code class="docutils literal notranslate"><span class="pre">wp.log(1e-20</span> <span class="pre">+</span> <span class="pre">1e-30</span> <span class="pre">*</span> <span class="pre">t)</span></code> at <code class="docutils literal notranslate"><span class="pre">t</span> <span class="pre">=</span> <span class="pre">0</span></code> is <code class="docutils literal notranslate"><span class="pre">NaN</span></code> rather than <code class="docutils literal notranslate"><span class="pre">-1e-20</span></code>.</p></li>
+<li><p>The derivatives of <a class="reference internal" href="../language_reference/_generated/warp.atan.html#warp._src.lang.atan" title="warp._src.lang.atan"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.atan()</span></code></a> and <a class="reference internal" href="../language_reference/_generated/warp.atan2.html#warp._src.lang.atan2" title="warp._src.lang.atan2"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.atan2()</span></code></a> divide by the sums of squares
+<span class="math notranslate nohighlight">\(1 + x^2\)</span> and <span class="math notranslate nohighlight">\(x^2 + y^2\)</span>, and their second derivatives by the squares of those sums. These divisors
+overflow for large arguments and, for <code class="docutils literal notranslate"><span class="pre">wp.atan2()</span></code>, underflow for small ones. In float32, the second derivative of
+<code class="docutils literal notranslate"><span class="pre">wp.atan2(s,</span> <span class="pre">s</span> <span class="pre">*</span> <span class="pre">(1.0</span> <span class="pre">+</span> <span class="pre">t))</span></code> at <code class="docutils literal notranslate"><span class="pre">t</span> <span class="pre">=</span> <span class="pre">0</span></code> is <code class="docutils literal notranslate"><span class="pre">0</span></code> for <code class="docutils literal notranslate"><span class="pre">s</span> <span class="pre">=</span> <span class="pre">1e10</span></code> and <code class="docutils literal notranslate"><span class="pre">NaN</span></code> for <code class="docutils literal notranslate"><span class="pre">s</span> <span class="pre">=</span> <span class="pre">1e-20</span></code>, rather than
+<code class="docutils literal notranslate"><span class="pre">0.5</span></code>.</p></li>
+</ul>
+<p>float16 jets form the powers and sums of squares in these formulas in float32 and round each result once, as native
+float16 builtins do (see <a class="reference internal" href="runtime.html#data-types"><span class="std std-ref">Data Types</span></a>). Other intermediates stay in float16, whose largest value is <code class="docutils literal notranslate"><span class="pre">65504</span></code>. In
+particular, the outer product of most second-order derivatives overflows for gradient components above about <code class="docutils literal notranslate"><span class="pre">256</span></code>.</p>
+<p>To stay clear of these limits:</p>
+<ul class="simple">
+<li><p>Keep arguments and seeds near unit scale, for example by nondimensionalizing the inputs. Derivatives are linear in
+the seeds: seeding a direction <span class="math notranslate nohighlight">\(c\, v\)</span> instead of <span class="math notranslate nohighlight">\(v\)</span> scales gradients by <span class="math notranslate nohighlight">\(c\)</span> and Hessians by
+<span class="math notranslate nohighlight">\(c^2\)</span>, so you can seed a scaled direction and divide the derivatives afterwards.</p></li>
+<li><p>Use float64 jets, such as <code class="docutils literal notranslate"><span class="pre">wp.JetSpace(1,</span> <span class="pre">dtype=wp.float64)</span></code>, when float32 values or derivatives approach these
+limits.</p></li>
+</ul>
+</section>
 <section id="current-gaps">
 <h3>Current gaps<a class="headerlink" href="#current-gaps" title="Link to this heading">#</a></h3>
 <ul class="simple">
@@ -1300,6 +1333,7 @@ gradient. For second derivatives, see <a class="reference internal" href="#jets-
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#limitations">Limitations</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#type-and-width-requirements">Type and width requirements</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#numerical-range">Numerical range</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#current-gaps">Current gaps</a></li>
 </ul>
 </li>
