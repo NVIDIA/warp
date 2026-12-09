@@ -10,6 +10,7 @@
 
    .. autosummary::
    
+      ~FSAI.reserve_batch
       ~FSAI.update
    
    
@@ -19,6 +20,7 @@
 
    .. autosummary::
    
+      ~FSAI.batch_algorithm
       ~FSAI.batch_count
       ~FSAI.batch_offsets
       ~FSAI.device

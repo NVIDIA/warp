@@ -1071,13 +1071,47 @@ solves at the cost of one batched product per call.</p></li>
 </ul>
 <p><code class="docutils literal notranslate"><span class="pre">M</span></code> is a fixed linear preconditioner, either a single-system operator or a
 prepared operator with independent RHS partitions, such as a
-<a class="reference internal" href="../api_reference/_generated/warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">MultiRHSOperator</span></code></a> or an FSAI application prepared for several RHSs. When
-the preconditioner is partitioned, pass a matching <code class="docutils literal notranslate"><span class="pre">M=</span></code> to <code class="docutils literal notranslate"><span class="pre">with_nrhs</span></code>.</p>
+<a class="reference internal" href="../api_reference/_generated/warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">MultiRHSOperator</span></code></a>. A single-system <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.FSAI.html#warp.optim.linear.FSAI" title="warp.optim.linear.FSAI"><code class="xref py py-class docutils literal notranslate"><span class="pre">FSAI</span></code></a> preconditions all RHSs
+at once, as described below. When the preconditioner is partitioned, pass a
+matching <code class="docutils literal notranslate"><span class="pre">M=</span></code> to <code class="docutils literal notranslate"><span class="pre">with_nrhs</span></code>.</p>
 <p>Construct and warm up actions outside CUDA graph capture. Prepared replay
 performs no host convergence checks or work-array allocations. Eager calls
 from different CUDA streams are ordered automatically, but captured graphs
 that share one workspace must not execute concurrently. Reverse-mode
 derivatives through prepared solves are not supplied.</p>
+</section>
+<section id="batched-fsai-application">
+<h2>Batched FSAI application<a class="headerlink" href="#batched-fsai-application" title="Link to this heading">#</a></h2>
+<p>An <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.FSAI.html#warp.optim.linear.FSAI" title="warp.optim.linear.FSAI"><code class="xref py py-class docutils literal notranslate"><span class="pre">FSAI</span></code></a> preconditioner also applies to a batch of vectors, one per
+row, once <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.FSAI.html#warp.optim.linear.FSAI.reserve_batch" title="warp.optim.linear.FSAI.reserve_batch"><code class="xref py py-meth docutils literal notranslate"><span class="pre">FSAI.reserve_batch()</span></code></a> has allocated scratch for the largest
+batch:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">warp.optim.linear</span><span class="w"> </span><span class="kn">import</span> <span class="n">FSAI</span>
+
+<span class="n">factor</span> <span class="o">=</span> <span class="n">FSAI</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">factor_dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">factor</span><span class="o">.</span><span class="n">reserve_batch</span><span class="p">(</span><span class="mi">24</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">factor</span><span class="o">.</span><span class="n">matvec</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>  <span class="c1"># y[i] = G.T @ G @ x[i]</span>
+</pre></div>
+</div>
+<p>Here <code class="docutils literal notranslate"><span class="pre">x</span></code> and <code class="docutils literal notranslate"><span class="pre">y</span></code> are contiguous <code class="docutils literal notranslate"><span class="pre">(24,</span> <span class="pre">n)</span></code> float32 arrays; smaller batches
+reuse the same scratch. The vector dtype is independent of the factor storage
+type. A <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">MultiRHSOperator</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.KrylovSolve.html#warp.optim.linear.KrylovSolve" title="warp.optim.linear.KrylovSolve"><code class="xref py py-class docutils literal notranslate"><span class="pre">KrylovSolve</span></code></a> given an FSAI
+preconditioner reserves batches of the matrix scalar type itself, so
+<code class="docutils literal notranslate"><span class="pre">KrylovSolve(A,</span> <span class="pre">24,</span> <span class="pre">M=factor,</span> <span class="pre">method=&quot;cg&quot;)</span></code> applies the preconditioner to all
+RHSs at once.</p>
+<p><code class="docutils literal notranslate"><span class="pre">algorithm=&quot;rows&quot;</span></code> uses one thread per factor row and vector.
+<code class="docutils literal notranslate"><span class="pre">algorithm=&quot;columns&quot;</span></code>, on CUDA, keeps the batch transposed across both factor
+products so that adjacent threads read adjacent vectors, which suits long
+factor rows. <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> chooses as a prepared batched <a class="reference internal" href="../api_reference/_generated/warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.sparse.bsr_mv()</span></code></a>
+does, from the device, the batch size and the mean factor row length. One
+strategy applies to all batches of a preconditioner; <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.FSAI.html#warp.optim.linear.FSAI.batch_algorithm" title="warp.optim.linear.FSAI.batch_algorithm"><code class="xref py py-attr docutils literal notranslate"><span class="pre">FSAI.batch_algorithm</span></code></a>
+reports it.</p>
+<p>Reserve outside CUDA graph capture, and apply once eagerly before capturing.
+Changes to existing factor values, including <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.FSAI.html#warp.optim.linear.FSAI.update" title="warp.optim.linear.FSAI.update"><code class="xref py py-meth docutils literal notranslate"><span class="pre">FSAI.update()</span></code></a>, are visible in
+captured replay. Reserving a larger batch allocates new scratch, but graphs
+captured earlier remain valid. Eager calls from different CUDA streams are
+ordered automatically, but captured graphs that apply the same preconditioner
+must not execute concurrently.</p>
 </section>
 </section>
 
@@ -1145,6 +1179,7 @@ derivatives through prepared solves are not supplied.</p>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#iterative-linear-solvers">Iterative Linear Solvers</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prepared-krylov-solves">Prepared Krylov solves</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#batched-fsai-application">Batched FSAI application</a></li>
 </ul>
   </nav></div>
 

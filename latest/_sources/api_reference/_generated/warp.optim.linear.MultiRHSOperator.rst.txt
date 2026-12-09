@@ -19,6 +19,7 @@
 
    .. autosummary::
    
+      ~MultiRHSOperator.algorithm
       ~MultiRHSOperator.batch_count
       ~MultiRHSOperator.batch_offsets
       ~MultiRHSOperator.device

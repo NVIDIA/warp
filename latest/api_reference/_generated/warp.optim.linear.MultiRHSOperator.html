@@ -517,13 +517,15 @@
 <h1>warp.optim.linear.MultiRHSOperator<a class="headerlink" href="#warp-optim-linear-multirhsoperator" title="Link to this heading">#</a></h1>
 <dl class="py class">
 <dt class="sig sig-object py" id="warp.optim.linear.MultiRHSOperator">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.optim.linear.</span></span><span class="sig-name descname"><span class="pre">MultiRHSOperator</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">A</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nrhs</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">algorithm</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/_multi_rhs.py#L51-L187"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.MultiRHSOperator" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.optim.linear.</span></span><span class="sig-name descname"><span class="pre">MultiRHSOperator</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">A</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nrhs</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">algorithm</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/_multi_rhs.py#L51-L208"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.MultiRHSOperator" title="Link to this definition">#</a></dt>
 <dd><p>Repeat one sparse matrix or linear operator over independent RHS rows.</p>
 <p>This is a logical block-diagonal operator, with no duplicated matrix storage.
 Inputs to <code class="docutils literal notranslate"><span class="pre">matvec</span></code> are contiguous flat scalar arrays representing <code class="docutils literal notranslate"><span class="pre">(nrhs,</span> <span class="pre">n)</span></code>.
-Sparse matrices use the batched <a class="reference internal" href="warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.sparse.bsr_mv()</span></code></a> strategies; other
-operators are applied to each RHS row in turn. Exact aliases are supported;
-shifted output overlap and strided storage are rejected before launching.</p>
+Sparse matrices use the batched <a class="reference internal" href="warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.sparse.bsr_mv()</span></code></a> strategies. A
+<a class="reference internal" href="warp.optim.linear.FSAI.html#warp.optim.linear.FSAI" title="warp.optim.linear.FSAI"><code class="xref py py-class docutils literal notranslate"><span class="pre">FSAI</span></code></a> preconditioner receives the whole batch, using scratch reserved
+with <a class="reference internal" href="warp.optim.linear.FSAI.html#warp.optim.linear.FSAI.reserve_batch" title="warp.optim.linear.FSAI.reserve_batch"><code class="xref py py-meth docutils literal notranslate"><span class="pre">FSAI.reserve_batch()</span></code></a>. Other operators are applied to each RHS row in
+turn. Exact aliases are supported; shifted output overlap and strided storage
+are rejected before launching.</p>
 <p>Each object owns its scratch. <code class="docutils literal notranslate"><span class="pre">with_nrhs</span></code> creates smaller capacities sharing
 it. Eager applications issued from different CUDA streams are ordered with an
 event; simultaneously executing graphs that share scratch require caller
@@ -540,9 +542,10 @@ construction and kept by <code class="docutils literal notranslate"><span class=
 reads back the mean row length once, so unlike per-call
 <a class="reference internal" href="warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.sparse.bsr_mv()</span></code></a> it can also choose <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code> for CSR rows
 averaging more than 16 entries. Explicit strategies pin a kernel and
-raise <a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">ValueError</span></code></a> where unsupported. Other operators accept only
-<code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;loop&quot;</span></code>. The chosen strategy is available as
-<code class="docutils literal notranslate"><span class="pre">algorithm</span></code>.</p></li>
+raise <a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">ValueError</span></code></a> where unsupported. For a <a class="reference internal" href="warp.optim.linear.FSAI.html#warp.optim.linear.FSAI" title="warp.optim.linear.FSAI"><code class="xref py py-class docutils literal notranslate"><span class="pre">FSAI</span></code></a> <code class="docutils literal notranslate"><span class="pre">A</span></code>,
+<code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code> set its batch strategy, <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> keeps a
+strategy it already has, and <code class="docutils literal notranslate"><span class="pre">&quot;loop&quot;</span></code> applies it to one RHS row at a
+time. Other operators accept only <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;loop&quot;</span></code>.</p></li>
 </ul>
 </dd>
 </dl>
@@ -558,36 +561,46 @@ raise <a class="reference external" href="https://docs.python.org/3/builtins/exc
 <p class="rubric">Attributes</p>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_count</span></code></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.optim.linear.MultiRHSOperator.algorithm" title="warp.optim.linear.MultiRHSOperator.algorithm"><code class="xref py py-obj docutils literal notranslate"><span class="pre">algorithm</span></code></a></p></td>
+<td><p>Batched product strategy, <code class="docutils literal notranslate"><span class="pre">&quot;loop&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_count</span></code></p></td>
 <td><p>Number of independent subproblems.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_offsets</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_offsets</span></code></p></td>
 <td><p>Array partitioning the active scalar degrees of freedom, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">device</span></code></p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">device</span></code></p></td>
 <td><p>Device on which computations involving the operator are performed.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">dtype</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">dtype</span></code></p></td>
 <td><p>Type of the operator elements, such as a scalar type or a matrix block type.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">matvec</span></code></p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">matvec</span></code></p></td>
 <td><p>Matrix-vector multiplication function.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">max_batch_length</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">max_batch_length</span></code></p></td>
 <td><p>Upper bound on the number of scalar degrees of freedom in any subproblem, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">scalar_type</span></code></p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">scalar_type</span></code></p></td>
 <td><p>Scalar component type of the operator's elements.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">shape</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">shape</span></code></p></td>
 <td><p>Number of rows and columns of the operator.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
+<dl class="py property">
+<dt class="sig sig-object py" id="warp.optim.linear.MultiRHSOperator.algorithm">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">algorithm</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/_multi_rhs.py#L142-L148"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.MultiRHSOperator.algorithm" title="Link to this definition">#</a></dt>
+<dd><p>Batched product strategy, <code class="docutils literal notranslate"><span class="pre">&quot;loop&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code>.</p>
+<p>For a <a class="reference internal" href="warp.optim.linear.FSAI.html#warp.optim.linear.FSAI" title="warp.optim.linear.FSAI"><code class="xref py py-class docutils literal notranslate"><span class="pre">FSAI</span></code></a> <code class="docutils literal notranslate"><span class="pre">A</span></code>, this is its current <a class="reference internal" href="warp.optim.linear.FSAI.html#warp.optim.linear.FSAI.batch_algorithm" title="warp.optim.linear.FSAI.batch_algorithm"><code class="xref py py-attr docutils literal notranslate"><span class="pre">FSAI.batch_algorithm</span></code></a>.</p>
+</dd></dl>
+
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.optim.linear.MultiRHSOperator.with_nrhs">
-<span class="sig-name descname"><span class="pre">with_nrhs</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">nrhs</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/_multi_rhs.py#L132-L151"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.MultiRHSOperator.with_nrhs" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">with_nrhs</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">nrhs</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/_multi_rhs.py#L150-L169"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.MultiRHSOperator.with_nrhs" title="Link to this definition">#</a></dt>
 <dd><p>Prepare a smaller capacity sharing scratch, strategy and stream ordering.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -653,6 +666,7 @@ raise <a class="reference external" href="https://docs.python.org/3/builtins/exc
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.MultiRHSOperator"><code class="docutils literal notranslate"><span class="pre">MultiRHSOperator</span></code></a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.MultiRHSOperator.algorithm"><code class="docutils literal notranslate"><span class="pre">algorithm</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.MultiRHSOperator.with_nrhs"><code class="docutils literal notranslate"><span class="pre">with_nrhs()</span></code></a></li>
 </ul>
 </li>

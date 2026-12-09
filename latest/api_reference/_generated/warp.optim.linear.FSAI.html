@@ -532,10 +532,11 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">defer_pattern</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/fsai.py#L239-L547"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.FSAI" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/fsai.py#L243-L738"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.FSAI" title="Link to this definition">#</a></dt>
 <dd><p>Build an adaptive factorized sparse approximate inverse of an SPD BSR matrix.</p>
 <p>This <a class="reference internal" href="warp.optim.linear.LinearOperator.html#warp.optim.linear.LinearOperator" title="warp.optim.linear.LinearOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.optim.linear.LinearOperator</span></code></a> applies <code class="docutils literal notranslate"><span class="pre">G.T</span> <span class="pre">&#64;</span> <span class="pre">G</span></code> and can be
 passed as <code class="docutils literal notranslate"><span class="pre">M</span></code> to <a class="reference internal" href="warp.optim.linear.cg_function.html#warp.optim.linear.cg" title="warp.optim.linear.cg"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.optim.linear.cg()</span></code></a> or <a class="reference internal" href="warp.optim.linear.cr_function.html#warp.optim.linear.cr" title="warp.optim.linear.cr"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.optim.linear.cr()</span></code></a>.
+After <a class="reference internal" href="#warp.optim.linear.FSAI.reserve_batch" title="warp.optim.linear.FSAI.reserve_batch"><code class="xref py py-meth docutils literal notranslate"><span class="pre">reserve_batch()</span></code></a>, it also applies to batches of vectors, one per row.
 Rows of the lower-triangular factor <code class="docutils literal notranslate"><span class="pre">G</span></code> are built independently on the matrix
 device. Square blocks are expanded into scalar entries, so this is scalar FSAI
 even when the input uses block storage. No host numerical backend is used.</p>
@@ -695,7 +696,10 @@ preconditioner does not provide automatic differentiation.</p>
 <p class="rubric">Methods</p>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
-<tr class="row-odd"><td><p><a class="reference internal" href="#warp.optim.linear.FSAI.update" title="warp.optim.linear.FSAI.update"><code class="xref py py-obj docutils literal notranslate"><span class="pre">update</span></code></a>([A])</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.optim.linear.FSAI.reserve_batch" title="warp.optim.linear.FSAI.reserve_batch"><code class="xref py py-obj docutils literal notranslate"><span class="pre">reserve_batch</span></code></a>(count[, algorithm, dtype])</p></td>
+<td><p>Allocate scratch so that <code class="docutils literal notranslate"><span class="pre">matvec</span></code> accepts batches of up to <code class="docutils literal notranslate"><span class="pre">count</span></code> vectors.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#warp.optim.linear.FSAI.update" title="warp.optim.linear.FSAI.update"><code class="xref py py-obj docutils literal notranslate"><span class="pre">update</span></code></a>([A])</p></td>
 <td><p>Refit on the original factor supports, preserving captured apply buffers.</p></td>
 </tr>
 </tbody>
@@ -704,28 +708,31 @@ preconditioner does not provide automatic differentiation.</p>
 <p class="rubric">Attributes</p>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_count</span></code></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.optim.linear.FSAI.batch_algorithm" title="warp.optim.linear.FSAI.batch_algorithm"><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_algorithm</span></code></a></p></td>
+<td><p>Strategy of batched applications, <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code> before <a class="reference internal" href="#warp.optim.linear.FSAI.reserve_batch" title="warp.optim.linear.FSAI.reserve_batch"><code class="xref py py-meth docutils literal notranslate"><span class="pre">reserve_batch()</span></code></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_count</span></code></p></td>
 <td><p>Number of independent subproblems.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_offsets</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">batch_offsets</span></code></p></td>
 <td><p>Array partitioning the active scalar degrees of freedom, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">device</span></code></p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">device</span></code></p></td>
 <td><p>Device on which computations involving the operator are performed.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">dtype</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">dtype</span></code></p></td>
 <td><p>Type of the operator elements, such as a scalar type or a matrix block type.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">matvec</span></code></p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">matvec</span></code></p></td>
 <td><p>Matrix-vector multiplication function.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">max_batch_length</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">max_batch_length</span></code></p></td>
 <td><p>Upper bound on the number of scalar degrees of freedom in any subproblem, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">scalar_type</span></code></p></td>
+<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">scalar_type</span></code></p></td>
 <td><p>Scalar component type of the operator's elements.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">shape</span></code></p></td>
+<tr class="row-odd"><td><p><code class="xref py py-obj docutils literal notranslate"><span class="pre">shape</span></code></p></td>
 <td><p>Number of rows and columns of the operator.</p></td>
 </tr>
 </tbody>
@@ -733,7 +740,7 @@ preconditioner does not provide automatic differentiation.</p>
 </div>
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.optim.linear.FSAI.update">
-<span class="sig-name descname"><span class="pre">update</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">A</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/fsai.py#L491-L527"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.FSAI.update" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">update</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">A</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/fsai.py#L501-L537"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.FSAI.update" title="Link to this definition">#</a></dt>
 <dd><p>Refit on the original factor supports, preserving captured apply buffers.</p>
 <p>Requires <code class="docutils literal notranslate"><span class="pre">reuse_pattern=True</span></code> and identical compact BSR topology/storage.
 This is not a new adaptive pattern search, except that with <code class="docutils literal notranslate"><span class="pre">defer_pattern</span></code>
@@ -759,6 +766,63 @@ have the matrix keep the same arrays so a replay reads its new values.</p>
     or storage conversion failed. Unlike
     initial construction, refits reject a bad pivot without truncating
     the fixed support. Rebuild to select new supports.</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference internal" href="#warp.optim.linear.FSAI" title="warp._src.optim.fsai.FSAI"><em>FSAI</em></a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="warp.optim.linear.FSAI.batch_algorithm">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">batch_algorithm</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/fsai.py#L539-L542"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.FSAI.batch_algorithm" title="Link to this definition">#</a></dt>
+<dd><p>Strategy of batched applications, <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code> before <a class="reference internal" href="#warp.optim.linear.FSAI.reserve_batch" title="warp.optim.linear.FSAI.reserve_batch"><code class="xref py py-meth docutils literal notranslate"><span class="pre">reserve_batch()</span></code></a>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="warp.optim.linear.FSAI.reserve_batch">
+<span class="sig-name descname"><span class="pre">reserve_batch</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">count</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">algorithm</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/optim/fsai.py#L544-L628"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.optim.linear.FSAI.reserve_batch" title="Link to this definition">#</a></dt>
+<dd><p>Allocate scratch so that <code class="docutils literal notranslate"><span class="pre">matvec</span></code> accepts batches of up to <code class="docutils literal notranslate"><span class="pre">count</span></code> vectors.</p>
+<p>A batch is a contiguous <code class="docutils literal notranslate"><span class="pre">(count,</span> <span class="pre">n)</span></code> array with one vector per row, as accepted
+by <a class="reference internal" href="warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.sparse.bsr_mv()</span></code></a>; <code class="docutils literal notranslate"><span class="pre">matvec(x,</span> <span class="pre">y,</span> <span class="pre">z,</span> <span class="pre">alpha,</span> <span class="pre">beta)</span></code> then applies
+<code class="docutils literal notranslate"><span class="pre">G.T</span> <span class="pre">&#64;</span> <span class="pre">G</span></code> to each row. Exact aliases among <code class="docutils literal notranslate"><span class="pre">x</span></code>, <code class="docutils literal notranslate"><span class="pre">y</span></code> and <code class="docutils literal notranslate"><span class="pre">z</span></code> are supported;
+partially overlapping and strided arrays are rejected. A zero <code class="docutils literal notranslate"><span class="pre">alpha</span></code> or
+<code class="docutils literal notranslate"><span class="pre">beta</span></code> does not read the corresponding input. Batches of <code class="docutils literal notranslate"><span class="pre">dtype</span></code> with at most
+<code class="docutils literal notranslate"><span class="pre">count</span></code> rows then allocate nothing and can be captured in a CUDA graph.
+<a class="reference internal" href="warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.optim.linear.MultiRHSOperator</span></code></a>, and therefore
+<a class="reference internal" href="warp.optim.linear.KrylovSolve.html#warp.optim.linear.KrylovSolve" title="warp.optim.linear.KrylovSolve"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.optim.linear.KrylovSolve</span></code></a>, call this method to apply this
+preconditioner to all right-hand sides at once.</p>
+<p>Every batched application of this instance uses one strategy, whatever its dtype.
+A call that names a strategy replaces it for later applications and captures.
+Reserving a larger count for a dtype allocates new scratch. Graphs captured
+before keep their strategy and scratch, which stays allocated as long as this
+instance exists. Batches use the stream ordering and the restrictions on
+concurrent graphs described for single vectors.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>count</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Largest number of vectors per batch.</p></li>
+<li><p><strong>algorithm</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'auto'</em><em>, </em><em>'rows'</em><em>, </em><em>'columns'</em><em>] </em><em>| </em><em>None</em>) – Product strategy, as in <a class="reference internal" href="warp.sparse.bsr_mv.html#warp.sparse.bsr_mv" title="warp.sparse.bsr_mv"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.sparse.bsr_mv()</span></code></a>. <code class="docutils literal notranslate"><span class="pre">&quot;rows&quot;</span></code> uses
+one thread per factor row and vector. <code class="docutils literal notranslate"><span class="pre">&quot;columns&quot;</span></code>, on CUDA only, keeps
+the batch transposed across both factor products so that adjacent threads
+read adjacent vectors. <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> chooses from the device, <code class="docutils literal notranslate"><span class="pre">count</span></code> and the
+mean factor row length, like a prepared batched sparse product. <code class="docutils literal notranslate"><span class="pre">None</span></code>
+keeps the current strategy, or selects <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> on the first reservation.</p></li>
+<li><p><strong>dtype</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#type" title="(in Python v3.15)"><em>type</em></a><em> | </em><em>None</em>) – Scalar type of the batch vectors, float32 or float64, independent of
+<code class="docutils literal notranslate"><span class="pre">factor_dtype</span></code>. <code class="docutils literal notranslate"><span class="pre">None</span></code> selects the matrix scalar type, or float32 for a
+float16 matrix.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>This preconditioner.</p>
+</dd>
+<dt class="field-odd">Raises<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#TypeError" title="(in Python v3.15)"><strong>TypeError</strong></a> – <code class="docutils literal notranslate"><span class="pre">count</span></code> is not an integer.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – <code class="docutils literal notranslate"><span class="pre">count</span></code> is not positive, <code class="docutils literal notranslate"><span class="pre">algorithm</span></code> is unknown or cannot run
+    on this device, <code class="docutils literal notranslate"><span class="pre">dtype</span></code> is not float32 or float64, or the matrix is empty.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><strong>RuntimeError</strong></a> – Called during CUDA graph capture.</p></li>
+</ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
 <dd class="field-even"><p><a class="reference internal" href="#warp.optim.linear.FSAI" title="warp._src.optim.fsai.FSAI"><em>FSAI</em></a></p>
@@ -828,6 +892,8 @@ have the matrix keep the same arrays so a replay reads its new values.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.FSAI.source"><code class="docutils literal notranslate"><span class="pre">source</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.FSAI.update_status"><code class="docutils literal notranslate"><span class="pre">update_status</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.FSAI.update"><code class="docutils literal notranslate"><span class="pre">update()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.FSAI.batch_algorithm"><code class="docutils literal notranslate"><span class="pre">batch_algorithm</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.optim.linear.FSAI.reserve_batch"><code class="docutils literal notranslate"><span class="pre">reserve_batch()</span></code></a></li>
 </ul>
 </li>
 </ul>
