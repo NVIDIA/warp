@@ -1114,7 +1114,12 @@ def test_call_bound_to_none_unique_kernel_not_reused(test, device):
         test.assertEqual(out.numpy()[0], 11.0)
         kernels.append(kernel)
 
-    # both recovered modules share a name, so their CPU executables need distinct handles
+    # both recovered modules share a name, but each must stay visible to wp.force_load()
+    registered = list(wp._src.context.user_modules.values())
+    for kernel in kernels:
+        test.assertTrue(any(module is kernel.module for module in registered))
+
+    # and their CPU executables need distinct handles
     if device.is_cpu:
         handles = {module_exec.handle for kernel in kernels for module_exec in kernel.module.execs.values()}
         test.assertEqual(len(handles), 2)

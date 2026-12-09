@@ -2234,8 +2234,9 @@ def kernel(
             # This can happen when the same kernel is compiled for multiple devices.
             # A kernel that calls a name bound to None is not reused: the name was hashed as None,
             # but an existing kernel may have been rebuilt after its own closure was rebound.
+            has_call_bound_to_none = m.hashers[m.options["block_dim"]].has_call_bound_to_none
             existing_module = user_modules.get(k.module.name)
-            if existing_module is not None and not m.hashers[m.options["block_dim"]].has_call_bound_to_none:
+            if existing_module is not None and not has_call_bound_to_none:
                 log_debug(f"[wp.kernel] Reusing existing unique module: {k.module.name}")
 
                 # This temporary module is discarded below. It may already have
@@ -2272,8 +2273,10 @@ def kernel(
                 # so run the dependency scan that registration deferred.
                 m.defer_reference_scan = False
                 m._find_references(k.adj)
-                # Register the new unique module in the global registry
-                user_modules[k.module.name] = k.module
+                # Register the new unique module in the global registry. Modules that are not reused
+                # share their name, so each gets its own key to stay visible to wp.force_load().
+                registry_key = f"{k.module.name}#{id(k.module):x}" if has_call_bound_to_none else k.module.name
+                user_modules[registry_key] = k.module
                 log_debug(f"[wp.kernel] Created new unique module: {k.module.name}")
 
         k = functools.update_wrapper(k, f)
@@ -4777,7 +4780,9 @@ class Module:
         self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
         self.resolved_options[block_dim] = options
         if self.hashers[block_dim].hash != hasher.hash:
-            self.failed_builds = {key: error for key, error in self.failed_builds.items() if key[1] != block_dim}
+            # remove in place, so a failure recorded concurrently for another variant is kept
+            for key in [key for key in list(self.failed_builds) if key[1] == block_dim]:
+                self.failed_builds.pop(key, None)
 
     def _cache_kernel_tid_extent_limit(self, kernel: Kernel, block_dim: int) -> None:
         """Cache exact ``wp.tid()`` metadata from the kernel's latest build."""
