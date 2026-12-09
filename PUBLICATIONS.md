@@ -7,6 +7,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 
 ## 2026
 
+- **A GPU-Native Atom-Resolved Framework for Moiré Analysis of Twisted Bilayer Graphene**. *S. Kim, Y.-G. Kim, S. Choi, J. Wang, S. Lee*. November 2026. [arXiv:2611.36624](https://arxiv.org/abs/2611.36624)
 - **FOCI: Trajectory Optimization on Gaussian Splats for Gaussian Robots**. *M. Gomez Andreu, C. Martinez Cuenca, M. Wilder-Smith, V. Klemm, V. Patil, M. Hutter, J. Tordesillas*. November 2026. [arXiv:2611.33380](https://arxiv.org/abs/2611.33380)
 - **Slipstream: nonlinear beam dynamics in PyTorch**. *J. K. Jones, A. D. Brynes, M. King, H. L. Owen, A. Pollard*. November 2026. [arXiv:2611.32300](https://arxiv.org/abs/2611.32300)
 - **CodeHOI: Code with Agents for Physically Plausible 4D Hand-Object Interaction**. *S. Park, I. Chang, M.-G. Park*. November 2026. [arXiv:2611.31976](https://arxiv.org/abs/2611.31976)
