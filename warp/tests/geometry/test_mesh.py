@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import gc
 import itertools
+import sys
 import unittest
 import weakref
 from unittest import mock
@@ -693,8 +694,10 @@ def test_mesh_construction_out_of_memory(test, device):
         pool_bytes = 32 << 20
         with _limited_native_pool(test, device, pool_bytes):
             filler = wp.empty(pool_bytes, dtype=wp.uint8)
-            stderr = StdErrCapture()
-            stderr.begin()
+            # Capturing native stderr is unreliable on Windows.
+            stderr = StdErrCapture() if sys.platform != "win32" else None
+            if stderr is not None:
+                stderr.begin()
             try:
                 # Conditional bodies allocate backing memory during capture,
                 # so we can trigger OOM without running the graph.
@@ -702,15 +705,16 @@ def test_mesh_construction_out_of_memory(test, device):
                     with wp.ScopedCapture(force_module_load=False):
                         wp.capture_if(condition, on_true=construct_mesh)
             finally:
-                diagnostics = stderr.end()
+                diagnostics = stderr.end() if stderr is not None else None
                 del filler
 
         mesh = wp.Mesh(points=points, indices=indices, support_winding_number=True)
         hits = wp.zeros(1, dtype=wp.int32)
         _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
         np.testing.assert_array_equal(hits.numpy(), [1])
-        # A second allocation attempt against the full pool would log another OOM.
-        test.assertEqual(diagnostics.count("out of memory"), 1, diagnostics)
+        if diagnostics is not None:
+            # A second allocation attempt against the full pool would log another OOM.
+            test.assertEqual(diagnostics.count("out of memory"), 1, diagnostics)
 
 
 def test_mesh_partial_construction_out_of_memory(test, device, headroom, expected_allocations):
