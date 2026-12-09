@@ -1079,37 +1079,59 @@ def test_call_bound_to_none_does_not_shadow_builtin(test, device):
     run(make_named_module_kernel)
 
 
+def make_kernel_calling_none_bound_sin():
+    """Return a unique kernel that calls a closure variable `sin` bound to None, and a function rebinding it."""
+    sin = None
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(out: wp.array[float]):
+        out[0] = sin(1.0)
+
+    @wp.func(module="unique")
+    def replacement(x: float):
+        return x + 10.0
+
+    def bind(func=replacement):
+        nonlocal sin
+        sin = func
+
+    return kernel, bind
+
+
 def test_call_bound_to_none_unique_kernel_not_reused(test, device):
     """Verify that a new unique kernel calling a name bound to None does not reuse a recovered one."""
-
-    def make_kernel():
-        sin = None
-
-        @wp.kernel(module="unique", enable_backward=False)
-        def kernel(out: wp.array[float]):
-            out[0] = sin(1.0)
-
-        @wp.func(module="unique")
-        def replacement(x: float):
-            return x + 10.0
-
-        def bind():
-            nonlocal sin
-            sin = replacement
-
-        return kernel, bind
-
     out = wp.zeros(1, dtype=float, device=device)
 
     # each factory call must fail until its own closure is rebound
+    kernels = []
     for _ in range(2):
-        kernel, bind = make_kernel()
+        kernel, bind = make_kernel_calling_none_bound_sin()
         with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
             wp.launch(kernel, dim=1, outputs=[out], device=device)
 
         bind()
         wp.launch(kernel, dim=1, outputs=[out], device=device)
         test.assertEqual(out.numpy()[0], 11.0)
+        kernels.append(kernel)
+
+    # both recovered modules share a name, so their CPU executables need distinct handles
+    if device.is_cpu:
+        handles = {module_exec.handle for kernel in kernels for module_exec in kernel.module.execs.values()}
+        test.assertEqual(len(handles), 2)
+
+
+def test_call_bound_to_none_rebound_before_launch(test, device):
+    """Verify that a unique kernel rebound before its first launch leaves no binary for the None binding."""
+    out = wp.zeros(1, dtype=float, device=device)
+
+    kernel, bind = make_kernel_calling_none_bound_sin()
+    bind(wp.cos)
+    wp.launch(kernel, dim=1, outputs=[out], device=device)
+    test.assertAlmostEqual(out.numpy()[0], math.cos(1.0), places=6)
+
+    kernel, _ = make_kernel_calling_none_bound_sin()
+    with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
 
 
 def test_range_bound_to_none(test, device):
@@ -3272,6 +3294,13 @@ add_function_test(
     "test_call_bound_to_none_unique_kernel_not_reused",
     test_call_bound_to_none_unique_kernel_not_reused,
     devices=devices,
+)
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_rebound_before_launch",
+    test_call_bound_to_none_rebound_before_launch,
+    devices=devices,
+    enable_cpu_blocks=True,
 )
 add_function_test(TestCodeGen, "test_range_bound_to_none", test_range_bound_to_none, devices=devices)
 add_kernel_test(TestCodeGen, name="test_while_condition_eval", kernel=test_while_condition_eval, dim=1, devices=devices)

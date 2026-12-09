@@ -2775,6 +2775,9 @@ def register_api_function(
 # global dictionary of modules
 user_modules: dict[str, Module] = {}
 
+# CPU module handles name LLVM JIT libraries, which are shared by every module in the process
+_cpu_exec_ids = itertools.count(1)
+
 
 def get_module(name: str) -> Module:
     """Return or create the Warp module associated with a given name.
@@ -4513,7 +4516,9 @@ class Module:
 
     @synchronized()
     def increment_id(self) -> int:
-        self.cpu_exec_id += 1
+        # LLVM JIT handles are process-wide, and unique modules whose kernels call a name bound
+        # to None are not reused, so several live modules can share a name. Count across modules.
+        self.cpu_exec_id = next(_cpu_exec_ids)
         return self.cpu_exec_id
 
     def register_struct(self, struct):
@@ -4755,6 +4760,24 @@ class Module:
                     self.resolved_options[block_dim] = options
 
         return self.hashers[block_dim].get_hash()
+
+    @synchronized(_codegen_lock)
+    def _rehash_call_bound_to_none(self, block_dim: int) -> None:
+        """Hash a variant again whose hash was taken while a called name was bound to None.
+
+        Unlike ``mark_modified()``, this replaces the variant's hasher and options instead of
+        clearing them, so a concurrent load of another variant or device keeps its state. Build
+        failures recorded for this variant are dropped only if the module content changed.
+        """
+        hasher = self.hashers.get(block_dim)
+        if hasher is None or not hasher.has_call_bound_to_none:
+            return
+
+        options = self.resolve_options(warp.config, block_dim=block_dim)
+        self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
+        self.resolved_options[block_dim] = options
+        if self.hashers[block_dim].hash != hasher.hash:
+            self.failed_builds = {key: error for key, error in self.failed_builds.items() if key[1] != block_dim}
 
     def _cache_kernel_tid_extent_limit(self, kernel: Kernel, block_dim: int) -> None:
         """Cache exact ``wp.tid()`` metadata from the kernel's latest build."""
@@ -5301,17 +5324,17 @@ class Module:
                 new_str = current_hash.hex()[:8] if current_hash else "None"
                 log_debug(f"[Module.load] Module hash changed, recompiling: {self.name} ({old_str} -> {new_str})")
 
+        # A name bound to None when the module was hashed may have been bound to a Warp function since,
+        # so hash the module again before its hash selects a cached binary or a recorded failure.
+        hasher = self.hashers.get(active_block_dim)
+        if hasher is not None and hasher.has_call_bound_to_none:
+            self._rehash_call_bound_to_none(active_block_dim)
+
         # A module that failed to build reports that failure for every kernel in it,
         # until mark_modified() clears the record and lets the module build again.
         build_error = self.failed_builds.get((device.context, active_block_dim))
         if build_error is not None:
-            # A call through a name bound to None fails to build, but the name may have been bound to a
-            # Warp function since the module was hashed, so hash it again instead of replaying the failure.
-            hasher = self.hashers.get(active_block_dim)
-            if hasher is None or not hasher.has_call_bound_to_none:
-                _raise_recorded_build_error(build_error)
-            with _codegen_lock:
-                self.mark_modified()
+            _raise_recorded_build_error(build_error)
 
         module_hash = self.get_module_hash(active_block_dim)
         options = self.resolved_options[active_block_dim]
