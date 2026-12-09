@@ -8581,6 +8581,12 @@ class Volume:
         synchronization. Active-topology queries such as :meth:`get_active_stats` must also be performed outside
         graph capture.
 
+        Unspecified capacities use conservative sparse-grid defaults: ``max_tiles`` defaults to the number of points,
+        and each internal node capacity defaults to the capacity of the level below it, because arbitrary tile points
+        can place each tile in its own lower and upper node. This reserves about 300 KB per point for scalar grids,
+        mostly for upper nodes, and about 1.2 MB per point for ``vec4d`` grids. Points that are close together need far
+        fewer nodes: pass tighter capacities explicitly to reduce memory use.
+
         Args:
             tile_points (:class:`warp.array`): Array of positions that define the tiles to be allocated.
               The array may use an integer scalar type (2D N-by-3 array of :class:`warp.int32` or 1D array of :class:`warp.vec3i` values), indicating index space positions,
@@ -8598,11 +8604,12 @@ class Volume:
               If ``None``, deduced from ``voxel_size``.
             rebuildable: Whether to allocate persistent capacity for rebuilds.
             max_tiles: Maximum number of NanoVDB leaf nodes reserved for rebuilds. Supplying this makes the
-              volume rebuildable. Each tile can contain up to 512 voxels.
+              volume rebuildable. Each tile can contain up to 512 voxels. Defaults to the number of points,
+              including masked points.
             max_lower_nodes: Maximum number of lower internal nodes reserved for rebuilds. Supplying this makes
-              the volume rebuildable.
+              the volume rebuildable. Defaults to ``max_tiles``.
             max_upper_nodes: Maximum number of upper internal nodes reserved for rebuilds. Supplying this makes
-              the volume rebuildable.
+              the volume rebuildable. Defaults to ``max_lower_nodes``.
             status: Optional one-element ``uint32`` array receiving ``Volume.REBUILD_*`` status flags from the
               initial build. ``Volume.REBUILD_SUCCESS`` means the requested topology fit in the reserved capacity.
             point_mask: Optional ``int32`` array with one entry per point. Points with a zero mask value are ignored.
@@ -8611,7 +8618,8 @@ class Volume:
         Raises:
             RuntimeError: If ``tile_points``, ``point_mask``, or ``status`` is not a contiguous array of the
                 required type and shape.
-            RuntimeError: If :class:`Volume` creation fails.
+            RuntimeError: If :class:`Volume` creation fails, for example because the reserved storage can't be
+                allocated.
             ValueError: If neither ``voxel_size`` nor ``transform`` is provided.
             ValueError: If both ``voxel_size`` and ``transform`` are provided.
             ValueError: If a rebuild capacity is not positive or does not fit in ``uint32``.
@@ -8749,7 +8757,7 @@ class Volume:
                 )
 
         if volume.id == 0:
-            raise RuntimeError("Failed to create volume")
+            raise RuntimeError(f"Failed to create volume: {volume.runtime.get_error_string()}")
 
         if rebuildable:
             volume._rebuild_info = Volume.RebuildInfo(
@@ -8799,10 +8807,12 @@ class Volume:
         synchronization. Active-topology queries such as :meth:`get_active_stats` must also be performed outside
         graph capture.
 
-        Unspecified node capacities use conservative sparse-grid defaults. In particular, ``max_leaf_nodes`` defaults
-        to ``max_active_voxels`` because arbitrary voxel points can place one active voxel in each leaf node. For dense
-        voxel sets, pass tighter node capacities explicitly to reduce memory use. Non-index volumes are allocated and
-        rebuilt by tiles with :meth:`allocate_by_tiles`, where ``max_tiles`` directly controls leaf capacity.
+        Unspecified capacities use conservative sparse-grid defaults: ``max_active_voxels`` defaults to the number of
+        points, and each node capacity defaults to the capacity of the level below it, because arbitrary voxel points
+        can place each active voxel in its own leaf, lower, and upper node. This reserves about 300 KB per point,
+        mostly for upper nodes, so 100,000 points reserve about 30 GB. Points that are close together need far fewer
+        nodes: pass tighter node capacities explicitly to reduce memory use. Non-index volumes are allocated and rebuilt
+        by tiles with :meth:`allocate_by_tiles`, where ``max_tiles`` directly controls leaf capacity.
 
         Args:
             voxel_points (:class:`warp.array`): Array of positions that define the voxels to be allocated.
@@ -8815,13 +8825,13 @@ class Volume:
               If ``None``, deduced from ``voxel_size``.
             rebuildable: Whether to allocate persistent capacity for rebuilds.
             max_active_voxels: Maximum number of active voxels reserved for rebuilds. Supplying this makes the
-                volume rebuildable.
+                volume rebuildable. Defaults to the number of points, including masked points.
             max_leaf_nodes: Maximum number of NanoVDB leaf nodes reserved for rebuilds. Supplying this makes the
-                volume rebuildable.
+                volume rebuildable. Defaults to ``max_active_voxels``.
             max_lower_nodes: Maximum number of lower internal nodes reserved for rebuilds. Supplying this makes
-                the volume rebuildable.
+                the volume rebuildable. Defaults to ``max_leaf_nodes``.
             max_upper_nodes: Maximum number of upper internal nodes reserved for rebuilds. Supplying this makes
-                the volume rebuildable.
+                the volume rebuildable. Defaults to ``max_lower_nodes``.
             status: Optional one-element ``uint32`` array receiving ``Volume.REBUILD_*`` status flags from the
                 initial build. ``Volume.REBUILD_SUCCESS`` means the requested topology fit in the reserved capacity.
             point_mask: Optional ``int32`` array with one entry per point. Points with a zero mask value are ignored.
@@ -8830,7 +8840,8 @@ class Volume:
         Raises:
             RuntimeError: If ``voxel_points``, ``point_mask``, or ``status`` is not a contiguous array of the
                 required type and shape.
-            RuntimeError: If :class:`Volume` creation fails.
+            RuntimeError: If :class:`Volume` creation fails, for example because the reserved storage can't be
+                allocated.
             ValueError: If neither ``voxel_size`` nor ``transform`` is provided.
             ValueError: If both ``voxel_size`` and ``transform`` are provided.
             ValueError: If a rebuild capacity is not positive or does not fit in ``uint32``.
@@ -8916,7 +8927,7 @@ class Volume:
             )
 
         if volume.id == 0:
-            raise RuntimeError("Failed to create volume")
+            raise RuntimeError(f"Failed to create volume: {volume.runtime.get_error_string()}")
 
         if rebuildable:
             volume._rebuild_info = Volume.RebuildInfo(

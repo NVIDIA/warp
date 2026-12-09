@@ -1107,6 +1107,7 @@ static bool volume_check_rebuildable_point_count(int num_points, uint32_t* statu
     if (num_points > 0)
         return true;
 
+    volume_builder::internal::report_point_count_failure(size_t(num_points));
     volume_set_host_status(status, WP_VOLUME_REBUILD_INVALID_INPUT);
     return false;
 }

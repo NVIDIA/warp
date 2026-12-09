@@ -1378,6 +1378,91 @@ def test_volume_build_voxels_key_edges(test, device):
     )
 
 
+def test_volume_allocate_capacity_out_of_memory(test, device):
+    """Verify that a rebuild capacity too large to allocate raises instead of crashing, and leaves the device usable.
+
+    Reserving ``2**32 - 1`` upper nodes takes more than a petabyte, which no 64-bit address space or GPU can hold, so
+    the allocation fails without touching memory.
+    """
+    points = wp.array([[0, 0, 0]], dtype=wp.int32, device=device)
+    max_upper_nodes = 2**32 - 1
+    message = r"Failed to allocate \d+ bytes .* 4294967295 upper nodes"
+
+    with suppress_native_error_output():
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_voxels(points, voxel_size=1.0, device=device, max_upper_nodes=max_upper_nodes)
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_tiles(
+                points, voxel_size=1.0, bg_value=0.0, device=device, max_upper_nodes=max_upper_nodes
+            )
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_tiles(
+                points, voxel_size=1.0, bg_value=None, device=device, max_upper_nodes=max_upper_nodes
+            )
+
+    # A retry with a capacity that fits must succeed without reporting the earlier failure
+    retry_points = wp.array([[1, 2, 3]], dtype=wp.int32, device=device)
+    capture = StdErrCapture()
+    capture.begin()
+    try:
+        volume = wp.Volume.allocate_by_voxels(
+            retry_points,
+            voxel_size=1.0,
+            device=device,
+            max_active_voxels=1,
+            max_leaf_nodes=1,
+            max_lower_nodes=1,
+            max_upper_nodes=1,
+        )
+        wp.synchronize_device(device)
+    finally:
+        output = capture.end()
+    test.assertEqual(output, "")
+    test.assertEqual(volume.get_active_stats(), wp.Volume.ActiveStats(1, 1, 1, 1))
+    test.assertEqual(_device_voxel_count(volume, device), 1)
+    np.testing.assert_array_equal(_lookup_indices(volume, np.array([[1, 2, 3]]), device), [0])
+
+
+def test_volume_allocate_without_points(test, device):
+    """Verify that allocating a volume, exact or rebuildable, from no points raises an error that names the point count.
+
+    An earlier, unrelated allocation failure must not show up in the message. Rebuildable allocations also report
+    ``Volume.REBUILD_INVALID_INPUT`` through ``status``.
+    """
+    points = wp.array([[0, 0, 0]], dtype=wp.int32, device=device)
+    no_points = wp.empty((0, 3), dtype=wp.int32, device=device)
+    message = r"needs between 1 and 2147483647 points, got 0"
+    voxel_status = wp.zeros(1, dtype=wp.uint32, device=device)
+    tile_status = wp.zeros(1, dtype=wp.uint32, device=device)
+    index_tile_status = wp.zeros(1, dtype=wp.uint32, device=device)
+
+    with suppress_native_error_output():
+        with test.assertRaises(RuntimeError):
+            wp.Volume.allocate_by_voxels(points, voxel_size=1.0, device=device, max_upper_nodes=2**32 - 1)
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_voxels(no_points, voxel_size=1.0, device=device)
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_tiles(no_points, voxel_size=1.0, bg_value=0.0, device=device)
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_tiles(no_points, voxel_size=1.0, bg_value=None, device=device)
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_voxels(
+                no_points, voxel_size=1.0, device=device, max_active_voxels=4, status=voxel_status
+            )
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_tiles(
+                no_points, voxel_size=1.0, bg_value=0.0, device=device, max_tiles=2, status=tile_status
+            )
+        with test.assertRaisesRegex(RuntimeError, message):
+            wp.Volume.allocate_by_tiles(
+                no_points, voxel_size=1.0, bg_value=None, device=device, max_tiles=2, status=index_tile_status
+            )
+
+    test.assertEqual(int(voxel_status.numpy()[0]), wp.Volume.REBUILD_INVALID_INPUT)
+    test.assertEqual(int(tile_status.numpy()[0]), wp.Volume.REBUILD_INVALID_INPUT)
+    test.assertEqual(int(index_tile_status.numpy()[0]), wp.Volume.REBUILD_INVALID_INPUT)
+
+
 def test_volume_allocate_capture(test, device):
     voxel_points = wp.array([[1, 2, 3], [4, 5, 6]], dtype=wp.int32, device=device)
     tile_points = wp.array([[0, 0, 0], [8, 0, 0]], dtype=wp.int32, device=device)
@@ -2056,6 +2141,18 @@ add_function_test(
 )
 add_function_test(
     TestVolumeWrite, "test_volume_build_voxels_key_edges", test_volume_build_voxels_key_edges, devices=devices
+)
+add_function_test(
+    TestVolumeWrite,
+    "test_volume_allocate_capacity_out_of_memory",
+    test_volume_allocate_capacity_out_of_memory,
+    devices=devices,
+)
+add_function_test(
+    TestVolumeWrite,
+    "test_volume_allocate_without_points",
+    test_volume_allocate_without_points,
+    devices=devices,
 )
 add_function_test(
     TestVolumeWrite,

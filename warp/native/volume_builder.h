@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "error.h"
 #include "volume.h"
 
 #include <climits>
@@ -368,6 +369,22 @@ template <typename BuildT> size_t rebuildable_grid_size(const VolumeRebuildCapac
     offset += nanovdb::NanoLower<BuildT>::memUsage() * uint64_t(capacities.lower_count);
     offset += nanovdb::NanoLeaf<BuildT>::DataType::memUsage() * uint64_t(capacities.leaf_count);
     return size_t(offset);
+}
+
+inline void report_point_count_failure(size_t num_points)
+{
+    wp::set_error_string(
+        "Warp error: Volume allocation needs between 1 and %d points, got %llu", INT_MAX, (unsigned long long)num_points
+    );
+}
+
+inline void report_grid_allocation_failure(size_t grid_size, const VolumeRebuildCapacities& capacities)
+{
+    wp::set_error_string(
+        "Warp error: Failed to allocate %llu bytes for a volume with capacity for %u leaf nodes, %u lower nodes, and "
+        "%u upper nodes",
+        (unsigned long long)grid_size, capacities.leaf_count, capacities.lower_count, capacities.upper_count
+    );
 }
 
 template <typename BuildT, typename DataT>

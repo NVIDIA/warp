@@ -509,7 +509,29 @@ def test_copy_count_zero_copies_all(test, device):
     assert_np_equal(dest2.numpy(), expected, tol=0)
 
 
+def test_copy_strided_after_failed_allocation(test, device):
+    """Verify that a failed device allocation leaves no error behind for a later strided copy to report.
+
+    The allocation asks for 32 TiB, which no GPU can hold.
+    """
+    with suppress_native_error_output():
+        with test.assertRaisesRegex(RuntimeError, "Failed to allocate"):
+            wp.empty((2**20, 2**20), dtype=wp.vec4d, device=device)
+
+    src = wp.array(np.arange(16, dtype=np.float32).reshape(4, 4), dtype=wp.float32, device=device)
+    dest = wp.zeros(4, dtype=wp.float32, device=device)
+    capture = StdErrCapture()
+    capture.begin()
+    try:
+        wp.copy(dest, src[:, 1])
+    finally:
+        output = capture.end()
+    test.assertEqual(output, "")
+    assert_np_equal(dest.numpy(), np.array([1.0, 5.0, 9.0, 13.0], dtype=np.float32), tol=0)
+
+
 devices = get_test_devices()
+cuda_devices = get_selected_cuda_test_devices()
 
 
 class TestCopy(unittest.TestCase):
@@ -575,6 +597,12 @@ add_function_test(TestCopy, "test_copy_offset_adjoint_asymmetric", test_copy_off
 add_function_test(TestCopy, "test_copy_offset_unsupported", test_copy_offset_unsupported, devices=devices)
 add_function_test(TestCopy, "test_copy_invalid_args", test_copy_invalid_args, devices=devices)
 add_function_test(TestCopy, "test_copy_count_zero_copies_all", test_copy_count_zero_copies_all, devices=devices)
+add_function_test(
+    TestCopy,
+    "test_copy_strided_after_failed_allocation",
+    test_copy_strided_after_failed_allocation,
+    devices=cuda_devices,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

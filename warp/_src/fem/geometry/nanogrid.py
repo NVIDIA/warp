@@ -657,8 +657,11 @@ class Nanogrid(NanogridBase):
             temporary_store: Shared pool from which to allocate temporary arrays.
             scalar_type: Scalar type for grid coordinates (``wp.float32`` or ``wp.float64``).
             device: Device on which to build the packed volume.
-            rebuildable: Whether to allocate persistent capacity for rebuilds.
-            max_active_voxels: Maximum number of active voxels for rebuilds. Defaults to the packed cell count.
+            rebuildable: Whether to allocate persistent capacity for rebuilds. With the default capacities, the
+                packed volume reserves about 300 KB per point and its node grid about 2.4 MB per point; pass
+                explicit capacities for large point sets.
+            max_active_voxels: Maximum number of active voxels for rebuilds. Defaults to the number of points,
+                including masked points.
             max_leaf_nodes: Maximum number of NanoVDB leaf nodes for rebuilds. Defaults to ``max_active_voxels``.
             max_lower_nodes: Maximum number of lower internal nodes for rebuilds. Defaults to ``max_leaf_nodes``.
             max_upper_nodes: Maximum number of upper internal nodes for rebuilds. Defaults to ``max_lower_nodes``.
@@ -716,7 +719,10 @@ class Nanogrid(NanogridBase):
             temporary_store: shared pool from which to allocate temporary arrays
             scalar_type: Scalar type for grid coordinates (``wp.float32`` or ``wp.float64``)
             rebuildable: Whether to retain capacity-sized topology buffers that can be refreshed with
-                :meth:`rebuild_topology_from_cells`.
+                :meth:`rebuild_topology_from_cells`. The node grid reserves up to 8 times ``grid``'s leaf, lower,
+                and upper node capacities, and the edge and face grids, when built, up to 12 and 6 times. With the
+                default capacities of :meth:`warp.Volume.allocate_by_voxels`, the node grid alone reserves about
+                2.4 MB per point.
         """
 
         self._cell_grid = grid

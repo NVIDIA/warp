@@ -642,6 +642,25 @@ void rebuild_populate_grid(
 }
 
 template <typename BuildT>
+bool rebuild_alloc_grid_host(
+    nanovdb::Grid<nanovdb::NanoTree<BuildT>>*& out_grid,
+    size_t& out_grid_size,
+    const VolumeRebuildCapacities& capacities
+)
+{
+    out_grid_size = rebuildable_grid_size<BuildT>(capacities);
+    out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
+        wp_alloc_host(out_grid_size, "(native:volume_builder)")
+    );
+    if (out_grid == nullptr) {
+        report_grid_allocation_failure(out_grid_size, capacities);
+        out_grid_size = 0u;
+        return false;
+    }
+    return true;
+}
+
+template <typename BuildT>
 void allocate_exact_grid_from_points_host_impl(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>*& out_grid,
     size_t& out_grid_size,
@@ -657,16 +676,16 @@ void allocate_exact_grid_from_points_host_impl(
     if (!rebuild_count_points(
             scratch, points, num_points, point_mask, points_in_world_space, active_voxel_grid, params.map
         )) {
+        report_point_count_failure(num_points);
         out_grid = nullptr;
         out_grid_size = 0u;
         return;
     }
 
     const VolumeRebuildCapacities capacities = rebuild_exact_capacities(scratch);
-    out_grid_size = rebuildable_grid_size<BuildT>(capacities);
-    out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
-        wp_alloc_host(out_grid_size, "(native:volume_builder)")
-    );
+    if (!rebuild_alloc_grid_host(out_grid, out_grid_size, capacities)) {
+        return;
+    }
     rebuild_populate_grid(out_grid, out_grid_size, scratch, capacities, params);
 }
 
@@ -727,10 +746,9 @@ void allocate_empty_rebuildable_grid_host(
     const BuildGridParams<BuildT>& params
 )
 {
-    out_grid_size = rebuildable_grid_size<BuildT>(capacities);
-    out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
-        wp_alloc_host(out_grid_size, "(native:volume_builder)")
-    );
+    if (!rebuild_alloc_grid_host(out_grid, out_grid_size, capacities)) {
+        return;
+    }
 
     HostRebuildScratch empty_scratch;
     empty_scratch.active_voxel_grid = active_voxel_grid;
