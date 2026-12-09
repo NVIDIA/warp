@@ -3323,7 +3323,10 @@ volumes can be captured in CPU graphs, and in CUDA graphs when CUDA memory-pool 
 enabled. Exact,
 non-rebuildable volume allocation and active-topology queries such as
 <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_active_stats" title="warp.Volume.get_active_stats"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_active_stats()</span></code></a> require device synchronization and must occur
-outside CUDA graph capture.</p>
+outside CUDA graph capture. Unspecified capacities assume that every input point needs its own leaf, lower, and
+upper node, so they can reserve far more memory than the volume needs. Pass explicit capacities to
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.allocate_by_voxels" title="warp.Volume.allocate_by_voxels"><code class="xref py py-meth docutils literal notranslate"><span class="pre">allocate_by_voxels()</span></code></a> or
+<a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.allocate_by_tiles" title="warp.Volume.allocate_by_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">allocate_by_tiles()</span></code></a> for large point sets.</p>
 </div>
 <p>Below we give an example of creating a Volume object from an existing NanoVDB file:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="c1"># open NanoVDB file on disk</span>

@@ -2943,7 +2943,10 @@ The values for a Volume object can be modified in a Warp kernel using :func:`wp.
     enabled. Exact,
     non-rebuildable volume allocation and active-topology queries such as
     :meth:`Volume.get_active_stats() <warp.Volume.get_active_stats>` require device synchronization and must occur
-    outside CUDA graph capture.
+    outside CUDA graph capture. Unspecified capacities assume that every input point needs its own leaf, lower, and
+    upper node, so they can reserve far more memory than the volume needs. Pass explicit capacities to
+    :meth:`allocate_by_voxels() <warp.Volume.allocate_by_voxels>` or
+    :meth:`allocate_by_tiles() <warp.Volume.allocate_by_tiles>` for large point sets.
 
 Below we give an example of creating a Volume object from an existing NanoVDB file::
 

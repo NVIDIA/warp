@@ -514,7 +514,7 @@
 <h1>warp.Volume<a class="headerlink" href="#warp-volume" title="Link to this heading">#</a></h1>
 <dl class="py class">
 <dt class="sig sig-object py" id="warp.Volume">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">Volume</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">data</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">copy</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7582-L9100"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">Volume</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">data</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">copy</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7582-L9111"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume" title="Link to this definition">#</a></dt>
 <dd><p>Sparse volumetric data structure based on NanoVDB for efficient 3D sampling.</p>
 <p>Class representing a sparse grid.</p>
 <dl class="py attribute">
@@ -975,7 +975,7 @@ double-precision grid, pass a Warp vector such as <code class="docutils literal 
 <dd><em class="sig-param"><span class="n"><span class="pre">point_mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L8546-L8766"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume.allocate_by_tiles" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L8546-L8774"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume.allocate_by_tiles" title="Link to this definition">#</a></dt>
 <dd><p>Allocate a new <a class="reference internal" href="#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">Volume</span></code></a> with active tiles for each point <code class="docutils literal notranslate"><span class="pre">tile_points</span></code>.</p>
 <p>The smallest unit of allocation is a dense tile of 8x8x8 voxels.
 This is the primary method for allocating sparse volumes.
@@ -997,6 +997,11 @@ reserved at capture time, and the topology is built from the points on every rep
 volume allocation is not graph-capture safe because determining the exact topology size requires device
 synchronization. Active-topology queries such as <a class="reference internal" href="#warp.Volume.get_active_stats" title="warp.Volume.get_active_stats"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_active_stats()</span></code></a> must also be performed outside
 graph capture.</p>
+<p>Unspecified capacities use conservative sparse-grid defaults: <code class="docutils literal notranslate"><span class="pre">max_tiles</span></code> defaults to the number of points,
+and each internal node capacity defaults to the capacity of the level below it, because arbitrary tile points
+can place each tile in its own lower and upper node. This reserves about 300 KB per point for scalar grids,
+mostly for upper nodes, and about 1.2 MB per point for <code class="docutils literal notranslate"><span class="pre">vec4d</span></code> grids. Points that are close together need far
+fewer nodes: pass tighter capacities explicitly to reduce memory use.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1016,11 +1021,12 @@ double-precision grid, pass a Warp vector such as <code class="docutils literal 
 If <code class="docutils literal notranslate"><span class="pre">None</span></code>, deduced from <code class="docutils literal notranslate"><span class="pre">voxel_size</span></code>.</p></li>
 <li><p><strong>rebuildable</strong> (<a class="reference internal" href="warp.bool.html#warp.bool" title="warp._src.types.bool"><em>bool</em></a>) – Whether to allocate persistent capacity for rebuilds.</p></li>
 <li><p><strong>max_tiles</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Maximum number of NanoVDB leaf nodes reserved for rebuilds. Supplying this makes the
-volume rebuildable. Each tile can contain up to 512 voxels.</p></li>
+volume rebuildable. Each tile can contain up to 512 voxels. Defaults to the number of points,
+including masked points.</p></li>
 <li><p><strong>max_lower_nodes</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Maximum number of lower internal nodes reserved for rebuilds. Supplying this makes
-the volume rebuildable.</p></li>
+the volume rebuildable. Defaults to <code class="docutils literal notranslate"><span class="pre">max_tiles</span></code>.</p></li>
 <li><p><strong>max_upper_nodes</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Maximum number of upper internal nodes reserved for rebuilds. Supplying this makes
-the volume rebuildable.</p></li>
+the volume rebuildable. Defaults to <code class="docutils literal notranslate"><span class="pre">max_lower_nodes</span></code>.</p></li>
 <li><p><strong>status</strong> (<a class="reference internal" href="warp.array.html#warp.array" title="warp._src.types.array"><em>array</em></a><em> | </em><em>None</em>) – Optional one-element <code class="docutils literal notranslate"><span class="pre">uint32</span></code> array receiving <code class="docutils literal notranslate"><span class="pre">Volume.REBUILD_*</span></code> status flags from the
 initial build. <code class="docutils literal notranslate"><span class="pre">Volume.REBUILD_SUCCESS</span></code> means the requested topology fit in the reserved capacity.</p></li>
 <li><p><strong>point_mask</strong> (<a class="reference internal" href="warp.array.html#warp.array" title="warp._src.types.array"><em>array</em></a><em> | </em><em>None</em>) – Optional <code class="docutils literal notranslate"><span class="pre">int32</span></code> array with one entry per point. Points with a zero mask value are ignored.</p></li>
@@ -1031,7 +1037,8 @@ initial build. <code class="docutils literal notranslate"><span class="pre">Volu
 <dd class="field-even"><ul class="simple">
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><strong>RuntimeError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">tile_points</span></code>, <code class="docutils literal notranslate"><span class="pre">point_mask</span></code>, or <code class="docutils literal notranslate"><span class="pre">status</span></code> is not a contiguous array of the
     required type and shape.</p></li>
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><strong>RuntimeError</strong></a> – If <a class="reference internal" href="#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">Volume</span></code></a> creation fails.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><strong>RuntimeError</strong></a> – If <a class="reference internal" href="#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">Volume</span></code></a> creation fails, for example because the reserved storage can’t be
+    allocated.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If neither <code class="docutils literal notranslate"><span class="pre">voxel_size</span></code> nor <code class="docutils literal notranslate"><span class="pre">transform</span></code> is provided.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If both <code class="docutils literal notranslate"><span class="pre">voxel_size</span></code> and <code class="docutils literal notranslate"><span class="pre">transform</span></code> are provided.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If a rebuild capacity is not positive or does not fit in <code class="docutils literal notranslate"><span class="pre">uint32</span></code>.</p></li>
@@ -1063,7 +1070,7 @@ initial build. <code class="docutils literal notranslate"><span class="pre">Volu
 <dd><em class="sig-param"><span class="n"><span class="pre">point_mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L8768-L8930"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume.allocate_by_voxels" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L8776-L8941"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume.allocate_by_voxels" title="Link to this definition">#</a></dt>
 <dd><p>Allocate a new <a class="reference internal" href="#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">Volume</span></code></a> with an active voxel for each point in <code class="docutils literal notranslate"><span class="pre">voxel_points</span></code>.</p>
 <p>This function creates an <em>index</em> volume, a special kind of volume that does not store any
 explicit payload but encodes a linearized index for each active voxel, allowing to lookup and
@@ -1078,10 +1085,12 @@ reserved at capture time, and the topology is built from the points on every rep
 volume allocation is not graph-capture safe because determining the exact topology size requires device
 synchronization. Active-topology queries such as <a class="reference internal" href="#warp.Volume.get_active_stats" title="warp.Volume.get_active_stats"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_active_stats()</span></code></a> must also be performed outside
 graph capture.</p>
-<p>Unspecified node capacities use conservative sparse-grid defaults. In particular, <code class="docutils literal notranslate"><span class="pre">max_leaf_nodes</span></code> defaults
-to <code class="docutils literal notranslate"><span class="pre">max_active_voxels</span></code> because arbitrary voxel points can place one active voxel in each leaf node. For dense
-voxel sets, pass tighter node capacities explicitly to reduce memory use. Non-index volumes are allocated and
-rebuilt by tiles with <a class="reference internal" href="#warp.Volume.allocate_by_tiles" title="warp.Volume.allocate_by_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">allocate_by_tiles()</span></code></a>, where <code class="docutils literal notranslate"><span class="pre">max_tiles</span></code> directly controls leaf capacity.</p>
+<p>Unspecified capacities use conservative sparse-grid defaults: <code class="docutils literal notranslate"><span class="pre">max_active_voxels</span></code> defaults to the number of
+points, and each node capacity defaults to the capacity of the level below it, because arbitrary voxel points
+can place each active voxel in its own leaf, lower, and upper node. This reserves about 300 KB per point,
+mostly for upper nodes, so 100,000 points reserve about 30 GB. Points that are close together need far fewer
+nodes: pass tighter node capacities explicitly to reduce memory use. Non-index volumes are allocated and rebuilt
+by tiles with <a class="reference internal" href="#warp.Volume.allocate_by_tiles" title="warp.Volume.allocate_by_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">allocate_by_tiles()</span></code></a>, where <code class="docutils literal notranslate"><span class="pre">max_tiles</span></code> directly controls leaf capacity.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1095,13 +1104,13 @@ Repeated points per voxel are allowed and will be efficiently deduplicated.</p><
 If <code class="docutils literal notranslate"><span class="pre">None</span></code>, deduced from <code class="docutils literal notranslate"><span class="pre">voxel_size</span></code>.</p></li>
 <li><p><strong>rebuildable</strong> (<a class="reference internal" href="warp.bool.html#warp.bool" title="warp._src.types.bool"><em>bool</em></a>) – Whether to allocate persistent capacity for rebuilds.</p></li>
 <li><p><strong>max_active_voxels</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Maximum number of active voxels reserved for rebuilds. Supplying this makes the
-volume rebuildable.</p></li>
+volume rebuildable. Defaults to the number of points, including masked points.</p></li>
 <li><p><strong>max_leaf_nodes</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Maximum number of NanoVDB leaf nodes reserved for rebuilds. Supplying this makes the
-volume rebuildable.</p></li>
+volume rebuildable. Defaults to <code class="docutils literal notranslate"><span class="pre">max_active_voxels</span></code>.</p></li>
 <li><p><strong>max_lower_nodes</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Maximum number of lower internal nodes reserved for rebuilds. Supplying this makes
-the volume rebuildable.</p></li>
+the volume rebuildable. Defaults to <code class="docutils literal notranslate"><span class="pre">max_leaf_nodes</span></code>.</p></li>
 <li><p><strong>max_upper_nodes</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Maximum number of upper internal nodes reserved for rebuilds. Supplying this makes
-the volume rebuildable.</p></li>
+the volume rebuildable. Defaults to <code class="docutils literal notranslate"><span class="pre">max_lower_nodes</span></code>.</p></li>
 <li><p><strong>status</strong> (<a class="reference internal" href="warp.array.html#warp.array" title="warp._src.types.array"><em>array</em></a><em> | </em><em>None</em>) – Optional one-element <code class="docutils literal notranslate"><span class="pre">uint32</span></code> array receiving <code class="docutils literal notranslate"><span class="pre">Volume.REBUILD_*</span></code> status flags from the
 initial build. <code class="docutils literal notranslate"><span class="pre">Volume.REBUILD_SUCCESS</span></code> means the requested topology fit in the reserved capacity.</p></li>
 <li><p><strong>point_mask</strong> (<a class="reference internal" href="warp.array.html#warp.array" title="warp._src.types.array"><em>array</em></a><em> | </em><em>None</em>) – Optional <code class="docutils literal notranslate"><span class="pre">int32</span></code> array with one entry per point. Points with a zero mask value are ignored.</p></li>
@@ -1112,7 +1121,8 @@ initial build. <code class="docutils literal notranslate"><span class="pre">Volu
 <dd class="field-even"><ul class="simple">
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><strong>RuntimeError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">voxel_points</span></code>, <code class="docutils literal notranslate"><span class="pre">point_mask</span></code>, or <code class="docutils literal notranslate"><span class="pre">status</span></code> is not a contiguous array of the
     required type and shape.</p></li>
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><strong>RuntimeError</strong></a> – If <a class="reference internal" href="#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">Volume</span></code></a> creation fails.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#RuntimeError" title="(in Python v3.15)"><strong>RuntimeError</strong></a> – If <a class="reference internal" href="#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">Volume</span></code></a> creation fails, for example because the reserved storage can’t be
+    allocated.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If neither <code class="docutils literal notranslate"><span class="pre">voxel_size</span></code> nor <code class="docutils literal notranslate"><span class="pre">transform</span></code> is provided.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If both <code class="docutils literal notranslate"><span class="pre">voxel_size</span></code> and <code class="docutils literal notranslate"><span class="pre">transform</span></code> are provided.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If a rebuild capacity is not positive or does not fit in <code class="docutils literal notranslate"><span class="pre">uint32</span></code>.</p></li>
@@ -1432,7 +1442,7 @@ remaining in this <a class="reference internal" href="#warp.Volume" title="warp.
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.Volume.rebuild">
-<span class="sig-name descname"><span class="pre">rebuild</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">points</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">status</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">point_mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L8932-L8969"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume.rebuild" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">rebuild</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">points</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">status</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">point_mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L8943-L8980"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Volume.rebuild" title="Link to this definition">#</a></dt>
 <dd><p>Rebuild this volume’s topology in place from <code class="docutils literal notranslate"><span class="pre">points</span></code>.</p>
 <p>The volume must have been created with <code class="docutils literal notranslate"><span class="pre">rebuildable=True</span></code> or explicit capacity arguments. The input kind
 must match the allocation method: volumes created by <a class="reference internal" href="#warp.Volume.allocate_by_tiles" title="warp.Volume.allocate_by_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">allocate_by_tiles()</span></code></a> rebuild from tile points, and
