@@ -123,8 +123,8 @@ The options for a module can also be queried using :func:`wp.get_module_options(
 |``block_dim``                         | Integer | 256         | The number of CUDA threads per block that kernels in the module will be  |
 |                                      |         |             | compiled for.                                                            |
 +--------------------------------------+---------+-------------+--------------------------------------------------------------------------+
-|``strip_hash``                        | Boolean | ``False``   | If ``True``, avoids using a content-based hash to identify the module    |
-|                                      |         |             | and its functions.                                                       |
+|``strip_hash``                        | Boolean | ``False``   | Omits hashes from generated symbols and from artifact filenames for      |
+|                                      |         |             | modules with a fixed name.                                               |
 +--------------------------------------+---------+-------------+--------------------------------------------------------------------------+
 |``extra_build_options``               | Object  | ``None``    | Experimental extra build inputs for CPU and CUDA modules. Set to an      |
 |                                      |         |             | :class:`warp.ModuleBuildOptions` instance.                               |

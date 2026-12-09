@@ -2325,7 +2325,7 @@ class Adjoint:
         # This is a list (not a dict) because the same source expression can evaluate to
         # different values across loop iterations — e.g. wp.static(values[i]) always has
         # key "values[i]" but a different value per iteration.
-        adj.deferred_static_expressions: list[tuple[str, Any]] = []
+        adj.deferred_static_expressions: list[tuple[ast.Call, str, Any]] = []
 
         # Feature-specific deterministic lowering state.  Keep its policy and
         # helper metadata behind a small integration object so the core codegen
@@ -2569,6 +2569,8 @@ class Adjoint:
 
         # recorded at call sites for ModuleBuilder's post-build propagation passes
         adj.called_user_functions = {}
+        # Hash every concrete binding occurrence, including repeated calls.
+        adj.user_function_calls = []
 
         # Exact launch metadata derived from calls reached by this build.
         adj.uses_tid = False
@@ -3293,6 +3295,7 @@ class Adjoint:
         if not func_is_builtin:
             # record the call-graph edge for the post-build propagation passes
             adj.called_user_functions.setdefault(func, None)
+            adj.user_function_calls.append(func)
             # If the function called is a user function,
             # we need to ensure its adjoint is also being generated.
             if adj.used_by_backward_kernel:
@@ -3439,6 +3442,7 @@ class Adjoint:
             if isinstance(func_arg_var, warp._src.context.Function) and not func_arg_var.is_builtin():
                 # a function-valued argument is a call-graph edge too
                 adj.called_user_functions.setdefault(func_arg_var, None)
+                adj.user_function_calls.append(func_arg_var)
                 if adj.used_by_backward_kernel:
                     func_arg_var.adj.used_by_backward_kernel = True
                 if adj.force_adjoint_codegen:
@@ -3691,6 +3695,7 @@ class Adjoint:
 
         # Ensure the function is built so its adjoint code exists.
         if not func.is_builtin():
+            adj.user_function_calls.append(func)
             # Force adjoint code generation for the function.
             func.adj.force_adjoint_codegen = True
             if adj.builder is not None:
@@ -5115,10 +5120,15 @@ class Adjoint:
             return adj.emit_address_of(node)
 
         if adj.is_static_expression(func):
-            # try to evaluate wp.static() expressions
-            obj, code = adj.evaluate_static_expression(node)
+            # Reuse the inputs that selected the compiled cache entry.
+            resolved = adj.builder.resolved_statics.get(adj) if adj.builder else None
+            index = len(adj.deferred_static_expressions)
+            if resolved and index < len(resolved) and resolved[index][0] is node:
+                _, code, obj = resolved[index]
+            else:
+                obj, code = adj.evaluate_static_expression(node)
             if obj is not None:
-                adj.deferred_static_expressions.append((code, obj))
+                adj.deferred_static_expressions.append((node, code, obj))
                 if isinstance(obj, warp._src.context.Function):
                     # special handling for wp.static() evaluating to a function
                     return obj

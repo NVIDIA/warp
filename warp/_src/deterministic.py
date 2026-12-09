@@ -521,13 +521,20 @@ class DeterministicCodegen:
             except ValueError as e:
                 raise WarpDeterminismError(str(e)) from e
 
-        if func.custom_grad_func is None:
+        custom_grad = func.custom_grad_func
+        if custom_grad is None:
             return
 
-        custom_grad_det_meta = getattr(func.custom_grad_func.adj, "det_meta", None)
-        if not hasattr(func.custom_grad_func.adj, "return_var") or custom_grad_det_meta is None:
-            func.custom_grad_func.build(None, self.adj.builder_options)
-        custom_grad_det_meta = getattr(func.custom_grad_func.adj, "det_meta", None)
+        # Resolve the gradient in this build before merging its metadata and emitting call arguments.
+        # A gradient may itself call the primal; do not recursively merge its incomplete metadata.
+        builder = self.adj.builder
+        if builder is not None:
+            if getattr(custom_grad.adj, "builder", None) is builder:
+                return
+            builder.build_function(custom_grad)
+        elif not hasattr(custom_grad.adj, "return_var") or custom_grad.adj.det_meta is None:
+            custom_grad.build(None, self.adj.builder_options)
+        custom_grad_det_meta = custom_grad.adj.det_meta
         if custom_grad_det_meta is None:
             return
 

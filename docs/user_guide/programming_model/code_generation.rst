@@ -1303,6 +1303,9 @@ For example, instead of a function named ``sum_kernel_b6a8b352_cuda_kernel_forwa
 ``wp___main___3a2e577/wp___main___3a2e577.cu``, you get the cleaner function ``sum_kernel_cuda_kernel_forward()``
 in the file ``wp___main__/wp___main__.cu``. Therefore, ``strip_hash=True`` can also be used to prevent name mangling.
 
+Unique modules with deferred static values retain a content hash in their artifact filenames so each factory variant
+can be loaded in another process.
+
 .. important::
 
     Not all modules can be compiled successfully with hashing disabled. Name collisions can occur when
