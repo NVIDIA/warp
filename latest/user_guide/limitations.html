@@ -632,6 +632,20 @@ able to process one Warp-grid element per CUDA thread.</p>
 <span class="math notranslate nohighlight">\(2^{31}-1\)</span>. As a result, one-dimensional Warp arrays cannot represent larger logical data sets; split them
 across multiple dimensions instead. See <a class="reference internal" href="basics.html#large-launch-indexing"><span class="std std-ref">large-array launch indexing</span></a> for the launch
 and indexing pattern.</p></li>
+<li><p>The byte stride of each dimension with more than one element must fit in a signed 32-bit integer, unless the array
+is empty. For example, a two-dimensional array with several rows needs rows smaller than 2 GiB. Arrays with larger
+strides can be created, sliced, and read back with <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.numpy" title="warp.array.numpy"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.numpy()</span></code></a>, but these calls raise
+<a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><code class="xref py py-exc docutils literal notranslate"><span class="pre">ValueError</span></code></a> for them:</p>
+<ul>
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.launch_function.html#warp.launch" title="warp.launch"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.launch()</span></code></a> with the array as a kernel argument, and assigning the array to a struct field.</p></li>
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.copy.html#warp.copy" title="warp.copy"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.copy()</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.fill_" title="warp.array.fill_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.fill_()</span></code></a>, and
+<a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array.zero_" title="warp.array.zero_"><code class="xref py py-meth docutils literal notranslate"><span class="pre">array.zero_()</span></code></a> on a non-contiguous array, such as a strided view. Contiguous arrays are
+copied and filled as flat memory, whatever their strides.</p></li>
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.utils.array_sum.html#warp.utils.array_sum" title="warp.utils.array_sum"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_sum()</span></code></a> and <a class="reference internal" href="../api_reference/_generated/warp.utils.array_inner.html#warp.utils.array_inner" title="warp.utils.array_inner"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_inner()</span></code></a>
+with <code class="docutils literal notranslate"><span class="pre">axis</span></code>, when the stride along that axis is too large.</p></li>
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.utils.array_scan.html#warp.utils.array_scan" title="warp.utils.array_scan"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_scan()</span></code></a> on a non-contiguous array.</p></li>
+</ul>
+</li>
 <li><p>There is currently no dedicated complex scalar type.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">wp.config.launch_array_access_mode</span> <span class="pre">=</span> <span class="pre">wp.config.LaunchArrayAccessMode.CHECKED</span></code>
 only fully verifies cross-device <a class="reference internal" href="../api_reference/_generated/warp.array.html#warp.array" title="warp.array"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.array</span></code></a> arguments when
