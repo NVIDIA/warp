@@ -2231,9 +2231,11 @@ def kernel(
             k.module.name = f"{k.key}_{module_hash.hex()[:8]}"
 
             # Check if we've already created a module with this name
-            # This can happen when the same kernel is compiled for multiple devices
+            # This can happen when the same kernel is compiled for multiple devices.
+            # A kernel that calls a name bound to None is not reused: the name was hashed as None,
+            # but an existing kernel may have been rebuilt after its own closure was rebound.
             existing_module = user_modules.get(k.module.name)
-            if existing_module is not None:
+            if existing_module is not None and not m.hashers[m.options["block_dim"]].has_call_bound_to_none:
                 log_debug(f"[wp.kernel] Reusing existing unique module: {k.module.name}")
 
                 # This temporary module is discarded below. It may already have
@@ -5299,18 +5301,17 @@ class Module:
                 new_str = current_hash.hex()[:8] if current_hash else "None"
                 log_debug(f"[Module.load] Module hash changed, recompiling: {self.name} ({old_str} -> {new_str})")
 
-        # A call through a name bound to None fails to build, but the name may have been bound to a
-        # Warp function since the module was hashed, so hash it again instead of replaying the failure.
-        hasher = self.hashers.get(active_block_dim)
-        if hasher is not None and hasher.has_call_bound_to_none:
-            with _codegen_lock:
-                self.mark_modified()
-
         # A module that failed to build reports that failure for every kernel in it,
         # until mark_modified() clears the record and lets the module build again.
         build_error = self.failed_builds.get((device.context, active_block_dim))
         if build_error is not None:
-            _raise_recorded_build_error(build_error)
+            # A call through a name bound to None fails to build, but the name may have been bound to a
+            # Warp function since the module was hashed, so hash it again instead of replaying the failure.
+            hasher = self.hashers.get(active_block_dim)
+            if hasher is None or not hasher.has_call_bound_to_none:
+                _raise_recorded_build_error(build_error)
+            with _codegen_lock:
+                self.mark_modified()
 
         module_hash = self.get_module_hash(active_block_dim)
         options = self.resolved_options[active_block_dim]

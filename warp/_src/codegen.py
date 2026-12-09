@@ -4596,6 +4596,8 @@ class Adjoint:
             not isinstance(loop.iter, ast.Call)
             or not isinstance(loop.iter.func, ast.Name)
             or loop.iter.func.id != "range"
+            # leave a `range` bound to None to emit_Call, which reports it
+            or is_bound_to_none(adj.func, "range")
             or len(loop.iter.args) == 0
             or len(loop.iter.args) > 3
         ):

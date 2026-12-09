@@ -1079,6 +1079,53 @@ def test_call_bound_to_none_does_not_shadow_builtin(test, device):
     run(make_named_module_kernel)
 
 
+def test_call_bound_to_none_unique_kernel_not_reused(test, device):
+    """Verify that a new unique kernel calling a name bound to None does not reuse a recovered one."""
+
+    def make_kernel():
+        sin = None
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def kernel(out: wp.array[float]):
+            out[0] = sin(1.0)
+
+        @wp.func(module="unique")
+        def replacement(x: float):
+            return x + 10.0
+
+        def bind():
+            nonlocal sin
+            sin = replacement
+
+        return kernel, bind
+
+    out = wp.zeros(1, dtype=float, device=device)
+
+    # each factory call must fail until its own closure is rebound
+    for _ in range(2):
+        kernel, bind = make_kernel()
+        with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+            wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+        bind()
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
+        test.assertEqual(out.numpy()[0], 11.0)
+
+
+def test_range_bound_to_none(test, device):
+    """Verify that a loop over a closure variable `range` bound to None is not lowered as a range loop."""
+    range = None
+
+    def kernel_fn(out: wp.array[int]):
+        for i in range(3):
+            out[0] += i
+
+    kernel = make_isolated_kernel(kernel_fn)
+    out = wp.zeros(1, dtype=int, device=device)
+    with test.assertRaisesRegex(TypeError, "Cannot call `range`, which is bound to None"):
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+
 @wp.struct
 class Iterator:
     valid: wp.bool
@@ -3220,6 +3267,13 @@ add_function_test(
     test_call_bound_to_none_does_not_shadow_builtin,
     devices=devices,
 )
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_unique_kernel_not_reused",
+    test_call_bound_to_none_unique_kernel_not_reused,
+    devices=devices,
+)
+add_function_test(TestCodeGen, "test_range_bound_to_none", test_range_bound_to_none, devices=devices)
 add_kernel_test(TestCodeGen, name="test_while_condition_eval", kernel=test_while_condition_eval, dim=1, devices=devices)
 add_function_test(TestCodeGen, "test_codegen_return_in_kernel", test_codegen_return_in_kernel, devices=devices)
 add_function_test(
