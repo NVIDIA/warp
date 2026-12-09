@@ -146,6 +146,29 @@ The following excerpt from the introductory example ``warp/examples/fem/example_
     arbitrary operations are permitted. However, the result of the form must remain linear in the test and trial fields. 
     This strategy is demonstrated in the ``example_mixed_elasticity.py`` example.
 
+Matrix-free operators
+---------------------
+
+Iterative solvers only need the products of a bilinear form with vectors. With ``assembly="matrix_free"``,
+:func:`.integrate` returns a :class:`warp.optim.linear.LinearOperator` instead of a :class:`warp.sparse.BsrMatrix`:
+the integrand is evaluated once at each quadrature point, and each product sums these values against the test and
+trial shape functions without forming the matrix. This saves memory and assembly time for high-order spaces, whose
+matrices have many nonzeros per row:
+
+.. code-block:: python
+
+    operator = integrate(
+        diffusion_form, fields={"u": trial, "v": test}, values={"nu": viscosity}, assembly="matrix_free"
+    )
+
+    x = wp.zeros_like(rhs)
+    wp.optim.linear.cg(operator, b=rhs, x=x)
+
+The operator has the same shape and accepts the same vectors as the matrix that ``assembly="dispatch"`` would
+assemble, and the integrand has the same restrictions. Operators keep the quadrature point values, along with the
+geometry, space, and quadrature in effect when they were built, so they must be rebuilt when any of those change.
+An operator built during CUDA graph capture may only be used within that capture.
+
 Differentiating an energy
 -------------------------
 

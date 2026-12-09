@@ -72,12 +72,22 @@ class APICapture:
         # be snapshotted with their current contents.
         self._transient_regions: set[int] = set()
 
-        # Metadata collected during capture. Populated by build_launch_info()
-        # on each launch and consumed by capture_save() to register modules,
-        # kernels, and meshes with the C++ state before writing the .wrp file.
+        # Metadata collected during capture. build_launch_info() adds modules and
+        # kernels on a kernel's first launch, and meshes on every launch.
+        # capture_save() consumes it to register modules, kernels, and meshes
+        # with the C++ state before writing the .wrp file.
         self.collected_modules: dict[str, dict] = {}  # module_hash -> info
         self.collected_kernels: dict[tuple[str, str], dict] = {}  # (module_hash, kernel_key) -> info
         self.collected_mesh_ids: set[int] = set()  # mesh IDs seen during capture
+        # Memos of work that depends only on a kernel or on a parameter type, so
+        # that only a kernel's first launch in the capture does it.
+        # Hooks of the kernels launched so far -> their (kernel_key, module_hash)
+        # bytes. An executable holds one hooks object per kernel symbol, which is the key.
+        self._launch_keys: dict[KernelHooks, tuple[bytes, bytes]] = {}
+        # ctypes type of a packed parameter -> its (size, alignment).
+        self._ctype_layouts: dict[type, tuple[int, int]] = {}
+        # Parameter types whose values hold no pointers.
+        self._pointer_free_types: set[type] = set()
 
     def begin_recording(self, stream=None):
         """Make this capture the thread's active APIC recording.
@@ -280,17 +290,11 @@ class APICapture:
 
     # ---- APICLaunchInfo construction ----
 
-    @staticmethod
-    def _make_reloc(value_byte_offset: int, kind: int, region_id: int, region_offset: int) -> APICLaunchPtrLocation:
-        reloc = APICLaunchPtrLocation()
-        reloc.value_byte_offset = value_byte_offset
-        reloc.region_id = region_id
-        reloc.region_offset = region_offset
-        reloc.kind = kind
-        return reloc
-
     def _walk_value_pointers(self, arg_type, original_value, packed_value, base_offset: int, out: list) -> None:
-        """Append one APICLaunchPtrLocation per pointer field inside a value blob.
+        """Append one relocation per pointer field inside a value blob.
+
+        Each is a tuple in APICLaunchPtrLocation field order:
+        ``(value_byte_offset, region_id, region_offset, kind)``.
 
         The blob's bytes come from the live ``packed_value`` (the same struct
         the kernel would receive in a non-captured launch). The walker
@@ -298,6 +302,9 @@ class APICapture:
         and emits relocations that the replay path uses to patch each 8-byte
         slot with a live process-local pointer (or remapped handle id).
         """
+        if arg_type in self._pointer_free_types:
+            return
+
         import warp._src.codegen  # noqa: PLC0415
 
         array_cls = warp._src.types.array
@@ -324,14 +331,14 @@ class APICapture:
             grad_offset = base_offset + array_t.grad.offset
             if original_ptr:
                 region_id, byte_offset = self.track_array(original_value)
-                out.append(self._make_reloc(data_offset, APIC_RELOC_DATA_PTR, region_id, byte_offset))
+                out.append((data_offset, region_id, byte_offset, APIC_RELOC_DATA_PTR))
             else:
-                out.append(self._make_reloc(data_offset, APIC_RELOC_NULL, -1, 0))
+                out.append((data_offset, -1, 0, APIC_RELOC_NULL))
             if grad_ptr:
                 grad_region_id, grad_byte_offset = self.track_array(grad)
-                out.append(self._make_reloc(grad_offset, APIC_RELOC_DATA_PTR, grad_region_id, grad_byte_offset))
+                out.append((grad_offset, grad_region_id, grad_byte_offset, APIC_RELOC_DATA_PTR))
             else:
-                out.append(self._make_reloc(grad_offset, APIC_RELOC_NULL, -1, 0))
+                out.append((grad_offset, -1, 0, APIC_RELOC_NULL))
 
         elif warp._src.types.matches_array_class(arg_type, indexedarray_cls):
             if isinstance(original_value, indexedarray_t):
@@ -358,13 +365,13 @@ class APICapture:
                     idx_arr = original_value.indices[d]
                 if idx_arr is not None and idx_arr.ptr:
                     idx_rid, idx_off = self.track_array(idx_arr)
-                    out.append(self._make_reloc(slot_offset, APIC_RELOC_DATA_PTR, idx_rid, idx_off))
+                    out.append((slot_offset, idx_rid, idx_off, APIC_RELOC_DATA_PTR))
                 else:
-                    out.append(self._make_reloc(slot_offset, APIC_RELOC_NULL, -1, 0))
+                    out.append((slot_offset, -1, 0, APIC_RELOC_NULL))
 
         elif arg_type is warp._src.types.handle:
             handle_value = int(original_value) if original_value else 0
-            out.append(self._make_reloc(base_offset, APIC_RELOC_HANDLE, -1, handle_value))
+            out.append((base_offset, -1, handle_value, APIC_RELOC_HANDLE))
             if original_value:
                 # TODO(apic): APIC_RELOC_HANDLE is generic but the save path only
                 # registers meshes. Volume, BVH, and HashGrid references flow
@@ -405,6 +412,8 @@ class APICapture:
             if indexedfabricarray is not None and warp._src.types.matches_array_class(arg_type, indexedfabricarray):
                 raise NotImplementedError("APIC capture does not yet support wp.indexedfabricarray launch params")
             # Plain scalars / vec / mat / ctypes Arrays: no relocations.
+            if isinstance(arg_type, type):
+                self._pointer_free_types.add(arg_type)
 
     @staticmethod
     def _adjoint_blob_type(arg_type):
@@ -439,22 +448,26 @@ class APICapture:
         (see ``_adjoint_blob_type``); the forward ``arg.type`` doesn't
         always match the bytes Warp packs for the corresponding adj_arg.
         """
-        align = ctypes.alignment(type(packed_value))
-        if align <= 0:
-            align = 1
+        ctype = type(packed_value)
+        layout = self._ctype_layouts.get(ctype)
+        if layout is None:
+            layout = self._ctype_layouts[ctype] = (ctypes.sizeof(ctype), max(ctypes.alignment(ctype), 1))
+        value_size, align = layout
         pad = (-len(value_data_buf)) % align
         if pad:
             value_data_buf.extend(b"\x00" * pad)
 
-        value_size = ctypes.sizeof(type(packed_value))
         rec.value_offset = len(value_data_buf)
         rec.value_size = value_size
         rec.value_align = align
 
         if value_size > 0:
-            src_addr = ctypes.addressof(packed_value)
-            blob = (ctypes.c_uint8 * value_size).from_address(src_addr)
-            value_data_buf.extend(bytes(blob))
+            try:
+                value_bytes = bytes(packed_value)
+            except BufferError:
+                # bfloat16 composites refuse to export a buffer on Python 3.12 and later.
+                value_bytes = ctypes.string_at(ctypes.addressof(packed_value), value_size)
+            value_data_buf.extend(value_bytes)
 
         walk_type = self._adjoint_blob_type(arg.type) if adjoint else arg.type
         start = len(relocs_buf)
@@ -473,10 +486,15 @@ class APICapture:
     ) -> APICLaunchInfo:
         """Build an APICLaunchInfo ctypes struct for a kernel launch.
 
+        On a CPU capture, also registers the kernel's entry points for replay, once per kernel.
+
         Args:
             kernel: The warp kernel object.
             module_exec: The ModuleExec for this kernel.
-            hooks: The KernelHooks (forward/backward function pointers).
+            hooks: The kernel's KernelHooks (forward/backward function pointers), as
+                ``module_exec.get_kernel_hooks(kernel)`` returns them. They also identify
+                the kernel for the per-capture memos, so they must not be shared with
+                another kernel.
             params: The packed parameter list (params[0] is launch_bounds, then
                 forward args, then adjoint args when adjoint=True).
             fwd_args: The original forward arguments (warp.array objects, scalars) before packing.
@@ -486,8 +504,25 @@ class APICapture:
         Returns:
             An APICLaunchInfo ctypes struct ready to pass to C++.
         """
-        # Collect module/kernel metadata for later serialization
-        self._collect_metadata(kernel, module_exec)
+        launch_keys = self._launch_keys.get(hooks)
+        if launch_keys is None:
+            # First launch of this kernel in the capture: collect module/kernel
+            # metadata for later serialization.
+            self._collect_metadata(kernel, module_exec)
+            key_str = module_exec.get_kernel_mangled_name(kernel)
+            hash_str = self._hash_to_str(module_exec.module_hash)
+            launch_keys = self._launch_keys[hooks] = (key_str.encode("utf-8"), hash_str.encode("utf-8"))
+            if self.device.is_cpu:
+                # CPU replay calls each recorded kernel through these entry points,
+                # looked up by the launch record's (module_hash, kernel_key). The
+                # graph retains the executable, so they stay valid for its lifetime.
+                self.runtime.core.wp_apic_register_cpu_kernel(
+                    self.apic_state,
+                    launch_keys[0],
+                    launch_keys[1],
+                    ctypes.cast(hooks.forward, ctypes.c_void_p) if hooks.forward else None,
+                    ctypes.cast(hooks.backward, ctypes.c_void_p) if hooks.backward else None,
+                )
 
         kernel_args = kernel.adj.args
         num_params = len(kernel_args)
@@ -543,16 +578,9 @@ class APICapture:
         else:
             value_buf = None
 
-        # Materialise the reloc table for the C++ side. APICLaunchPtrLocation is a
-        # packed ctypes struct; copy each entry's bytes into a contiguous
-        # array.
-        if relocs_buf:
-            reloc_array = (APICLaunchPtrLocation * len(relocs_buf))()
-            reloc_size = ctypes.sizeof(APICLaunchPtrLocation)
-            for i, r in enumerate(relocs_buf):
-                ctypes.memmove(ctypes.addressof(reloc_array[i]), ctypes.addressof(r), reloc_size)
-        else:
-            reloc_array = None
+        # Materialise the reloc table for the C++ side, as a contiguous array of
+        # packed APICLaunchPtrLocation structs.
+        reloc_array = (APICLaunchPtrLocation * len(relocs_buf))(*relocs_buf) if relocs_buf else None
 
         # Keep references so the buffers outlive the launch info struct
         # (which holds raw pointers into them).
@@ -563,26 +591,20 @@ class APICapture:
 
         # Build APICLaunchInfo
         info = APICLaunchInfo()
-        hash_str = self._hash_to_str(module_exec.module_hash)
-        info.kernel_key = module_exec.get_kernel_mangled_name(kernel).encode("utf-8")
-        info.module_hash = hash_str.encode("utf-8")
+        info.kernel_key, info.module_hash = launch_keys
         info.is_forward = 0 if adjoint else 1
         info.params = param_array
         info.num_params = num_params
         info.kernel_dim = kernel.adj.kernel_dim
         info.value_data_size = len(value_data_buf)
-        info.value_data = (
-            ctypes.cast(value_buf, ctypes.POINTER(ctypes.c_uint8))
-            if value_buf is not None
-            else ctypes.cast(None, ctypes.POINTER(ctypes.c_uint8))
-        )
-        info.adj_params = (
-            adj_param_array if adj_param_array is not None else ctypes.cast(None, ctypes.POINTER(APICLaunchParamRecord))
-        )
+        # Pointer fields left unset stay null.
+        if value_buf is not None:
+            info.value_data = value_buf
+        if adj_param_array is not None:
+            info.adj_params = adj_param_array
         info.num_relocs = len(relocs_buf)
-        info.relocs = (
-            reloc_array if reloc_array is not None else ctypes.cast(None, ctypes.POINTER(APICLaunchPtrLocation))
-        )
+        if reloc_array is not None:
+            info.relocs = reloc_array
 
         return info
 

@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import ctypes
 import unittest
+from collections import namedtuple
 from enum import IntEnum
 from typing import get_origin
 
@@ -25,6 +27,19 @@ NUMPY_DTYPE_PAIRS = (
     (wp.float32, np.float32),
     (wp.float64, np.float64),
 )
+
+
+def storage_bytes(value):
+    """Return the bytes stored by a vector or matrix value."""
+    return ctypes.string_at(ctypes.addressof(value), ctypes.sizeof(value))
+
+
+class FloatSubclass(float):
+    pass
+
+
+class IntEnumValue(IntEnum):
+    SEVEN = 7
 
 
 def test_integers(test, device, dtype):
@@ -660,6 +675,574 @@ class TestTypes(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, r"Can only assign sequence of same size"):
             m[0][:1] = (1, 2)
+
+    def test_vector_default_constructor(self):
+        for dtype in wp._src.types.scalar_types:
+            with self.subTest(dtype=dtype.__name__):
+                v = wp.types.vector(3, dtype)()
+                self.assertEqual(storage_bytes(v), bytes(ctypes.sizeof(v)))
+
+                m = wp.types.matrix((2, 3), dtype)()
+                self.assertEqual(storage_bytes(m), bytes(ctypes.sizeof(m)))
+
+    def test_vector_from_components(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            vec3 = wp.types.vector(3, warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    # Any non-zero value is stored as `True`.
+                    self.assertEqual(storage_bytes(vec3(True, False, 2)), np.array((1, 0, 1), dtype=np.bool_).tobytes())
+                elif np.dtype(numpy_type).kind == "f":
+                    self.assertEqual(
+                        storage_bytes(vec3(1.5, -2.0, 0.25)), np.array((1.5, -2.0, 0.25), dtype=numpy_type).tobytes()
+                    )
+                    self.assertEqual(
+                        storage_bytes(vec3(np.float64(1.5), wp.float32(-2.0), 0)),
+                        np.array((1.5, -2.0, 0.0), dtype=numpy_type).tobytes(),
+                    )
+                else:
+                    # Out-of-range integers wrap, as in C.
+                    self.assertEqual(
+                        storage_bytes(vec3(2**40 + 1, -1, 7)),
+                        np.array((2**40 + 1, -1, 7), dtype=np.int64).astype(numpy_type).tobytes(),
+                    )
+                    self.assertEqual(
+                        storage_bytes(vec3(np.int64(1), warp_type(2), IntEnumValue.SEVEN)),
+                        np.array((1, 2, 7), dtype=numpy_type).tobytes(),
+                    )
+
+        # Float16 and bfloat16 values round as their scalar conversions do.
+        self.assertEqual(
+            storage_bytes(wp.vec3h(0.1, 1.0, 3.0)),
+            np.array([wp._src.types.float_to_half_bits(x) for x in (0.1, 1.0, 3.0)], dtype=np.uint16).tobytes(),
+        )
+        vec3bf16 = wp.types.vector(3, wp.bfloat16)
+        self.assertEqual(
+            storage_bytes(vec3bf16(0.1, 1.0, 3.0)),
+            np.array([wp._src.types.float_to_bfloat16_bits(x) for x in (0.1, 1.0, 3.0)], dtype=np.uint16).tobytes(),
+        )
+
+        with self.assertRaises(TypeError):
+            wp.vec3f("a", 2.0, 3.0)
+
+        with self.assertRaises(TypeError):
+            wp.vec3f(None, 2.0, 3.0)
+
+        with self.assertRaises(TypeError):
+            wp.vec3i(1.5, 2, 3)
+
+    def test_vector_from_sequence(self):
+        expected = np.array((1.5, -2.0, 0.25), dtype=np.float32).tobytes()
+        self.assertEqual(storage_bytes(wp.vec3f((1.5, -2.0, 0.25))), expected)
+        self.assertEqual(storage_bytes(wp.vec3f([1.5, -2.0, 0.25])), expected)
+        self.assertEqual(storage_bytes(wp.vec3f(namedtuple("Point", "x y z")(1.5, -2.0, 0.25))), expected)
+        self.assertEqual(storage_bytes(wp.vec3f(((1.5, -2.0, 0.25),))), expected)
+        self.assertEqual(storage_bytes(wp.vec3f(range(3))), np.array((0, 1, 2), dtype=np.float32).tobytes())
+
+        # A one-component vector reaches the value through nested sequences.
+        vec1f = wp.types.vector(1, wp.float32)
+        self.assertEqual(storage_bytes(vec1f((5.0,))), np.array((5.0,), dtype=np.float32).tobytes())
+        self.assertEqual(storage_bytes(vec1f(((5.0,),))), np.array((5.0,), dtype=np.float32).tobytes())
+        self.assertEqual(storage_bytes(vec1f([[5.0]])), np.array((5.0,), dtype=np.float32).tobytes())
+
+        # An empty sequence leaves the vector zeroed.
+        self.assertEqual(storage_bytes(wp.vec3f(())), bytes(12))
+        self.assertEqual(storage_bytes(wp.vec3f([])), bytes(12))
+
+        self.assertEqual(
+            storage_bytes(wp.vec3h((1.5, -2.0, 0.25))), np.array((1.5, -2.0, 0.25), dtype=np.float16).tobytes()
+        )
+        self.assertEqual(storage_bytes(wp.vec3i([2**40 + 1, -1, 7])), np.array((1, -1, 7), dtype=np.int32).tobytes())
+
+        with self.assertRaisesRegex(
+            ValueError, r"Invalid number of arguments in vector constructor, expected 3 elements, got 2$"
+        ):
+            wp.vec3f((1.0, 2.0))
+
+        with self.assertRaises(TypeError):
+            wp.vec3f(("a", 2.0, 3.0))
+
+        with self.assertRaises(TypeError):
+            wp.vec3i((1.5, 2, 3))
+
+    def test_vector_fill(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            vec3 = wp.types.vector(3, warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    self.assertEqual(storage_bytes(vec3(True)), np.ones(3, dtype=np.bool_).tobytes())
+                    self.assertEqual(storage_bytes(vec3(2)), np.ones(3, dtype=np.bool_).tobytes())
+                    self.assertEqual(storage_bytes(vec3(0)), np.zeros(3, dtype=np.bool_).tobytes())
+                    self.assertEqual(storage_bytes(vec3(np.bool_(True))), np.ones(3, dtype=np.bool_).tobytes())
+                elif np.dtype(numpy_type).kind == "f":
+                    self.assertEqual(storage_bytes(vec3(1.5)), np.full(3, 1.5, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(2)), np.full(3, 2.0, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(True)), np.full(3, 1.0, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(np.float32(1.5))), np.full(3, 1.5, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(warp_type(1.5))), np.full(3, 1.5, dtype=numpy_type).tobytes())
+                    self.assertEqual(
+                        storage_bytes(vec3(FloatSubclass(1.5))), np.full(3, 1.5, dtype=numpy_type).tobytes()
+                    )
+                else:
+                    self.assertEqual(storage_bytes(vec3(7)), np.full(3, 7, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(True)), np.full(3, 1, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(np.int64(7))), np.full(3, 7, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(warp_type(7))), np.full(3, 7, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(vec3(IntEnumValue.SEVEN)), np.full(3, 7, dtype=numpy_type).tobytes())
+                    self.assertEqual(
+                        storage_bytes(vec3(2**40 + 1)),
+                        np.full(3, 2**40 + 1, dtype=np.int64).astype(numpy_type).tobytes(),
+                    )
+
+        vec3bf16 = wp.types.vector(3, wp.bfloat16)
+        self.assertEqual(
+            storage_bytes(vec3bf16(0.1)),
+            np.full(3, wp._src.types.float_to_bfloat16_bits(0.1), dtype=np.uint16).tobytes(),
+        )
+
+        with self.assertRaises(TypeError):
+            wp.vec3i(1.5)
+
+    def test_matrix_from_components(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            mat23 = wp.types.matrix((2, 3), warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    values = (True, False, 2, 0, 1, True)
+                    expected = np.array((1, 0, 1, 0, 1, 1), dtype=np.bool_).tobytes()
+                elif np.dtype(numpy_type).kind == "f":
+                    values = (1.5, -2.0, 0.25, 4.0, 5.0, 6.0)
+                    expected = np.array(values, dtype=numpy_type).tobytes()
+                else:
+                    values = (2**40 + 1, -1, 7, 4, 5, 6)
+                    expected = np.array(values, dtype=np.int64).astype(numpy_type).tobytes()
+
+                # Components are stored row by row.
+                self.assertEqual(storage_bytes(mat23(*values)), expected)
+                self.assertEqual(storage_bytes(mat23(values)), expected)
+                self.assertEqual(storage_bytes(mat23(list(values))), expected)
+
+        mat22h = wp.types.matrix((2, 2), wp.float16)
+        self.assertEqual(
+            storage_bytes(mat22h(0.1, 1.0, 2.0, 3.0)),
+            np.array([wp._src.types.float_to_half_bits(x) for x in (0.1, 1.0, 2.0, 3.0)], dtype=np.uint16).tobytes(),
+        )
+
+        # An empty sequence leaves the matrix zeroed.
+        self.assertEqual(storage_bytes(wp.mat22f(())), bytes(16))
+
+        with self.assertRaises(TypeError):
+            wp.mat22f("a", 2.0, 3.0, 4.0)
+
+        with self.assertRaises(TypeError):
+            wp.types.matrix((2, 2), wp.int32)(1.5, 2, 3, 4)
+
+    def test_matrix_from_rows(self):
+        mat23f = wp.types.matrix((2, 3), wp.float32)
+        expected = np.array(((1.5, -2.0, 0.25), (4.0, 5.0, 6.0)), dtype=np.float32).tobytes()
+        self.assertEqual(storage_bytes(mat23f((1.5, -2.0, 0.25), (4.0, 5.0, 6.0))), expected)
+        self.assertEqual(storage_bytes(mat23f([1.5, -2.0, 0.25], [4.0, 5.0, 6.0])), expected)
+        self.assertEqual(storage_bytes(mat23f(((1.5, -2.0, 0.25), (4.0, 5.0, 6.0)))), expected)
+        self.assertEqual(
+            storage_bytes(mat23f(*np.array(((1.5, -2.0, 0.25), (4.0, 5.0, 6.0)), dtype=np.float64))), expected
+        )
+
+        # Rows nested in one sequence, and rows of different types.
+        self.assertEqual(storage_bytes(mat23f([[1.5, -2.0, 0.25], [4.0, 5.0, 6.0]])), expected)
+        self.assertEqual(storage_bytes(mat23f((1.5, -2.0, 0.25), [4.0, 5.0, 6.0])), expected)
+        self.assertEqual(storage_bytes(mat23f((1.5, -2.0, 0.25), np.array((4.0, 5.0, 6.0)))), expected)
+        self.assertEqual(storage_bytes(mat23f([1.5, -2.0, 0.25], range(4, 7))), expected)
+
+        # Rows that ctypes doesn't take as sequences are read component by component.
+        self.assertEqual(storage_bytes(mat23f({0: 1.5, 1: -2.0, 2: 0.25}, {0: 4.0, 1: 5.0, 2: 6.0})), expected)
+
+        # Rows of another matrix type convert each component.
+        m = wp.mat33d(0.1, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0)
+        self.assertEqual(
+            storage_bytes(wp.mat33f(m)),
+            np.array((0.1, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0), dtype=np.float32).tobytes(),
+        )
+
+        mat23i = wp.types.matrix((2, 3), wp.int32)
+        self.assertEqual(
+            storage_bytes(mat23i((2**40 + 1, -1, 7), (4, 5, 6))),
+            np.array(((1, -1, 7), (4, 5, 6)), dtype=np.int32).tobytes(),
+        )
+
+        mat23h = wp.types.matrix((2, 3), wp.float16)
+        self.assertEqual(
+            storage_bytes(mat23h((1.5, -2.0, 0.25), (4.0, 5.0, 6.0))),
+            np.array(((1.5, -2.0, 0.25), (4.0, 5.0, 6.0)), dtype=np.float16).tobytes(),
+        )
+
+        mat22bf16 = wp.types.matrix((2, 2), wp.bfloat16)
+        self.assertEqual(
+            storage_bytes(mat22bf16((0.1, 1.0), (2.0, 3.0))),
+            np.array(
+                [wp._src.types.float_to_bfloat16_bits(x) for x in (0.1, 1.0, 2.0, 3.0)], dtype=np.uint16
+            ).tobytes(),
+        )
+
+        with self.assertRaises(TypeError):
+            mat23f((1.5, "a", 0.25), (4.0, 5.0, 6.0))
+
+        with self.assertRaises(TypeError):
+            mat23f({0: 1.5, 1: "a", 2: 0.25}, {0: 4.0, 1: 5.0, 2: 6.0})
+
+        with self.assertRaises(TypeError):
+            mat23i((1.5, 2, 3), (4, 5, 6))
+
+        with self.assertRaisesRegex(
+            TypeError, r"Invalid argument in matrix constructor, expected row of length 3, got \(4.0, 5.0\)$"
+        ):
+            mat23f((1.5, -2.0, 0.25), (4.0, 5.0))
+
+        # The first invalid row is the one reported.
+        with self.assertRaisesRegex(TypeError, r"^(?!Invalid argument in matrix constructor)"):
+            mat23f((1.5, "a", 0.25), (4.0, 5.0))
+
+        with self.assertRaisesRegex(
+            TypeError, r"Invalid argument in matrix constructor, expected row of length 3, got \(1.5, -2.0\)$"
+        ):
+            mat23f((1.5, -2.0), (4.0, "a", 6.0))
+
+    def test_matrix_row_length_error_before_init(self):
+        # A half-precision matrix reports a row of the wrong length before it looks up the native converter, which
+        # needs `wp.init()`.
+        result = run_python_subprocess(
+            "import warp as wp; from warp._src import context; assert context.runtime is None; wp.mat22h((1,), (2,))",
+            hide_gpu=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(
+            result.stderr.strip().splitlines()[-1],
+            "TypeError: Invalid argument in matrix constructor, expected row of length 2, got (1,)",
+        )
+
+    def test_matrix_fill(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            mat23 = wp.types.matrix((2, 3), warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    self.assertEqual(storage_bytes(mat23(True)), np.ones(6, dtype=np.bool_).tobytes())
+                    self.assertEqual(storage_bytes(mat23(0)), np.zeros(6, dtype=np.bool_).tobytes())
+                elif np.dtype(numpy_type).kind == "f":
+                    self.assertEqual(storage_bytes(mat23(1.5)), np.full(6, 1.5, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(mat23(2)), np.full(6, 2.0, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(mat23(np.float32(1.5))), np.full(6, 1.5, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(mat23(warp_type(1.5))), np.full(6, 1.5, dtype=numpy_type).tobytes())
+                else:
+                    self.assertEqual(storage_bytes(mat23(7)), np.full(6, 7, dtype=numpy_type).tobytes())
+                    self.assertEqual(storage_bytes(mat23(np.int64(7))), np.full(6, 7, dtype=numpy_type).tobytes())
+                    self.assertEqual(
+                        storage_bytes(mat23(2**40 + 1)),
+                        np.full(6, 2**40 + 1, dtype=np.int64).astype(numpy_type).tobytes(),
+                    )
+
+        with self.assertRaises(TypeError):
+            wp.types.matrix((2, 2), wp.int32)(1.5)
+
+    def test_vector_copy_constructor(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            vec3 = wp.types.vector(3, warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    src = vec3(True, False, True)
+                elif np.dtype(numpy_type).kind == "f":
+                    src = vec3(1.5, -2.0, 0.25)
+                else:
+                    src = vec3(1, -1, 7)
+
+                src_bytes = storage_bytes(src)
+                copy = vec3(src)
+                self.assertEqual(storage_bytes(copy), src_bytes)
+
+                # The copy owns its storage.
+                copy[0] = 0
+                self.assertEqual(storage_bytes(src), src_bytes)
+
+        # Classes with the same type parameters copy into each other.
+        expected = np.array((1.5, -2.0, 0.25), dtype=np.float32).tobytes()
+        self.assertEqual(storage_bytes(wp.vec3f(wp.types.vector(3, wp.float32)(1.5, -2.0, 0.25))), expected)
+        self.assertEqual(storage_bytes(wp.types.vector(3, wp.float32)(wp.vec3f(1.5, -2.0, 0.25))), expected)
+        self.assertEqual(storage_bytes(wp.vec3f(wp.types.vector(3, float)(1.5, -2.0, 0.25))), expected)
+        self.assertEqual(
+            storage_bytes(wp.quatf(wp.quatf(1.5, -2.0, 0.25, 1.0))), storage_bytes(wp.quatf(1.5, -2.0, 0.25, 1.0))
+        )
+
+        # Other dtypes convert each component.
+        self.assertEqual(
+            storage_bytes(wp.vec3f(wp.vec3d(0.1, 0.2, 0.3))), np.array((0.1, 0.2, 0.3), dtype=np.float32).tobytes()
+        )
+        self.assertEqual(
+            storage_bytes(wp.vec3h(wp.vec3f(1.5, -2.0, 0.25))), np.array((1.5, -2.0, 0.25), dtype=np.float16).tobytes()
+        )
+        self.assertEqual(
+            storage_bytes(wp.vec3d(wp.vec3h(1.5, -2.0, 0.25))), np.array((1.5, -2.0, 0.25), dtype=np.float64).tobytes()
+        )
+        self.assertEqual(storage_bytes(wp.vec3f(wp.vec3i(1, -1, 7))), np.array((1, -1, 7), dtype=np.float32).tobytes())
+        self.assertEqual(
+            storage_bytes(wp.types.vector(3, wp.int8)(wp.vec3i(300, -1, 7))),
+            np.array((300, -1, 7), dtype=np.int32).astype(np.int8).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(wp.vec3d(wp.types.vector(3, wp.uint64)(2**64 - 1, 0, 7))),
+            np.array((2**64 - 1, 0, 7), dtype=np.uint64).astype(np.float64).tobytes(),
+        )
+        vec3b = wp.types.vector(3, wp.bool)
+        self.assertEqual(storage_bytes(vec3b(wp.vec3f(0.0, 2.5, -1.0))), np.array((False, True, True)).tobytes())
+        self.assertEqual(
+            storage_bytes(wp.vec3f(vec3b(True, False, True))), np.array((1.0, 0.0, 1.0), dtype=np.float32).tobytes()
+        )
+        vec3bf16 = wp.types.vector(3, wp.bfloat16)
+        self.assertEqual(
+            storage_bytes(vec3bf16(wp.vec3h(1.5, -2.0, 0.25))),
+            np.array([wp._src.types.float_to_bfloat16_bits(x) for x in (1.5, -2.0, 0.25)], dtype=np.uint16).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(wp.vec3h(vec3bf16(1.5, -2.0, 0.25))), np.array((1.5, -2.0, 0.25), dtype=np.float16).tobytes()
+        )
+
+        # `wp.handle` and `wp.uint64` values have the same storage.
+        self.assertEqual(
+            storage_bytes(wp.types.vector(3, wp.handle)(wp.types.vector(3, wp.uint64)(2**63, 1, 2))),
+            np.array((2**63, 1, 2), dtype=np.uint64).tobytes(),
+        )
+
+        with self.assertRaises(TypeError):
+            wp.vec3i(wp.vec3f(1.0, 2.0, 3.0))
+
+        # Quaternions and four-component vectors convert into each other.
+        expected = np.array((0.0, 0.0, 0.5, 1.0), dtype=np.float32).tobytes()
+        self.assertEqual(storage_bytes(wp.quatf(wp.vec4f(0.0, 0.0, 0.5, 1.0))), expected)
+        self.assertEqual(storage_bytes(wp.vec4f(wp.quatf(0.0, 0.0, 0.5, 1.0))), expected)
+
+    def test_composite_copy_keeps_nan_payload(self):
+        def assert_copy_keeps_bits(dtype, bits):
+            for value_type in (wp.types.vector(3, dtype), wp.types.matrix((2, 2), dtype)):
+                src = value_type()
+                ctypes.memmove(ctypes.addressof(src), ctypes.byref(bits), ctypes.sizeof(bits))
+                self.assertEqual(storage_bytes(value_type(src)), storage_bytes(src))
+
+        # Signaling NaNs, which a conversion through a Python float turns into quiet NaNs.
+        assert_copy_keeps_bits(wp.float16, ctypes.c_uint16(0x7C01))
+        assert_copy_keeps_bits(wp.bfloat16, ctypes.c_uint16(0x7F81))
+        assert_copy_keeps_bits(wp.float32, ctypes.c_uint32(0x7F800001))
+        assert_copy_keeps_bits(wp.float64, ctypes.c_uint64(0x7FF0000000000001))
+
+    def test_bool_composite_stores_true_as_one(self):
+        # NumPy arrays and raw storage can hold a true bool as any nonzero byte, which kernels don't read as 1.
+        # Constructors store 1, as they do for a Python `True`.
+        vec2b = wp.types.vector(2, wp.bool)
+        mat22b = wp.types.matrix((2, 2), wp.bool)
+        mat21b = wp.types.matrix((2, 1), wp.bool)
+
+        # Classes with the same type parameters.
+        vec2b_alias = wp.types.vector(2, bool)
+        mat22b_alias = wp.types.matrix((2, 2), bool)
+        mat21b_alias = wp.types.matrix((2, 1), bool)
+        self.assertIsNot(vec2b_alias, vec2b)
+        self.assertIsNot(mat22b_alias, mat22b)
+        self.assertIsNot(mat21b_alias, mat21b)
+
+        self.assertEqual(storage_bytes(vec2b(np.frombuffer(b"\x02\x00", dtype=np.bool_))), b"\x01\x00")
+        self.assertEqual(
+            storage_bytes(mat22b(np.frombuffer(b"\x02\x00\x00\xff", dtype=np.bool_).reshape(2, 2))),
+            b"\x01\x00\x00\x01",
+        )
+        self.assertEqual(storage_bytes(mat22b(np.frombuffer(b"\x02\x00\x00\xff", dtype=np.bool_))), b"\x01\x00\x00\x01")
+        self.assertEqual(storage_bytes(mat21b(np.frombuffer(b"\x02\x00", dtype=np.bool_))), b"\x01\x00")
+
+        src = vec2b.from_buffer_copy(b"\x02\x00")
+        self.assertEqual(storage_bytes(vec2b(src)), b"\x01\x00")
+        self.assertEqual(storage_bytes(vec2b_alias(src)), b"\x01\x00")
+
+        src = mat22b.from_buffer_copy(b"\x02\x00\x00\xff")
+        self.assertEqual(storage_bytes(mat22b(src)), b"\x01\x00\x00\x01")
+        self.assertEqual(storage_bytes(mat22b_alias(src)), b"\x01\x00\x00\x01")
+
+        src = mat21b.from_buffer_copy(b"\x02\x00")
+        self.assertEqual(storage_bytes(mat21b(src)), b"\x01\x00")
+        self.assertEqual(storage_bytes(mat21b_alias(src)), b"\x01\x00")
+
+    def test_vector_from_numpy(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            vec3 = wp.types.vector(3, warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    a = np.array((True, False, True))
+                elif np.dtype(numpy_type).kind == "f":
+                    a = np.array((1.5, -2.0, 0.25), dtype=numpy_type)
+                else:
+                    a = np.array((1, 0, np.iinfo(numpy_type).max), dtype=numpy_type)
+
+                a_bytes = a.tobytes()
+                v = vec3(a)
+                self.assertEqual(storage_bytes(v), a_bytes)
+
+                # The vector owns its storage.
+                a[0] = 0
+                self.assertEqual(storage_bytes(v), a_bytes)
+
+        # Strided and byte-swapped arrays.
+        a = np.arange(9, dtype=np.float32).reshape(3, 3)[:, 0]
+        self.assertEqual(storage_bytes(wp.vec3f(a)), np.array((0.0, 3.0, 6.0), dtype=np.float32).tobytes())
+        a = np.array((1.5, -2.0, 0.25), dtype=">f4")
+        self.assertEqual(storage_bytes(wp.vec3f(a)), np.array((1.5, -2.0, 0.25), dtype=np.float32).tobytes())
+
+        # Other dtypes convert each component.
+        a = np.array((0.1, 0.2, 0.3), dtype=np.float64)
+        self.assertEqual(storage_bytes(wp.vec3f(a)), np.array((0.1, 0.2, 0.3), dtype=np.float32).tobytes())
+        a = np.array((2**32 + 5, -1, 7), dtype=np.int64)
+        self.assertEqual(storage_bytes(wp.vec3i(a)), np.array((5, -1, 7), dtype=np.int32).tobytes())
+        a = np.array((1.5, -2.0, 0.25), dtype=np.float32)
+        self.assertEqual(storage_bytes(wp.vec3h(a)), np.array((1.5, -2.0, 0.25), dtype=np.float16).tobytes())
+        a = np.array((1, -2, 3), dtype=np.int64)
+        self.assertEqual(storage_bytes(wp.vec3f(a)), np.array((1, -2, 3), dtype=np.float32).tobytes())
+        a = np.array((2**64 - 1, 0, 7), dtype=np.uint64)
+        self.assertEqual(storage_bytes(wp.vec3d(a)), a.astype(np.float64).tobytes())
+        a = np.array((1.5, -2.0, 0.25), dtype=np.float16)
+        self.assertEqual(storage_bytes(wp.vec3d(a)), np.array((1.5, -2.0, 0.25), dtype=np.float64).tobytes())
+        a = np.array((True, False, True))
+        self.assertEqual(storage_bytes(wp.vec3f(a)), np.array((1.0, 0.0, 1.0), dtype=np.float32).tobytes())
+        a = np.array((0.0, 2.5, np.nan))
+        self.assertEqual(storage_bytes(wp.types.vector(3, wp.bool)(a)), np.array((False, True, True)).tobytes())
+
+        # A bfloat16 vector reads the values of a `uint16` array, not its bits.
+        vec3bf16 = wp.types.vector(3, wp.bfloat16)
+        self.assertEqual(
+            storage_bytes(vec3bf16(np.array((1, 2, 3), dtype=np.uint16))),
+            np.array([wp._src.types.float_to_bfloat16_bits(x) for x in (1.0, 2.0, 3.0)], dtype=np.uint16).tobytes(),
+        )
+
+        with self.assertRaises(TypeError):
+            wp.vec3i(np.array((1.5, 2.0, 3.0)))
+
+        with self.assertRaisesRegex(
+            ValueError, r"Invalid number of arguments in vector constructor, expected 3 elements, got 4$"
+        ):
+            wp.vec3f(np.zeros(4, dtype=np.float32))
+
+        with self.assertRaisesRegex(
+            ValueError, r"Invalid number of arguments in vector constructor, expected 4 elements, got 2$"
+        ):
+            wp.vec4f(np.zeros((2, 2), dtype=np.float32))
+
+    def test_matrix_copy_constructor(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            mat23 = wp.types.matrix((2, 3), warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    src = mat23(True, False, True, False, False, True)
+                elif np.dtype(numpy_type).kind == "f":
+                    src = mat23(1.5, -2.0, 0.25, 4.0, 5.0, 6.0)
+                else:
+                    src = mat23(1, -1, 7, 4, 5, 6)
+
+                src_bytes = storage_bytes(src)
+                copy = mat23(src)
+                self.assertEqual(storage_bytes(copy), src_bytes)
+
+                # The copy owns its storage.
+                copy[0, 0] = 0
+                self.assertEqual(storage_bytes(src), src_bytes)
+
+        values = tuple(float(x) for x in range(36))
+        self.assertEqual(
+            storage_bytes(wp.spatial_matrixf(wp.spatial_matrixf(*values))), np.array(values, dtype=np.float32).tobytes()
+        )
+
+        # Classes with the same type parameters copy into each other.
+        expected = np.arange(9, dtype=np.float32).tobytes()
+        self.assertEqual(storage_bytes(wp.mat33f(wp.types.matrix((3, 3), wp.float32)(*range(9)))), expected)
+        self.assertEqual(storage_bytes(wp.mat33f(wp.types.matrix((3, 3), float)(*range(9)))), expected)
+
+        # Other dtypes convert each component.
+        self.assertEqual(
+            storage_bytes(wp.mat22f(wp.mat22d(0.1, 0.2, 0.3, 0.4))),
+            np.array((0.1, 0.2, 0.3, 0.4), dtype=np.float32).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(wp.mat22h(wp.mat22f(1.5, -2.0, 0.25, 4.0))),
+            np.array((1.5, -2.0, 0.25, 4.0), dtype=np.float16).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(wp.mat22f(wp.mat22h(1.5, -2.0, 0.25, 4.0))),
+            np.array((1.5, -2.0, 0.25, 4.0), dtype=np.float32).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(wp.types.matrix((2, 3), wp.float64)(wp.types.matrix((2, 3), wp.float32)(*range(6)))),
+            np.arange(6, dtype=np.float64).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(wp.types.matrix((1, 3), wp.float32)(wp.types.matrix((1, 3), wp.float64)(0.1, 0.2, 0.3))),
+            np.array((0.1, 0.2, 0.3), dtype=np.float32).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(wp.types.matrix((2, 2), wp.int8)(wp.types.matrix((2, 2), wp.int32)(300, -1, 7, 8))),
+            np.array((300, -1, 7, 8), dtype=np.int32).astype(np.int8).tobytes(),
+        )
+
+        # A half-precision matrix converts like a vector with the same components, NaNs included.
+        src_matrix = wp.mat22h()
+        src_vector = wp.vec4h()
+        for i, bits in enumerate((0x7C01, 0xFE00, 0x3C00, 0xFC00)):
+            ctypes.Array.__setitem__(src_matrix, i, bits)
+            ctypes.Array.__setitem__(src_vector, i, bits)
+
+        self.assertEqual(storage_bytes(wp.mat22f(src_matrix)), storage_bytes(wp.vec4f(src_vector)))
+        self.assertEqual(storage_bytes(wp.mat22d(src_matrix)), storage_bytes(wp.vec4d(src_vector)))
+
+    def test_matrix_from_numpy(self):
+        for warp_type, numpy_type in NUMPY_DTYPE_PAIRS:
+            mat23 = wp.types.matrix((2, 3), warp_type)
+            with self.subTest(dtype=warp_type.__name__):
+                if numpy_type is np.bool_:
+                    a = np.array(((True, False, True), (False, False, True)))
+                elif np.dtype(numpy_type).kind == "f":
+                    a = np.array(((1.5, -2.0, 0.25), (4.0, 5.0, 6.0)), dtype=numpy_type)
+                else:
+                    a = np.array(((1, 0, np.iinfo(numpy_type).max), (4, 5, 6)), dtype=numpy_type)
+
+                a_bytes = a.tobytes()
+                m = mat23(a)
+                self.assertEqual(storage_bytes(m), a_bytes)
+                self.assertEqual(storage_bytes(mat23(a.ravel())), a_bytes)
+
+                # The matrix owns its storage.
+                a[0, 0] = 0
+                self.assertEqual(storage_bytes(m), a_bytes)
+
+        # Components follow the array's indices, whatever its memory layout.
+        mat23f = wp.types.matrix((2, 3), wp.float32)
+        expected = np.arange(6, dtype=np.float32).tobytes()
+        self.assertEqual(
+            storage_bytes(mat23f(np.asfortranarray(np.arange(6, dtype=np.float32).reshape(2, 3)))), expected
+        )
+        self.assertEqual(
+            storage_bytes(mat23f(np.arange(6, dtype=np.float32).reshape(3, 2).T)),
+            np.array(((0, 2, 4), (1, 3, 5)), dtype=np.float32).tobytes(),
+        )
+        self.assertEqual(
+            storage_bytes(mat23f(np.arange(12, dtype=np.float32).reshape(2, 6)[:, ::2])),
+            np.arange(0, 12, 2, dtype=np.float32).tobytes(),
+        )
+
+        # Other dtypes convert each component.
+        a = np.linspace(0.1, 0.9, 9, dtype=np.float64).reshape(3, 3)
+        self.assertEqual(storage_bytes(wp.mat33f(a)), a.astype(np.float32).tobytes())
+        a = np.array(((1, -2, 3), (4, 5, 6)), dtype=np.int64)
+        self.assertEqual(storage_bytes(mat23f(a)), a.astype(np.float32).tobytes())
+        self.assertEqual(storage_bytes(mat23f(a.ravel())), a.astype(np.float32).tobytes())
+        a = np.asfortranarray(np.arange(6, dtype=np.float64).reshape(2, 3))
+        self.assertEqual(storage_bytes(mat23f(a)), np.arange(6, dtype=np.float32).tobytes())
+        a = np.array(((1.5, -2.0, 0.25), (4.0, 5.0, 6.0)), dtype=np.float32)
+        self.assertEqual(storage_bytes(wp.types.matrix((2, 3), wp.float16)(a)), a.astype(np.float16).tobytes())
+
+        with self.assertRaisesRegex(
+            ValueError, r"Invalid number of arguments in matrix constructor, expected 6 elements, got 3$"
+        ):
+            mat23f(np.zeros((3, 2), dtype=np.float32))
 
     def test_dtype_from_numpy(self):
         def test_conversions(np_type, warp_type):

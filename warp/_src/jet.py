@@ -444,7 +444,11 @@ def _make_jet_space(width: int, dtype):
 
     @wp.func
     def jet_sqrt(x: JetScalar) -> JetScalar:
+        # Like native sqrt(), the derivative at x == 0 is zero rather than infinite. Only
+        # an exact zero is special: a negative argument still gives NaN, as in native.
         s = wp.sqrt(x.value)
+        if s == dtype(0.0):
+            return JetScalar(s, Grad())
         return _lift1(s, dtype(0.5) / s, x)
 
     @wp.func
@@ -1605,7 +1609,7 @@ def _make_jet_space(width: int, dtype):
 
     @wp.func
     def jet_cbrt(x: JetScalar) -> JetScalar:
-        # Infinite slope at zero, as for sqrt.
+        # Infinite slope at zero, as for native cbrt().
         c = wp.cbrt(x.value)
         return _lift1(c, dtype(1.0) / (dtype(3.0) * c * c), x)
 
@@ -3248,10 +3252,15 @@ def _make_jet_space2(width: int, dtype):
 
     @wp.func
     def jet_sqrt(x: Jet2Scalar) -> Jet2Scalar:
+        # Like native sqrt(), the derivative at x == 0 is zero rather than infinite, and
+        # the Hessian, which is undefined there, is taken as zero too. A negative argument
+        # still gives NaN, as in native.
+        s = wp.sqrt(x.value)
+        if s == dtype(0.0):
+            return Jet2Scalar(s, Grad(), Hess())
         # The second derivative -1 / (4 s**3) overflows for small arguments even when its
         # contraction with the gradient is representable, so scale the gradient by 1 / s
         # first: f'' g g^T = -(1 / (4 s)) (g / s) (g / s)^T.
-        s = wp.sqrt(x.value)
         fp = dtype(0.5) / s
         g = x.grad / s
         return Jet2Scalar(s, fp * x.grad, fp * x.hess - (dtype(0.25) / s) * wp.outer(g, g))

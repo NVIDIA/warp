@@ -2290,6 +2290,18 @@ class TestCodeGen(unittest.TestCase):
 
         self.assertEqual(directive, '#line 1 "C:/warp/kernels/example.py"')
 
+    def test_line_directive_is_cached_per_file_and_line(self):
+        """Verify statements of one source line share a directive string, and other lines and files get their own."""
+        first = self._make_adjoint_with_filename("/warp/kernels/first.py")
+        second = self._make_adjoint_with_filename("/warp/kernels/second.py")
+
+        directive = first.get_line_directive("int x;", 0)
+
+        self.assertEqual(directive, '#line 1 "/warp/kernels/first.py"')
+        self.assertIs(first.get_line_directive("int y;", 0), directive)
+        self.assertEqual(second.get_line_directive("int x;", 0), '#line 1 "/warp/kernels/second.py"')
+        self.assertEqual(first.get_line_directive("int x;", 1), '#line 2 "/warp/kernels/first.py"')
+
     def test_extract_function_source_slow_path_when_fast_returns_none(self):
         """Verify source extraction falls back when the fast path returns ``None``.
 

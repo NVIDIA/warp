@@ -84,6 +84,7 @@ extensions = [
     # Local extensions, from `docs/_ext`.
     "wp_function_tags",  # Renders the property tags and source links of Warp functions.
     "wp_doctest_shard",  # Runs selected doctest documents in isolated subprocess shards.
+    "wp_signature_notation",  # Links the notation in Warp function signatures to its documentation.
 ]
 
 # Generate targets for Markdown headings through level 2 so standard fragment
@@ -101,11 +102,9 @@ nitpick_ignore_regex = [
     (r"py:class", r"(warp\.|wp\.)?(Scalar|Int|Float|DeviceLike)"),
     # numpy.typing aliases used in annotations but imported only under TYPE_CHECKING
     (r"py:class", r"npt\.ArrayLike"),
-    # Internal meta-types used in builtin function signatures (not exported)
-    (
-        r"py:class",
-        r"(Vector|Quaternion|Matrix|Array|Transformation|Tile|TileStack|IndexedArray|IndexedFabricArray|FabricArray|Shape|DType|Any)",
-    ),
+    # Notation names in API Reference annotations outside Warp function signatures, which
+    # `wp_signature_notation` doesn't resolve
+    (r"py:class", r"(Array|Vector|Shape|DType)"),
     # Private codegen query subtypes — visible in Sphinx RST (generated from Python source)
     # but not in __init__.pyi (rewritten by export_stubs) or the public API.
     (r"py:class", r"(_BvhQueryAabb|_BvhQueryRay|_BvhQueryCapsule|_BvhQuerySphere|_MeshQuerySphere)"),

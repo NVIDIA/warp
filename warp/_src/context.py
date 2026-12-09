@@ -11415,6 +11415,27 @@ def _build_cpu_args_structs(kernel, hooks, params, adjoint):
     return args, adj_args
 
 
+def _launch_cpu_kernel_apic(kernel, hooks, params, adjoint, bounds, apic_info) -> None:
+    """Pass a CPU launch to ``wp_cpu_launch_kernel()`` with its APIC launch info.
+
+    While this thread records a capture, native code records the launch without
+    running it, so it needs neither the argument structs nor the entry point.
+    """
+    if runtime.core.wp_apic_get_recording_state():
+        runtime.core.wp_cpu_launch_kernel(None, ctypes.byref(bounds), None, None, ctypes.byref(apic_info))
+        return
+
+    args_struct, adj_args_struct = _build_cpu_args_structs(kernel, hooks, params, adjoint)
+    func = hooks.backward if adjoint else hooks.forward
+    runtime.core.wp_cpu_launch_kernel(
+        ctypes.cast(func, ctypes.c_void_p),
+        ctypes.byref(bounds),
+        ctypes.byref(args_struct) if args_struct is not None else None,
+        ctypes.byref(adj_args_struct) if adj_args_struct is not None else None,
+        ctypes.byref(apic_info),
+    )
+
+
 # invoke a CPU kernel by passing the parameters as a ctypes structure
 def invoke(kernel, hooks, params: Sequence[Any], adjoint: bool):
     # Build cache key from parameter types
@@ -11811,7 +11832,6 @@ class Launch:
         apic_capture = runtime._apic_capture
         if runtime._apic_graph is not None:
             runtime._apic_graph._retain_module_exec(self.module_exec)
-        args_struct, adj_args_struct = _build_cpu_args_structs(self.kernel, self.hooks, self.params, self.adjoint)
         apic_info = apic_capture.build_launch_info(
             self.kernel,
             self.module_exec,
@@ -11821,23 +11841,7 @@ class Launch:
             self.adjoint,
             adj_args=self.adj_args if self.adjoint else None,
         )
-        func = self.hooks.backward if self.adjoint else self.hooks.forward
-        key_str = self.module_exec.get_kernel_mangled_name(self.kernel)
-        module_hash_str = apic_capture._hash_to_str(self.module_exec.module_hash)
-        runtime.core.wp_apic_register_cpu_kernel(
-            apic_capture.apic_state,
-            key_str.encode("utf-8"),
-            module_hash_str.encode("utf-8"),
-            ctypes.cast(self.hooks.forward, ctypes.c_void_p) if self.hooks.forward else None,
-            ctypes.cast(self.hooks.backward, ctypes.c_void_p) if self.hooks.backward else None,
-        )
-        runtime.core.wp_cpu_launch_kernel(
-            ctypes.cast(func, ctypes.c_void_p),
-            ctypes.byref(self.bounds),
-            ctypes.byref(args_struct) if args_struct is not None else None,
-            ctypes.byref(adj_args_struct) if adj_args_struct is not None else None,
-            ctypes.byref(apic_info),
-        )
+        _launch_cpu_kernel_apic(self.kernel, self.hooks, self.params, self.adjoint, self.bounds, apic_info)
 
     def launch(self, stream: Stream | None = None) -> None:
         """Launch the kernel.
@@ -12363,8 +12367,7 @@ def launch(
                 # APICCPUKernel) stays alive until the graph is destroyed.
                 if runtime._apic_graph is not None:
                     runtime._apic_graph._retain_module_exec(module_exec)
-                # Build ArgsStruct and route through C++ for execution + recording
-                args_struct, adj_args_struct = _build_cpu_args_structs(kernel, hooks, params, adjoint)
+                # Route through C++, which records the launch on the capturing thread
                 apic_info = apic_capture.build_launch_info(
                     kernel,
                     module_exec,
@@ -12374,24 +12377,7 @@ def launch(
                     adjoint,
                     adj_args=adj_args if adjoint else None,
                 )
-                func = hooks.backward if adjoint else hooks.forward
-                # Register kernel function pointer for byte-stream replay
-                key_str = module_exec.get_kernel_mangled_name(kernel)
-                module_hash_str = apic_capture._hash_to_str(module_exec.module_hash)
-                runtime.core.wp_apic_register_cpu_kernel(
-                    apic_capture.apic_state,
-                    key_str.encode("utf-8"),
-                    module_hash_str.encode("utf-8"),
-                    ctypes.cast(hooks.forward, ctypes.c_void_p) if hooks.forward else None,
-                    ctypes.cast(hooks.backward, ctypes.c_void_p) if hooks.backward else None,
-                )
-                runtime.core.wp_cpu_launch_kernel(
-                    ctypes.cast(func, ctypes.c_void_p),
-                    ctypes.byref(bounds),
-                    ctypes.byref(args_struct) if args_struct is not None else None,
-                    ctypes.byref(adj_args_struct) if adj_args_struct is not None else None,
-                    ctypes.byref(apic_info),
-                )
+                _launch_cpu_kernel_apic(kernel, hooks, params, adjoint, bounds, apic_info)
             elif block_dim > 1:
                 invoke_cpu_blocks(kernel, hooks, params, adjoint)
             else:

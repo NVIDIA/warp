@@ -275,6 +275,105 @@ def test_bvh_query_ray(test, device):
     test_bvh(test, "ray", device)
 
 
+@wp.kernel
+def mesh_winding_number_signs(mesh_id: wp.uint64, points: wp.array[wp.vec3], signs: wp.array[float]):
+    i = wp.tid()
+    query = wp.mesh_query_point_sign_winding_number(mesh_id, points[i], 1.0e6)
+    signs[i] = query.sign
+
+
+@wp.kernel
+def count_mesh_aabb_hits(mesh_id: wp.uint64, lower: wp.vec3, upper: wp.vec3, hit_counts: wp.array[int]):
+    query = wp.mesh_query_aabb(mesh_id, lower, upper)
+    face = int(0)
+
+    while wp.mesh_query_aabb_next(query, face):
+        wp.atomic_add(hit_counts, face, 1)
+
+
+# Unit cube with outward-facing triangles; each group holds three of its sides.
+CUBE_POINTS = np.array(
+    [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], dtype=np.float32
+)
+CUBE_FACES = np.array(
+    [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [3, 7, 6],
+        [3, 6, 2],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
+    ],
+    dtype=np.int32,
+)
+CUBE_GROUPS = np.repeat(np.arange(2, dtype=np.int32), 6)
+
+
+def grouped_cube_constructors(device):
+    return ("sah", "median") if device.is_cpu else ("sah", "median", "lbvh")
+
+
+def test_grouped_mesh_winding_number_sign(test, device):
+    points = wp.array([[0.5, 0.5, 0.5], [2.0, 0.5, 0.5]], dtype=wp.vec3, device=device)
+
+    for constructor in grouped_cube_constructors(device):
+        with test.subTest(constructor=constructor):
+            mesh = wp.Mesh(
+                wp.array(CUBE_POINTS, dtype=wp.vec3, device=device),
+                wp.array(CUBE_FACES.ravel(), dtype=int, device=device),
+                support_winding_number=True,
+                bvh_constructor=constructor,
+                bvh_leaf_size=1,
+                groups=wp.array(CUBE_GROUPS, dtype=int, device=device),
+            )
+            signs = wp.zeros(2, dtype=float, device=device)
+            wp.launch(mesh_winding_number_signs, dim=2, inputs=[mesh.id, points, signs], device=device)
+            signs = signs.numpy()
+
+            test.assertEqual(signs[0], -1.0)
+            test.assertEqual(signs[1], 1.0)
+
+
+def test_grouped_mesh_refit_with_winding_number(test, device):
+    offset = np.array([10.0, 0.0, 0.0], dtype=np.float32)
+
+    for constructor in grouped_cube_constructors(device):
+        with test.subTest(constructor=constructor):
+            mesh = wp.Mesh(
+                wp.array(CUBE_POINTS, dtype=wp.vec3, device=device),
+                wp.array(CUBE_FACES.ravel(), dtype=int, device=device),
+                support_winding_number=True,
+                bvh_constructor=constructor,
+                bvh_leaf_size=1,
+                groups=wp.array(CUBE_GROUPS, dtype=int, device=device),
+            )
+            mesh.points.assign(CUBE_POINTS + offset)
+            mesh.refit()
+
+            hit_counts = wp.zeros(len(CUBE_FACES), dtype=int, device=device)
+            wp.launch(
+                count_mesh_aabb_hits,
+                dim=1,
+                inputs=[mesh.id, wp.vec3(offset - 0.25), wp.vec3(offset + 1.25), hit_counts],
+                device=device,
+            )
+            assert_np_equal(hit_counts.numpy(), np.ones(len(CUBE_FACES), dtype=int))
+
+            points = wp.array([offset + 0.5, offset + np.array([2.0, 0.5, 0.5])], dtype=wp.vec3, device=device)
+            signs = wp.zeros(2, dtype=float, device=device)
+            wp.launch(mesh_winding_number_signs, dim=2, inputs=[mesh.id, points, signs], device=device)
+            signs = signs.numpy()
+
+            test.assertEqual(signs[0], -1.0)
+            test.assertEqual(signs[1], 1.0)
+
+
 def test_heterogeneous_group_sizes(test, device):
     rng = np.random.default_rng(123)
 
@@ -668,6 +767,15 @@ add_function_test(TestGroupedBvh, "test_grouped_bvh_ray", test_bvh_query_ray, de
 add_function_test(TestGroupedBvh, "test_grouped_ray_hits_single_bound", test_ray_hits_single_bound, devices=devices)
 add_function_test(TestGroupedBvh, "test_heterogeneous_group_sizes", test_heterogeneous_group_sizes, devices=devices)
 add_function_test(TestGroupedBvh, "test_sparse_group_root_isolation", test_sparse_group_root_isolation, devices=devices)
+add_function_test(
+    TestGroupedBvh, "test_grouped_mesh_winding_number_sign", test_grouped_mesh_winding_number_sign, devices=devices
+)
+add_function_test(
+    TestGroupedBvh,
+    "test_grouped_mesh_refit_with_winding_number",
+    test_grouped_mesh_refit_with_winding_number,
+    devices=devices,
+)
 
 add_function_test(
     TestGroupedBvh,

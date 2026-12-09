@@ -2026,7 +2026,10 @@ def asin(x: Float) -> Float:
     ...
 
 def sqrt(x: Float) -> Float:
-    """Compute the square root of ``x``, where ``x`` is positive."""
+    """Compute the square root of ``x``, where ``x`` is nonnegative.
+
+    The derivative is infinite at ``x == 0``. Warp uses a zero gradient there instead,
+    both in reverse mode and in forward-mode jets (:func:`warp.JetSpace`)."""
     ...
 
 def cbrt(x: Float) -> Float:

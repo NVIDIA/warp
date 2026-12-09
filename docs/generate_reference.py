@@ -585,6 +585,12 @@ def write_module_page(
     lines.append(f".. currentmodule:: {current_module}")
     lines.append("")
 
+    if name == BUILTINS_MODULE:
+        # The pages that the notation in Warp function signatures links to. They're lookup
+        # targets, not pages to browse: the Language Reference toctree in `index.rst` omits
+        # `:includehidden:`, so this hidden toctree keeps them out of the sidebar.
+        lines.extend((".. toctree::", "   :hidden:", "   :glob:", "", "   signature_notation/*", ""))
+
     if submodules:
         # Separate submodules into auto-available and explicit-import categories.
         # A submodule is auto-available if it's imported in the parent module's namespace.
@@ -687,7 +693,8 @@ def run():
     output_language_dir = OUTPUT_DIR / BUILTINS_REF_DIR
 
     shutil.rmtree(output_api_dir, ignore_errors=True)
-    shutil.rmtree(output_language_dir, ignore_errors=True)
+    # Keep the hand-written pages next to the generated ones, such as `signature_notation/`.
+    shutil.rmtree(output_language_dir / TOCTREE_DIR, ignore_errors=True)
 
     # First pass: collect all modules that will be documented and their symbols.
     symbols_per_module = {}

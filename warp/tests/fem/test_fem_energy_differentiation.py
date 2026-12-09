@@ -53,6 +53,14 @@ def vector_gradient_energy(s: fem.Sample, u: fem.Field):
 
 
 @fem.integrand
+def scalar_gradient_energy(s: fem.Sample, u: fem.Field):
+    gradient = fem.grad(u, s)
+    squared = wp.dot(gradient, gradient)
+    value = u(s)
+    return 0.5 * squared + 0.25 * squared * squared + value * value * value / 3.0
+
+
+@fem.integrand
 def vector_gradient_form(s: fem.Sample, u: fem.Field, v: fem.Field):
     gradient = fem.grad(u, s)
     return (1.0 + wp.ddot(gradient, gradient)) * wp.ddot(gradient, fem.grad(v, s))
@@ -519,6 +527,43 @@ class _EnergyDifferentiationCases:
                         assembly=assembly,
                     )
                     np.testing.assert_allclose(_dense(tangent), _dense(expected_tangent), rtol=1.0e-5, atol=1.0e-6)
+
+    def test_matrix_free_tangent(self):
+        """Matrix-free tangents match the dispatched sparse tangent for each differentiation method."""
+        geometry = fem.Grid2D(res=wp.vec2i(3))
+        domain = fem.Cells(geometry=geometry)
+        space = fem.make_polynomial_space(geometry, degree=2)
+        current = space.make_field()
+        rng = np.random.default_rng(0)
+        current.dof_values = rng.uniform(-0.5, 0.5, size=space.node_count()).astype(np.float32)
+        test = fem.make_test(space, domain=domain)
+        trial = fem.make_trial(space, domain=domain)
+        binding = fem.bind(current, test=test, trial=trial)
+
+        x = wp.array(rng.uniform(-1.0, 1.0, size=space.node_count()).astype(np.float32))
+        # CUDA 12 toolkits miscompile the finite-difference dispatch integrand kernel, which then reads out of bounds
+        methods = ["jets"] if _has_old_nvrtc() else ["finite_difference", "jets", "reverse_over_forward"]
+        for differentiation in methods:
+            with self.subTest(differentiation=differentiation):
+                options = self.fd_options if differentiation == "finite_difference" else None
+                expected = fem.integrate(
+                    scalar_gradient_energy,
+                    fields={"u": binding},
+                    differentiation=differentiation,
+                    differentiation_options=options,
+                    assembly="dispatch",
+                )
+                operator = fem.integrate(
+                    scalar_gradient_energy,
+                    fields={"u": binding},
+                    differentiation=differentiation,
+                    differentiation_options=options,
+                    assembly="matrix_free",
+                )
+                y = wp.zeros_like(x)
+                operator.matvec(x, y, y, 1.0, 0.0)
+                np.testing.assert_allclose(y.numpy(), _dense(expected) @ x.numpy(), rtol=1.0e-4, atol=1.0e-5)
+                self.assertTrue(np.any(y.numpy()))
 
     def test_reverse_over_forward(self):
         if _has_old_nvrtc():
