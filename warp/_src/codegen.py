@@ -7547,8 +7547,15 @@ class Adjoint:
                 adj._syntax = shared.syntax
         return adj._syntax
 
-    def get_references(adj) -> tuple[dict[str, Any], dict[Any, Any], dict[warp._src.context.Function, Any]]:
-        """Traverse ``adj.tree`` for referenced constants, types, and user-defined functions.
+    def get_references(
+        adj,
+    ) -> tuple[dict[str, Any], dict[Any, Any], dict[warp._src.context.Function, Any], dict[str, Any]]:
+        """Traverse ``adj.tree`` for referenced constants, types, functions, and name bindings.
+
+        The fourth result maps each closure or global name, or dotted path, to the function,
+        ``wp.grad()`` handle, or type it denotes. The type and function results are sets, so
+        on their own they cannot tell ``op`` bound to ``f`` from ``op`` bound to ``g`` once
+        the source also names both ``f`` and ``g``.
 
         As a side effect, also sets ``adj.kernel_dim`` (the thread-grid dimension inferred from
         ``wp.tid()``) and ``adj.tid_extent_limit_candidate``. They are folded into this
@@ -7566,6 +7573,9 @@ class Adjoint:
         constants: dict[str, Any] = {}
         types: dict[Struct | type, Any] = {}
         functions: dict[warp._src.context.Function, Any] = {}
+        bindings: dict[str, Any] = {}
+        arg_names = adj.arg_types
+        warp_roots: dict[str, bool] = {}  # per root name of a dotted path, whether it is the Warp namespace
         max_dim = 0  # thread-grid dimension, inferred from wp.tid() unpack arity
         assignment_call_dims = syntax.assignment_call_dims
         if local_variables.isdisjoint(syntax.assignment_call_name_ids):
@@ -7590,11 +7600,23 @@ class Adjoint:
                 obj = adj.resolve_external_reference(node.id)
                 if warp._src.types.is_value(obj):
                     constants[node.id] = obj
+                elif obj is not None and node.id not in arg_names and _is_code_binding(obj):
+                    # a parameter shadows a global of the same name
+                    bindings[node.id] = obj
 
             elif isinstance(node, ast.Attribute):
                 obj, path = adj.resolve_static_expression(node, eval_types=False)
                 if warp._src.types.is_value(obj):
                     constants[".".join(path)] = obj
+                elif obj is not None:
+                    # A path through the Warp namespace, such as ``wp.vec3`` or ``wp.sin``, denotes
+                    # the same object wherever it is written, so only other roots need recording.
+                    root = path[0]
+                    in_warp = warp_roots.get(root)
+                    if in_warp is None:
+                        in_warp = warp_roots[root] = adj.resolve_external_reference(root) is warp
+                    if not in_warp and _is_code_binding(obj):
+                        bindings[".".join(path)] = obj
 
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in local_variables:
@@ -7650,7 +7672,18 @@ class Adjoint:
         # aliases or transformer-generated calls, and only launch extents above
         # the coordinate limit pay for metadata-only code generation.
         adj.tid_extent_limit_candidate = _TID_MAX_EXTENT
-        return constants, types, functions
+        return constants, types, functions, bindings
+
+
+def _is_code_binding(obj) -> bool:
+    """Return whether ``obj`` is a function, a ``wp.grad()`` handle, or a type.
+
+    Generated code depends on which of these a closure or global name denotes, so
+    module hashing records the name together with the object.
+    """
+    if isinstance(obj, (warp._src.context.Function, warp._src.context.GradWrapper, Struct)):
+        return True
+    return isinstance(obj, type) and (warp._src.types.type_is_value(obj) or warp._src.types.is_native_type(obj))
 
 
 def _builtin_affects_module_hash(func) -> bool:

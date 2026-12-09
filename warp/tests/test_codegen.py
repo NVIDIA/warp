@@ -2018,6 +2018,10 @@ def _scan_apply(f: wp.Function, x: float):
     return f(x)
 
 
+# A global function with the name of a kernel parameter, to check that the parameter shadows it.
+_scan_apply_shadow = _scan_apply
+
+
 class TestCodeGen(unittest.TestCase):
     def _codegen_cuda_source(self, kernel):
         module = kernel.module
@@ -2542,7 +2546,7 @@ class TestCodeGen(unittest.TestCase):
                 function_triple.function_external_module_triple_it, 1.0
             )
 
-        _, _, functions = codegen.Adjoint(apply_kernel).get_references()
+        _, _, functions, _ = codegen.Adjoint(apply_kernel).get_references()
 
         self.assertIn(function_double.function_external_module_double_it, functions)
         self.assertIn(function_triple.function_external_module_triple_it, functions)
@@ -2559,6 +2563,42 @@ class TestCodeGen(unittest.TestCase):
         references = apply_kernel.module.references
         self.assertIn(function_double.function_external_module_double_it.module, references)
         self.assertIn(function_triple.function_external_module_triple_it.module, references)
+
+    def test_dependency_scan_resolves_functions_named_outside_calls(self):
+        """Depend on the modules of functions that a kernel wraps in a handle or passes through a local."""
+
+        @wp.kernel(module="unique")
+        def handle_kernel(out: wp.array[float]):
+            handle = wp.grad(function_double.function_external_module_double_it)
+            apply = _scan_apply
+            out[0] = handle(1.0) + apply(function_triple.function_external_module_triple_it, 1.0)
+
+        references = handle_kernel.module.references
+        self.assertIn(function_double.function_external_module_double_it.module, references)
+        self.assertIn(function_triple.function_external_module_triple_it.module, references)
+
+    def test_reference_scan_records_what_names_denote(self):
+        """Record the function, handle, or type that each closure or global name denotes, but not parameters."""
+        captured_handle = wp.grad(_scan_apply)
+        captured_type = wp.vec3d
+
+        def binding_kernel(out: wp.array[float], _scan_apply_shadow: float):
+            a = captured_type(1.0)
+            out[0] = captured_handle(function_double.function_external_module_double_it, 1.0) + float(wp.length(a))
+            out[1] = _scan_apply_shadow
+
+        bindings = codegen.Adjoint(binding_kernel).get_references()[3]
+
+        self.assertIs(bindings["captured_handle"], captured_handle)
+        self.assertIs(bindings["captured_type"], wp.vec3d)
+        self.assertIs(
+            bindings["function_double.function_external_module_double_it"],
+            function_double.function_external_module_double_it,
+        )
+        # A parameter shadows the global function of the same name.
+        self.assertNotIn("_scan_apply_shadow", bindings)
+        # A path through the Warp namespace denotes the same object wherever it is written.
+        self.assertNotIn("wp.length", bindings)
 
     def test_namespaced_tid_call_sets_kernel_dim(self):
         namespace = types.SimpleNamespace(warp=wp)

@@ -3335,6 +3335,17 @@ class ModuleHasher:
             if ovl.inline_hint:
                 ch.update(bytes(ovl.inline_hint, "utf-8"))
 
+            # A call that omits an argument compiles its default into the caller. The default
+            # can be captured from a closure, so the source text does not determine it.
+            for name, value in ovl.defaults.items():
+                if value is not None:
+                    default_bytes = self.get_default_bytes(value)
+                    ch.update(bytes(name, "utf-8"))
+                    # The length keeps the bytes of one default, which can be any string, from
+                    # reading as the start of the next parameter.
+                    ch.update(len(default_bytes).to_bytes(8, "little"))
+                    ch.update(default_bytes)
+
         h = ch.digest()
 
         self.function_hashes[func] = h
@@ -3414,7 +3425,7 @@ class ModuleHasher:
         # dicts, custom classes) captured by closures are not included in the hash.
         # Users should wrap such values with wp.static() to make them visible.
         # find referenced constants, types, and functions
-        constants, types, functions = adj.get_references()
+        constants, types, functions, bindings = adj.get_references()
 
         # hash referenced constants
         for name, value in constants.items():
@@ -3444,7 +3455,41 @@ class ModuleHasher:
                 else:
                     ch.update(self.hash_function(f))
 
+        # hash which function, wp.grad() handle, or type each closure or global name denotes
+        for name, obj in bindings.items():
+            ch.update(bytes(name, "utf-8"))
+            ch.update(self.get_binding_bytes(obj))
+
         return ch.digest()
+
+    def get_binding_bytes(self, obj) -> bytes:
+        """Identify the function, ``wp.grad()`` handle, or type that a name denotes."""
+        if isinstance(obj, GradWrapper):
+            return b"grad:" + self.get_binding_bytes(obj.func)
+        if isinstance(obj, Function):
+            if obj.is_builtin():
+                return self.hash_builtin_function(obj)
+            if obj in self.functions_in_progress:
+                # a recursive reference; the function's own hash covers its body
+                return bytes(obj.key, "utf-8")
+            return self.hash_function(obj)
+        return bytes(warp._src.types.get_type_code(obj), "utf-8")
+
+    def get_default_bytes(self, value) -> bytes:
+        """Identify the default value of a function parameter."""
+        if warp._src.codegen._is_code_binding(value):
+            return self.get_binding_bytes(value)
+        if warp._src.types.is_value(value) or warp._src.types.is_struct(value):
+            return self.get_constant_bytes(value)
+        if type(value) is str:
+            # A call that omits the argument compiles the string in as a literal.
+            return b"str:" + value.encode("unicode-escape")
+        # Not a value that a call can compile in: a call that omits the argument fails during
+        # code generation, and one that passes it never reads the default. Name the type only.
+        # ``repr()`` would run user code that can raise, and can embed an address that changes
+        # between processes.
+        value_type = type(value)
+        return f"{value_type.__module__}.{value_type.__qualname__}".encode()
 
     def get_constant_bytes(self, value) -> bytes:
         """Identify a captured constant by its Warp type and stored value."""
@@ -4646,12 +4691,15 @@ class Module:
         syntax = adj.syntax()
         local_variables = syntax.assigned_name_ids
 
-        # scan for function calls and kernel-local function bindings. ``reference_nodes`` shares
-        # a single AST traversal with Adjoint.get_references; it also yields Name/Attribute
-        # nodes, which this dependency scan ignores.
+        # scan for function calls and for the functions that names denote. ``reference_nodes``
+        # shares a single AST traversal with Adjoint.get_references.
         call_funcs = {}
+        resolved_names = set()
+        arg_names = adj.arg_types
+        warp_roots = {}  # per root name of a dotted path, whether it is the Warp namespace
         for node, key in zip(syntax.reference_nodes, syntax.reference_keys, strict=True):
-            if type(node) is ast.Call:
+            node_type = type(node)
+            if node_type is ast.Call:
                 if isinstance(node.func, ast.Name) and node.func.id in local_variables:
                     continue
                 try:
@@ -4679,22 +4727,40 @@ class Module:
                     # and that's ok too (not an external reference).
                     pass
 
-            elif type(node) is ast.Assign:
-                # A function bound to a kernel-local (`f = mod.func`) or to several locals via
-                # tuple unpacking (`f, g = mod.a, mod.b`) is later called through the local(s),
-                # so the ast.Call above resolves to the local rather than to the function.
-                # Resolve each right-hand side here so the dependency on the bound function's
-                # module is still registered, mirroring Adjoint.get_references. Without this,
-                # reloading the bound function's module would not unload the dependent kernel
-                # and a stale executable could be reused.
-                rhs_nodes = node.value.elts if isinstance(node.value, ast.Tuple) else [node.value]
-                for rhs_node in rhs_nodes:
-                    try:
-                        rhs_func, _ = adj.resolve_static_expression(rhs_node, eval_types=False)
-                        if isinstance(rhs_func, warp._src.context.Function) and rhs_func.module is not None:
-                            add_ref(rhs_func.module)
-                    except Exception:
-                        pass
+            elif node_type is ast.Name or node_type is ast.Attribute:
+                # A function can be referenced without being called by name: bound to a local
+                # (``f = mod.func``), wrapped in a handle (``g = wp.grad(f)``), or passed as an
+                # argument of a call through such a local (``g(op, x)``). Resolve every closure
+                # or global name so the dependency on the function's module is registered, as
+                # Adjoint.get_references does for the module hash. Without this, reloading that
+                # module would not unload the dependent kernel and a stale executable could be
+                # reused.
+                if key is None or key in resolved_names or key in call_funcs:
+                    # not a dotted name, seen before, or a callee that the branch above resolved
+                    continue
+                resolved_names.add(key)
+                root, _, rest = key.partition(".")
+                if root in local_variables or root in arg_names:
+                    continue
+                try:
+                    if node_type is ast.Name:
+                        obj = adj.resolve_external_reference(key)
+                    else:
+                        in_warp = warp_roots.get(root)
+                        if in_warp is None:
+                            in_warp = warp_roots[root] = adj.resolve_external_reference(root) is warp
+                        if in_warp and "." not in rest:
+                            # most dotted names are built-ins and types of the Warp namespace
+                            obj = getattr(warp, rest, None)
+                        else:
+                            obj, _ = adj.resolve_static_expression(node, eval_types=False)
+                    if isinstance(obj, GradWrapper):
+                        obj = obj.func
+                    if isinstance(obj, Function) and obj.module is not None:
+                        add_ref(obj.module)
+                except Exception:
+                    # as above: the name may not be defined yet
+                    pass
 
         # scan for structs
         for arg in adj.args:

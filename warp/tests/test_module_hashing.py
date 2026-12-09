@@ -414,7 +414,61 @@ class TestModuleHasherKernelOptions(unittest.TestCase):
         self.assertEqual(make(32).module.hash_module(), make(32).module.hash_module())
 
 
+@wp.struct
+class _HashedOne:
+    x: float
+
+
+@wp.struct
+class _HashedTwo:
+    x: float
+    y: float
+
+
+@wp.func
+def _hashed_field_count(s: _HashedOne):
+    return 1.0
+
+
+@wp.func
+def _hashed_field_count(s: _HashedTwo):
+    return 2.0
+
+
 class TestModuleHashing(unittest.TestCase):
+    def test_captured_type_specialization_cache(self):
+        """Recompile a kernel when a captured type changes, also when the kernel names every candidate."""
+
+        def make_scalar_kernel(scalar_type):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[wp.float64]):
+                a = wp.float32(1.0)
+                b = wp.float64(1.0)
+                third = scalar_type(1.0) / scalar_type(3.0)
+                out[0] = wp.float64(third) + wp.float64(0.0) * (wp.float64(a) + b)
+
+            return evaluate
+
+        def make_struct_kernel(struct_type):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[wp.float64]):
+                a = _HashedOne()
+                b = _HashedTwo()
+                s = struct_type()
+                out[0] = wp.float64(_hashed_field_count(s) + 0.0 * (_hashed_field_count(a) + _hashed_field_count(b)))
+
+            return evaluate
+
+        out = wp.empty(1, dtype=wp.float64, device="cpu")
+        for make, captured, expected_values in (
+            (make_scalar_kernel, (wp.float32, wp.float64), (float(np.float32(1.0) / np.float32(3.0)), 1.0 / 3.0)),
+            (make_struct_kernel, (_HashedOne, _HashedTwo), (1.0, 2.0)),
+        ):
+            for value, expected in zip(captured, expected_values, strict=True):
+                with self.subTest(kernel=make.__name__, captured=value):
+                    wp.launch(make(value), dim=1, inputs=[out], device="cpu")
+                    np.testing.assert_array_equal(out.numpy(), [expected])
+
     def test_builtin_adjoint_dispatch_affects_module_hash(self):
         """Changes to a native adjoint call must invalidate cached kernels."""
 
