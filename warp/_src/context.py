@@ -4777,12 +4777,15 @@ class Module:
             return
 
         options = self.resolve_options(warp.config, block_dim=block_dim)
-        self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
-        self.resolved_options[block_dim] = options
-        if self.hashers[block_dim].hash != hasher.hash:
-            # remove in place, so a failure recorded concurrently for another variant is kept
+        new_hasher = ModuleHasher(self._get_live_kernels(), options)
+        if new_hasher.hash != hasher.hash:
+            # Retire the old failures before publishing the new hasher: a load that sees the new
+            # hasher skips this refresh and must not find them. Remove them in place, so a failure
+            # recorded concurrently for another variant is kept.
             for key in [key for key in list(self.failed_builds) if key[1] == block_dim]:
                 self.failed_builds.pop(key, None)
+        self.resolved_options[block_dim] = options
+        self.hashers[block_dim] = new_hasher
 
     def _cache_kernel_tid_extent_limit(self, kernel: Kernel, block_dim: int) -> None:
         """Cache exact ``wp.tid()`` metadata from the kernel's latest build."""
@@ -5133,11 +5136,16 @@ class Module:
         # successful build has to mean every kernel in it built; dropping the
         # failing kernel and continuing would leave the module claiming
         # kernels its binary does not contain.
-        try:
-            source_str, source_code_ext, meta, ltoir_values, fatbin_values = self._run_codegen(options, is_cpu)
-        except Exception as e:
-            self._record_build_failure(device, is_cpu, active_block_dim, e)
-            raise
+        #
+        # The failure is recorded before the codegen lock is released, so a concurrent
+        # _rehash_call_bound_to_none() cannot retire it first and leave it recorded for content
+        # that has since changed.
+        with _codegen_lock:
+            try:
+                source_str, source_code_ext, meta, ltoir_values, fatbin_values = self._run_codegen(options, is_cpu)
+            except Exception as e:
+                self._record_build_failure(device, is_cpu, active_block_dim, e)
+                raise
 
         meta_path = os.path.join(output_dir, self._get_meta_name(block_dim=active_block_dim))
 

@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import textwrap
+import threading
 import types
 import unittest
 import weakref
@@ -1137,6 +1138,44 @@ def test_call_bound_to_none_rebound_before_launch(test, device):
     kernel, _ = make_kernel_calling_none_bound_sin()
     with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
         wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+
+def test_call_bound_to_none_failure_not_recorded_after_rehash(test, device):
+    """Verify that a build failure under a None binding does not outlive a rehash for a new binding."""
+    kernel, bind = make_kernel_calling_none_bound_sin()
+    out = wp.zeros(1, dtype=float, device=device)
+    module = kernel.module
+    block_dim = 1 if device.is_cpu else module.options["block_dim"]
+
+    # pause the failing build just before it records its failure
+    failing, resume = threading.Event(), threading.Event()
+    record_build_failure = module._record_build_failure
+
+    def paused_record_build_failure(*args):
+        failing.set()
+        resume.wait()
+        record_build_failure(*args)
+
+    def launch():
+        with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+            wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+    with mock.patch.object(module, "_record_build_failure", paused_record_build_failure):
+        builder = threading.Thread(target=launch)
+        builder.start()
+        test.assertTrue(failing.wait(timeout=60.0))
+
+        # rebind and refresh the hash, as a load on another device would, while the failure is pending
+        bind()
+        refresher = threading.Thread(target=module._rehash_call_bound_to_none, args=(block_dim,))
+        refresher.start()
+        refresher.join(timeout=0.5)
+        resume.set()
+        builder.join()
+        refresher.join()
+
+    wp.launch(kernel, dim=1, outputs=[out], device=device)
+    test.assertEqual(out.numpy()[0], 11.0)
 
 
 def test_range_bound_to_none(test, device):
@@ -3306,6 +3345,12 @@ add_function_test(
     test_call_bound_to_none_rebound_before_launch,
     devices=devices,
     enable_cpu_blocks=True,
+)
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_failure_not_recorded_after_rehash",
+    test_call_bound_to_none_failure_not_recorded_after_rehash,
+    devices=devices,
 )
 add_function_test(TestCodeGen, "test_range_bound_to_none", test_range_bound_to_none, devices=devices)
 add_kernel_test(TestCodeGen, name="test_while_condition_eval", kernel=test_while_condition_eval, dim=1, devices=devices)
