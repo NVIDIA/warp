@@ -2235,7 +2235,7 @@ class Adjoint:
         # This is a list (not a dict) because the same source expression can evaluate to
         # different values across loop iterations — e.g. wp.static(values[i]) always has
         # key "values[i]" but a different value per iteration.
-        adj.deferred_static_expressions: list[tuple[str, Any]] = []
+        adj.deferred_static_expressions: list[tuple[ast.Call, str, Any]] = []
 
         # Feature-specific deterministic lowering state.  Keep its policy and
         # helper metadata behind a small integration object so the core codegen
@@ -2479,6 +2479,7 @@ class Adjoint:
 
         # recorded at call sites for ModuleBuilder's post-build propagation passes
         adj.called_user_functions = {}
+        adj.called_user_grad_functions = None
 
         # Exact launch metadata derived from calls reached by this build.
         adj.uses_tid = False
@@ -3601,6 +3602,9 @@ class Adjoint:
 
         # Ensure the function is built so its adjoint code exists.
         if not func.is_builtin():
+            if adj.called_user_grad_functions is None:
+                adj.called_user_grad_functions = {}
+            adj.called_user_grad_functions.setdefault(func, None)
             # Force adjoint code generation for the function.
             func.adj.force_adjoint_codegen = True
             if adj.builder is not None:
@@ -5017,10 +5021,15 @@ class Adjoint:
             return adj.emit_address_of(node)
 
         if adj.is_static_expression(func):
-            # try to evaluate wp.static() expressions
-            obj, code = adj.evaluate_static_expression(node)
+            # Reuse the inputs that selected the compiled cache entry.
+            resolved = adj.builder.resolved_statics.get(adj) if adj.builder and adj.builder.resolved_statics else None
+            index = len(adj.deferred_static_expressions)
+            if resolved and index < len(resolved) and resolved[index][0] is node:
+                _, code, obj = resolved[index]
+            else:
+                obj, code = adj.evaluate_static_expression(node)
             if obj is not None:
-                adj.deferred_static_expressions.append((code, obj))
+                adj.deferred_static_expressions.append((node, code, obj))
                 if isinstance(obj, warp._src.context.Function):
                     # special handling for wp.static() evaluating to a function
                     return obj
@@ -7547,7 +7556,9 @@ class Adjoint:
                 adj._syntax = shared.syntax
         return adj._syntax
 
-    def get_references(adj) -> tuple[dict[str, Any], dict[Any, Any], dict[warp._src.context.Function, Any]]:
+    def get_references(
+        adj, *, check_unresolved_references: bool = False
+    ) -> tuple[dict[str, Any], dict[Any, Any], dict[warp._src.context.Function, Any]]:
         """Traverse ``adj.tree`` for referenced constants, types, and user-defined functions.
 
         As a side effect, also sets ``adj.kernel_dim`` (the thread-grid dimension inferred from
@@ -7555,6 +7566,7 @@ class Adjoint:
         traversal rather than walked separately because ``get_references`` already visits every
         ``Assign`` and runs for every adjoint during module hashing. The candidate is conservative;
         code generation records exact reachability before an oversized launch is rejected.
+        During unique module registration, also flag calls whose external targets are not defined yet.
         """
 
         # ``syntax.reference_nodes`` is breadth-first, not source-ordered. Collect locals
@@ -7564,7 +7576,7 @@ class Adjoint:
         local_variables = syntax.assigned_name_ids
 
         constants: dict[str, Any] = {}
-        types: dict[Struct | type, Any] = {}
+        referenced_types: dict[Struct | type, Any] = {}
         functions: dict[warp._src.context.Function, Any] = {}
         max_dim = 0  # thread-grid dimension, inferred from wp.tid() unpack arity
         assignment_call_dims = syntax.assignment_call_dims
@@ -7574,6 +7586,8 @@ class Adjoint:
             tid_aliases = resolve_reference_tid_aliases(adj, local_variables)
         tid_func = warp._src.context.builtin_functions["tid"]
         callable_arg_values = getattr(adj, "callable_arg_values", None) or {}
+        adj.has_unresolved_references = False
+        code = adj.func.__code__
         # Shared single traversal (see syntax()); resolved here at hash time. A dotted name resolves
         # to the same object throughout a scan, as the module hash assumes until code generation,
         # so each is resolved once.
@@ -7590,11 +7604,42 @@ class Adjoint:
                 obj = adj.resolve_external_reference(node.id)
                 if warp._src.types.is_value(obj):
                     constants[node.id] = obj
+                elif check_unresolved_references and obj is None:
+                    # A late-bound function may appear as a call target, an alias, or an argument.
+                    # The code object excludes synthetic names
+                    # installed by wp.static() and names that appear only in annotations.
+                    name = node.id
+                    if name in code.co_freevars or (
+                        name in code.co_names
+                        and name not in code.co_varnames
+                        and (
+                            name in adj.func.__globals__
+                            or (
+                                name not in __builtins__
+                                and not hasattr(warp, name)
+                                and name not in warp._src.context.builtin_functions
+                            )
+                        )
+                    ):
+                        adj.has_unresolved_references = True
+                        check_unresolved_references = False
 
             elif isinstance(node, ast.Attribute):
                 obj, path = adj.resolve_static_expression(node, eval_types=False)
                 if warp._src.types.is_value(obj):
                     constants[".".join(path)] = obj
+                elif check_unresolved_references and key and path[0] not in local_variables:
+                    if path[0] not in adj.arg_types and (
+                        obj is None
+                        or (
+                            isinstance(obj, types.ModuleType)
+                            and obj is not warp
+                            and not hasattr(obj, path[-1])
+                            and obj is adj.resolve_path(path[:-1])
+                        )
+                    ):
+                        adj.has_unresolved_references = True
+                        check_unresolved_references = False
 
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in local_variables:
@@ -7624,10 +7669,10 @@ class Adjoint:
                         functions[func] = None
                 elif isinstance(func, Struct):
                     # calling struct constructor
-                    types[func] = None
+                    referenced_types[func] = None
                 elif warp._src.types.type_is_value(func) or warp._src.types.is_native_type(func):
                     # calling value type constructor
-                    types[func] = None
+                    referenced_types[func] = None
 
             elif isinstance(node, ast.Assign):
                 # A function bound to a local (`f = mod.func`) or to several locals via tuple
@@ -7650,7 +7695,7 @@ class Adjoint:
         # aliases or transformer-generated calls, and only launch extents above
         # the coordinate limit pay for metadata-only code generation.
         adj.tid_extent_limit_candidate = _TID_MAX_EXTENT
-        return constants, types, functions
+        return constants, referenced_types, functions
 
 
 def _builtin_affects_module_hash(func) -> bool:
