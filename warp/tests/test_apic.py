@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 import weakref
 from functools import partial
@@ -3949,6 +3950,120 @@ def test_capture_replay_vec3_scalar_alignment(test, device):
     np.testing.assert_allclose(arr_out.numpy(), expected)
 
 
+# bfloat16 has no named composite types.
+_vec3bf16 = wp.types.vector(3, wp.bfloat16)
+_mat22bf16 = wp.types.matrix((2, 2), wp.bfloat16)
+_quatbf16 = wp.types.quaternion(wp.bfloat16)
+_transformbf16 = wp.types.transformation(wp.bfloat16)
+
+
+@wp.kernel
+def _float16_composite_params_kernel(
+    v: wp.vec3h, m: wp.mat22h, q: wp.quath, t: wp.transformh, x: wp.array[float], out: wp.array[float]
+):
+    out[0] = x[0] * float(v[0])
+    out[1] = x[1] * float(v[1])
+    out[2] = x[2] * float(v[2])
+    out[3] = x[3] * float(m[0, 0])
+    out[4] = x[4] * float(m[0, 1])
+    out[5] = x[5] * float(m[1, 0])
+    out[6] = x[6] * float(m[1, 1])
+    out[7] = x[7] * float(q[0])
+    out[8] = x[8] * float(q[1])
+    out[9] = x[9] * float(q[2])
+    out[10] = x[10] * float(q[3])
+    out[11] = x[11] * float(t[0])
+    out[12] = x[12] * float(t[1])
+    out[13] = x[13] * float(t[2])
+    out[14] = x[14] * float(t[3])
+    out[15] = x[15] * float(t[4])
+    out[16] = x[16] * float(t[5])
+    out[17] = x[17] * float(t[6])
+
+
+@wp.kernel
+def _bfloat16_composite_params_kernel(
+    v: _vec3bf16, m: _mat22bf16, q: _quatbf16, t: _transformbf16, x: wp.array[float], out: wp.array[float]
+):
+    out[0] = x[0] * float(v[0])
+    out[1] = x[1] * float(v[1])
+    out[2] = x[2] * float(v[2])
+    out[3] = x[3] * float(m[0, 0])
+    out[4] = x[4] * float(m[0, 1])
+    out[5] = x[5] * float(m[1, 0])
+    out[6] = x[6] * float(m[1, 1])
+    out[7] = x[7] * float(q[0])
+    out[8] = x[8] * float(q[1])
+    out[9] = x[9] * float(q[2])
+    out[10] = x[10] * float(q[3])
+    out[11] = x[11] * float(t[0])
+    out[12] = x[12] * float(t[1])
+    out[13] = x[13] * float(t[2])
+    out[14] = x[14] * float(t[3])
+    out[15] = x[15] * float(t[4])
+    out[16] = x[16] * float(t[5])
+    out[17] = x[17] * float(t[6])
+
+
+def _assert_half_composite_params_replay(test, device, kernel, vec3_type, mat22_type, quat_type, transform_type):
+    """Replay forward and adjoint launches that take half-precision vectors, matrices, quaternions, and transforms.
+
+    Each component holds a distinct value that both float16 and bfloat16 represent exactly, so
+    any lost, reordered, or reinterpreted byte of a recorded value changes an output.
+    """
+    v = vec3_type(0.5, -1.0, 1.5)
+    m = mat22_type(2.0, -2.5, 3.0, -3.5)
+    q = quat_type(4.0, -4.5, 5.0, -5.5)
+    t = transform_type(6.0, -6.5, 7.0, -7.5, 8.0, -8.5, 9.0)
+    components = np.array(
+        (0.5, -1.0, 1.5, 2.0, -2.5, 3.0, -3.5, 4.0, -4.5, 5.0, -5.5, 6.0, -6.5, 7.0, -7.5, 8.0, -8.5, 9.0),
+        dtype=np.float32,
+    )
+    x = wp.full(18, 2.0, dtype=float, device=device)
+    out = wp.zeros(18, dtype=float, device=device)
+    x_grad = wp.zeros(18, dtype=float, device=device)
+    out_grad = wp.full(18, 3.0, dtype=float, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as forward:
+        wp.launch(kernel, dim=1, inputs=[v, m, q, t, x], outputs=[out], device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as backward:
+        wp.launch(
+            kernel,
+            dim=1,
+            inputs=[v, m, q, t, x],
+            outputs=[out],
+            adj_inputs=[vec3_type(), mat22_type(), quat_type(), transform_type(), x_grad],
+            adj_outputs=[out_grad],
+            adjoint=True,
+            device=device,
+        )
+
+    wp.capture_launch(forward.graph)
+    np.testing.assert_array_equal(out.numpy(), 2.0 * components)
+
+    wp.capture_launch(backward.graph)
+    np.testing.assert_array_equal(x_grad.numpy(), 3.0 * components)
+
+
+def test_capture_replay_float16_composite_params(test, device):
+    """Replay float16 vector, matrix, quaternion, and transform launch parameters."""
+    _assert_half_composite_params_replay(
+        test, device, _float16_composite_params_kernel, wp.vec3h, wp.mat22h, wp.quath, wp.transformh
+    )
+
+
+def test_capture_replay_bfloat16_composite_params(test, device):
+    """Replay bfloat16 vector, matrix, quaternion, and transform launch parameters.
+
+    Regression: on Python 3.12 and later, these types refuse to export a buffer, and
+    capture copied each recorded value through one, so capture raised ``BufferError``.
+    """
+    _assert_half_composite_params_replay(
+        test, device, _bfloat16_composite_params_kernel, _vec3bf16, _mat22bf16, _quatbf16, _transformbf16
+    )
+
+
 def test_capture_with_empty_array_input(test, device):
     """Capture a kernel with an empty array input.
 
@@ -5301,6 +5416,48 @@ def test_capture_replay_many_regions(test, device):
     wp.capture_launch(capture.graph)
     wp.synchronize_device(device)
     np.testing.assert_allclose(out.numpy(), 2.0 * (np.arange(n) + 1))
+
+
+@wp.kernel
+def _add_value_kernel(values: wp.array[float], value: float):
+    i = wp.tid()
+    values[i] = values[i] + value
+
+
+def test_cpu_capture_runs_launches_from_other_threads(test, device):
+    """Run CPU launches from another thread at once during a CPU capture, without recording them.
+
+    Native code records only the capturing thread's launches. A launch from
+    another thread runs instead, so it still needs its argument structs and its
+    entry point, through both ``wp.launch()`` and a ``record_cmd`` launch."""
+    main_values = wp.zeros(4, dtype=float, device=device)
+    side_values = wp.zeros(4, dtype=float, device=device)
+    side_cmd = wp.launch(_add_value_kernel, dim=4, inputs=[side_values, 3.0], record_cmd=True, device=device)
+    side_errors = []
+
+    def launch_from_side_thread():
+        try:
+            wp.launch(_add_value_kernel, dim=4, inputs=[side_values, 2.0], device=device)
+            side_cmd.launch()
+        except Exception as e:
+            side_errors.append(e)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        wp.launch(_add_value_kernel, dim=4, inputs=[main_values, 1.0], device=device)
+        side_thread = threading.Thread(target=launch_from_side_thread)
+        side_thread.start()
+        side_thread.join()
+
+    test.assertEqual(side_errors, [])
+    # The capturing thread's launch is recorded, not run; the other thread's launches ran.
+    np.testing.assert_array_equal(main_values.numpy(), np.zeros(4, dtype=np.float32))
+    np.testing.assert_array_equal(side_values.numpy(), np.full(4, 5.0, dtype=np.float32))
+
+    # Replay runs only the recorded launch.
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(main_values.numpy(), np.full(4, 1.0, dtype=np.float32))
+    np.testing.assert_array_equal(side_values.numpy(), np.full(4, 5.0, dtype=np.float32))
 
 
 def test_capture_with_record_cmd_launch(test, device):
@@ -7740,6 +7897,19 @@ add_function_test(
 )
 add_function_test(
     TestApic,
+    "test_capture_replay_float16_composite_params",
+    test_capture_replay_float16_composite_params,
+    devices=devices,
+)
+add_function_test(
+    TestApic,
+    "test_capture_replay_bfloat16_composite_params",
+    test_capture_replay_bfloat16_composite_params,
+    # CUDA bfloat16 needs compute capability 8.0.
+    devices=[d for d in devices if d.is_cpu or d.arch >= 80],
+)
+add_function_test(
+    TestApic,
     "test_capture_2d_launch_minimal",
     test_capture_2d_launch_minimal,
     devices=devices,
@@ -7818,6 +7988,12 @@ add_function_test(
     "test_capture_with_record_cmd_launch",
     test_capture_with_record_cmd_launch,
     devices=devices_with_cuda_graph_module_load,
+)
+add_function_test(
+    TestApic,
+    "test_cpu_capture_runs_launches_from_other_threads",
+    test_cpu_capture_runs_launches_from_other_threads,
+    devices=[d for d in devices if d.is_cpu],
 )
 add_function_test(
     TestApic,
