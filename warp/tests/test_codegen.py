@@ -1045,6 +1045,40 @@ def test_shadow_builtin():
     wp.expect_eq(sum(wp.vec3(1.0)), 3.0)
 
 
+def test_call_bound_to_none_does_not_shadow_builtin(test, device):
+    """Verify that a call through a closure variable bound to None does not fall back to a builtin."""
+
+    def make_unique_kernel(func):
+        return wp.kernel(func, module="unique", enable_backward=False)
+
+    def make_named_module_kernel(func):
+        return make_isolated_kernel(func, options={"enable_backward": False})
+
+    def run(make_kernel):
+        sin = None
+
+        def kernel_fn(out: wp.array[float]):
+            out[0] = sin(1.0)
+
+        kernel = make_kernel(kernel_fn)
+        out = wp.zeros(1, dtype=float, device=device)
+
+        with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+            wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+        @wp.func(module="unique")
+        def replacement(x: float):
+            return x + 10.0
+
+        # the next launch must see the new binding rather than the recorded failure
+        sin = replacement
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
+        test.assertEqual(out.numpy()[0], 11.0)
+
+    run(make_unique_kernel)
+    run(make_named_module_kernel)
+
+
 @wp.struct
 class Iterator:
     valid: wp.bool
@@ -3180,6 +3214,12 @@ add_function_test(
 )
 add_kernel_test(TestCodeGen, name="test_call_syntax", kernel=test_call_syntax, dim=1, devices=devices)
 add_kernel_test(TestCodeGen, name="test_shadow_builtin", kernel=test_shadow_builtin, dim=1, devices=devices)
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_does_not_shadow_builtin",
+    test_call_bound_to_none_does_not_shadow_builtin,
+    devices=devices,
+)
 add_kernel_test(TestCodeGen, name="test_while_condition_eval", kernel=test_while_condition_eval, dim=1, devices=devices)
 add_function_test(TestCodeGen, "test_codegen_return_in_kernel", test_codegen_return_in_kernel, devices=devices)
 add_function_test(

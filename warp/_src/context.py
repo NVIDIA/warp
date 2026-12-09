@@ -3194,6 +3194,9 @@ class ModuleHasher:
         # avoid recursive spiral of doom (e.g., function calling an overload of itself)
         self.functions_in_progress = set()
 
+        # whether any hashed adjoint calls a name bound to None, which may be rebound before the next load
+        self.has_call_bound_to_none = False
+
         # all unique kernels for codegen, filtered by hash
         self.unique_kernels = {}  # (hash: kernel)
 
@@ -3415,6 +3418,10 @@ class ModuleHasher:
         # Users should wrap such values with wp.static() to make them visible.
         # find referenced constants, types, and functions
         constants, types, functions = adj.get_references()
+        if adj.has_call_bound_to_none:
+            # keep this hash apart from binaries built when such calls fell back to a builtin
+            ch.update(b"call_bound_to_none")
+            self.has_call_bound_to_none = True
 
         # hash referenced constants
         for name, value in constants.items():
@@ -5291,6 +5298,13 @@ class Module:
                 old_str = exec.module_hash.hex()[:8] if exec.module_hash else "None"
                 new_str = current_hash.hex()[:8] if current_hash else "None"
                 log_debug(f"[Module.load] Module hash changed, recompiling: {self.name} ({old_str} -> {new_str})")
+
+        # A call through a name bound to None fails to build, but the name may have been bound to a
+        # Warp function since the module was hashed, so hash it again instead of replaying the failure.
+        hasher = self.hashers.get(active_block_dim)
+        if hasher is not None and hasher.has_call_bound_to_none:
+            with _codegen_lock:
+                self.mark_modified()
 
         # A module that failed to build reports that failure for every kernel in it,
         # until mark_modified() clears the record and lets the module build again.

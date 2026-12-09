@@ -209,6 +209,14 @@ def resolve_closure_or_global(func: Callable, name: str):
     return func.__globals__.get(name)
 
 
+def is_bound_to_none(func: Callable, name: str) -> bool:
+    """Return whether *name* is explicitly bound to ``None`` in the function's closure variables or globals."""
+    closure_vars = get_closure_vars(func)
+    if name in closure_vars:
+        return closure_vars[name] is None
+    return name in func.__globals__ and func.__globals__[name] is None
+
+
 def get_annotations(obj: Any) -> Mapping[str, Any]:
     """Same as `inspect.get_annotations()` but always returning un-stringized annotations."""
     return inspect.get_annotations(obj, eval_str=True)
@@ -5006,6 +5014,15 @@ class Adjoint:
         else:
             func, path = adj.resolve_static_expression(node.func)
         if func is None:
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id not in adj.symbols
+                and is_bound_to_none(adj.func, node.func.id)
+            ):
+                raise WarpCodegenTypeError(
+                    f"Cannot call `{node.func.id}`, which is bound to None. "
+                    "Bind it to a Warp function before the kernel is built."
+                )
             func = adj.eval(node.func)
 
         if warp._src.types.is_native_type(func):
@@ -7063,6 +7080,10 @@ class Adjoint:
         # look up in closure/global variables
         expr = adj.resolve_external_reference(path[0])
 
+        # a name explicitly bound to None shadows the Warp and Python names below, as in Python
+        if expr is None and is_bound_to_none(adj.func, path[0]):
+            return None
+
         # Support Warp types in kernels without the module suffix (e.g. v = vec3(0.0,0.2,0.4)):
         if expr is None:
             expr = getattr(warp, path[0], None)
@@ -7551,9 +7572,10 @@ class Adjoint:
         """Traverse ``adj.tree`` for referenced constants, types, and user-defined functions.
 
         As a side effect, also sets ``adj.kernel_dim`` (the thread-grid dimension inferred from
-        ``wp.tid()``) and ``adj.tid_extent_limit_candidate``. They are folded into this
-        traversal rather than walked separately because ``get_references`` already visits every
-        ``Assign`` and runs for every adjoint during module hashing. The candidate is conservative;
+        ``wp.tid()``), ``adj.tid_extent_limit_candidate``, and ``adj.has_call_bound_to_none``.
+        They are folded into this traversal rather than walked separately because
+        ``get_references`` already visits every ``Assign`` and runs for every adjoint during
+        module hashing. The candidate is conservative;
         code generation records exact reachability before an oversized launch is rejected.
         """
 
@@ -7579,6 +7601,7 @@ class Adjoint:
         # so each is resolved once.
         resolved_names = set()
         call_funcs = {}
+        has_call_bound_to_none = False
         for node, key in zip(syntax.reference_nodes, syntax.reference_keys, strict=True):
             if key is not None and type(node) is not ast.Call:
                 if key in resolved_names:
@@ -7603,6 +7626,8 @@ class Adjoint:
                         func = tid_func
                 else:
                     func = resolve_reference_call_func_once(adj, node, key, call_funcs, callable_arg_values)
+                    if func is None and isinstance(node.func, ast.Name) and is_bound_to_none(adj.func, node.func.id):
+                        has_call_bound_to_none = True
 
                 if func is tid_func:
                     call_dim = assignment_call_dims.get(node)
@@ -7650,6 +7675,9 @@ class Adjoint:
         # aliases or transformer-generated calls, and only launch extents above
         # the coordinate limit pay for metadata-only code generation.
         adj.tid_extent_limit_candidate = _TID_MAX_EXTENT
+        # A call through a name bound to None fails to build until the name is bound to a Warp function,
+        # so the module hash must be recomputed on the next load (see ``Module.load``).
+        adj.has_call_bound_to_none = has_call_bound_to_none
         return constants, types, functions
 
 
