@@ -457,7 +457,7 @@ static inline bool cubql_copy_native_order_device(BVH& bvh, const cuBQL::bvh3f& 
     if (!bvh.node_lowers || !bvh.node_uppers || !bvh.node_parents || !bvh.node_counts || !bvh.primitive_indices
         || !bvh.root) {
         wp::set_error_string("Warp error: failed to allocate native BVH storage for cuBQL conversion");
-        bvh_destroy_device(bvh);
+        bvh_destroy_device(bvh, /*free_on_current_stream=*/true);
         return false;
     }
 
@@ -584,7 +584,7 @@ void cubql_bvh_create_device(
     cudaStream_t current_stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
     wp_launch_device(WP_CURRENT_CONTEXT, cubql_make_boxes, num_items, (lowers, uppers, boxes, num_items));
 
-    auto free_partial_bvh = [&]() { wp::bvh_destroy_device(bvh_device_on_host); };
+    auto free_partial_bvh = [&]() { wp::bvh_destroy_device(bvh_device_on_host, /*free_on_current_stream=*/true); };
 
     cuBQL::bvh3f native {};
     try {
@@ -617,7 +617,7 @@ void cubql_bvh_create_device(
     free_device_on_stream(WP_CURRENT_CONTEXT, boxes, current_stream);
 }
 
-void cubql_bvh_destroy_device(BVH& bvh) { bvh_destroy_device(bvh); }
+void cubql_bvh_destroy_device(BVH& bvh) { bvh_destroy_device(bvh, /*free_on_current_stream=*/true); }
 
 bool cubql_bvh_refit_device(BVH& bvh)
 {

@@ -236,23 +236,14 @@ void bvh_refit_with_solid_angle_device(BVH& bvh, Mesh& mesh)
 }  // namespace wp
 
 
-static void wp_mesh_free_device_allocations(wp::Mesh& mesh, wp::Mesh* mesh_device)
+static void wp_mesh_free_device_allocations(const wp::Mesh& mesh, wp::Mesh* mesh_device)
 {
-    if (mesh.lowers) {
-        wp_free_device(WP_CURRENT_CONTEXT, mesh.lowers);
-        mesh.lowers = nullptr;
-    }
-    if (mesh.uppers) {
-        wp_free_device(WP_CURRENT_CONTEXT, mesh.uppers);
-        mesh.uppers = nullptr;
-    }
-    if (mesh.solid_angle_props) {
-        wp_free_device(WP_CURRENT_CONTEXT, mesh.solid_angle_props);
-        mesh.solid_angle_props = nullptr;
-    }
-    if (mesh_device) {
-        wp_free_device(WP_CURRENT_CONTEXT, mesh_device);
-    }
+    // Construction kernels can still be using these buffers when an allocation fails.
+    void* stream = wp_cuda_stream_get_current();
+    free_device_on_stream(WP_CURRENT_CONTEXT, mesh.lowers, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, mesh.uppers, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, mesh.solid_angle_props, stream);
+    free_device_on_stream(WP_CURRENT_CONTEXT, mesh_device, stream);
 }
 
 uint64_t wp_mesh_create_device(
@@ -274,80 +265,87 @@ uint64_t wp_mesh_create_device(
     const bool use_cubql = (constructor_type == BVH_CONSTRUCTOR_CUBQL);
 
     mesh.context = context ? context : wp_cuda_context_get_current();
+    wp::Mesh* mesh_device = nullptr;
+    auto fail_creation = [&]() -> uint64_t {
+        wp_mesh_free_device_allocations(mesh, mesh_device);
+        return 0;
+    };
 
-    // create lower upper arrays expected by GPU BVH builder
-    mesh.lowers = (wp::vec3*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(wp::vec3) * num_tris, "(native:mesh)");
-    mesh.uppers = (wp::vec3*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(wp::vec3) * num_tris, "(native:mesh)");
+    // Empty meshes keep null triangle buffers and still get a device descriptor.
+    if (num_tris > 0) {
+        const size_t bounds_bytes = sizeof(wp::vec3) * num_tris;
+        mesh.lowers = (wp::vec3*)wp_alloc_device(WP_CURRENT_CONTEXT, bounds_bytes, "(native:mesh)");
+        if (!mesh.lowers)
+            return fail_creation();
+        mesh.uppers = (wp::vec3*)wp_alloc_device(WP_CURRENT_CONTEXT, bounds_bytes, "(native:mesh)");
+        if (!mesh.uppers)
+            return fail_creation();
 
-    if (support_winding_number && !use_cubql) {
-        int num_bvh_nodes = 2 * num_tris;
-        mesh.solid_angle_props = (wp::SolidAngleProps*)wp_alloc_device(
-            WP_CURRENT_CONTEXT, sizeof(wp::SolidAngleProps) * num_bvh_nodes, "(native:mesh)"
-        );
+        if (support_winding_number && !use_cubql) {
+            mesh.solid_angle_props = (wp::SolidAngleProps*)wp_alloc_device(
+                WP_CURRENT_CONTEXT, sizeof(wp::SolidAngleProps) * 2 * num_tris, "(native:mesh)"
+            );
+            if (!mesh.solid_angle_props)
+                return fail_creation();
+        }
     }
 
-    wp::Mesh* mesh_device = (wp::Mesh*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(wp::Mesh), "(native:mesh)");
-    wp_memcpy_h2d(WP_CURRENT_CONTEXT, mesh_device, &mesh, sizeof(wp::Mesh));
+    mesh_device = (wp::Mesh*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(wp::Mesh), "(native:mesh)");
+    if (!mesh_device || !wp_memcpy_h2d(WP_CURRENT_CONTEXT, mesh_device, &mesh, sizeof(wp::Mesh)))
+        return fail_creation();
 
-    // save descriptor
-    uint64_t mesh_id = (uint64_t)mesh_device;
+    if (num_tris > 0) {
+        // Reuse the lower bounds buffer to compute the welding scale for normal-sign queries.
+        float* length_tmp_ptr = (float*)mesh.lowers;
+        wp_launch_device(
+            WP_CURRENT_CONTEXT, wp::compute_mesh_edge_lengths, num_tris,
+            (num_tris, mesh.points, mesh.indices, length_tmp_ptr)
+        );
+        if (!scan_device(length_tmp_ptr, length_tmp_ptr, num_tris, true))
+            return fail_creation();
+        wp_launch_device(
+            WP_CURRENT_CONTEXT, wp::compute_average_mesh_edge_length, 1, (num_tris, length_tmp_ptr, mesh_device)
+        );
 
-    // we compute mesh the average edge length
-    // for use in mesh_query_point_sign_normal()
-    // since it relies on an epsilon for welding
-    // reuse bounds memory temporarily for computing edge lengths
-    float* length_tmp_ptr = (float*)mesh.lowers;
-    wp_launch_device(
-        WP_CURRENT_CONTEXT, wp::compute_mesh_edge_lengths, mesh.num_tris,
-        (mesh.num_tris, mesh.points, mesh.indices, length_tmp_ptr)
-    );
-    scan_device(length_tmp_ptr, length_tmp_ptr, mesh.num_tris, true);
-    wp_launch_device(
-        WP_CURRENT_CONTEXT, wp::compute_average_mesh_edge_length, 1, (mesh.num_tris, length_tmp_ptr, mesh_device)
-    );
-
-    // compute triangle bound and construct BVH
-    wp_launch_device(
-        WP_CURRENT_CONTEXT, wp::compute_triangle_bounds, mesh.num_tris,
-        (mesh.num_tris, mesh.points, mesh.indices, mesh.lowers, mesh.uppers)
-    );
+        wp_launch_device(
+            WP_CURRENT_CONTEXT, wp::compute_triangle_bounds, num_tris,
+            (num_tris, mesh.points, mesh.indices, mesh.lowers, mesh.uppers)
+        );
+    }
 #ifndef WP_DISABLE_CUBQL
     if (use_cubql) {
         wp::cubql_bvh_create_device(mesh.context, mesh.lowers, mesh.uppers, num_tris, bvh_leaf_size, mesh.bvh);
         if ((!mesh.bvh.node_lowers || !mesh.bvh.primitive_indices) && num_tris > 0) {
             wp::cubql_bvh_destroy_device(mesh.bvh);
-            wp_mesh_free_device_allocations(mesh, mesh_device);
-            return 0;
+            return fail_creation();
         }
-        wp_memcpy_h2d(WP_CURRENT_CONTEXT, &(mesh_device->bvh), &mesh.bvh, sizeof(wp::BVH));
     } else
 #else
     if (use_cubql) {
         wp::set_error_string("Warp error: cuBQL support disabled (WP_DISABLE_CUBQL)");
-        wp_mesh_free_device_allocations(mesh, mesh_device);
-        return 0;
+        return fail_creation();
     }
 #endif
     {
         if (!wp::bvh_create_device(
                 mesh.context, mesh.lowers, mesh.uppers, num_tris, constructor_type, groups, bvh_leaf_size, mesh.bvh
             )) {
-            wp_mesh_free_device_allocations(mesh, mesh_device);
-            return 0;
-        }
-        // The device descriptor was uploaded before the BVH was constructed.
-        if (!wp_memcpy_h2d(WP_CURRENT_CONTEXT, &(mesh_device->bvh), &mesh.bvh, sizeof(wp::BVH))) {
-            wp::bvh_destroy_device(mesh.bvh);
-            wp_mesh_free_device_allocations(mesh, mesh_device);
-            return 0;
+            return fail_creation();
         }
     }
 
+    // Upload only the BVH to preserve the average edge length computed on the GPU.
+    if (!wp_memcpy_h2d(WP_CURRENT_CONTEXT, &(mesh_device->bvh), &mesh.bvh, sizeof(wp::BVH))) {
+        wp::bvh_destroy_device(mesh.bvh, /*free_on_current_stream=*/true);
+        return fail_creation();
+    }
+
+    // The triangle bounds and average edge length are already up to date.
+    if (mesh.solid_angle_props)
+        wp::bvh_refit_with_solid_angle_device(mesh.bvh, mesh);
+
+    uint64_t mesh_id = (uint64_t)mesh_device;
     mesh_add_descriptor(mesh_id, mesh);
-
-    if (support_winding_number && !use_cubql)
-        wp_mesh_refit_device(mesh_id);
-
     return mesh_id;
 }
 

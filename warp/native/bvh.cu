@@ -720,7 +720,7 @@ bool bvh_create_device(
             = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int) * bvh_device_on_host.max_nodes, "(native:bvh)");
         wp::bvh_destroy_host(bvh_host);
         if (num_items > 0 && !bvh_device_on_host.node_lowers) {
-            bvh_destroy_device(bvh_device_on_host);
+            bvh_destroy_device(bvh_device_on_host, /*free_on_current_stream=*/true);
             return false;
         }
     } else if (constructor_type == BVH_CONSTRUCTOR_LBVH) {
@@ -752,13 +752,13 @@ bool bvh_create_device(
             || !bvh_device_on_host.node_counts || !bvh_device_on_host.root || !bvh_device_on_host.primitive_indices
             || !wp_memset_device(WP_CURRENT_CONTEXT, bvh_device_on_host.node_lowers, 0, node_bytes)
             || !wp_memset_device(WP_CURRENT_CONTEXT, bvh_device_on_host.node_uppers, 0, node_bytes)) {
-            bvh_destroy_device(bvh_device_on_host);
+            bvh_destroy_device(bvh_device_on_host, /*free_on_current_stream=*/true);
             return false;
         }
 
         LinearBVHBuilderGPU builder;
         if (!builder.build(bvh_device_on_host, lowers, uppers, num_items, nullptr, groups)) {
-            bvh_destroy_device(bvh_device_on_host);
+            bvh_destroy_device(bvh_device_on_host, /*free_on_current_stream=*/true);
             return false;
         }
     } else {
@@ -768,21 +768,29 @@ bool bvh_create_device(
     return true;
 }
 
-void bvh_destroy_device(BVH& bvh)
+void bvh_destroy_device(BVH& bvh, bool free_on_current_stream)
 {
     ContextGuard guard(bvh.context);
+    void* stream = wp_cuda_stream_get_current();
+    auto free_buffer = [free_on_current_stream, stream](void* ptr) {
+        if (free_on_current_stream) {
+            free_device_on_stream(WP_CURRENT_CONTEXT, ptr, stream);
+        } else {
+            wp_free_device(WP_CURRENT_CONTEXT, ptr);
+        }
+    };
 
-    wp_free_device(WP_CURRENT_CONTEXT, bvh.node_lowers);
+    free_buffer(bvh.node_lowers);
     bvh.node_lowers = NULL;
-    wp_free_device(WP_CURRENT_CONTEXT, bvh.node_uppers);
+    free_buffer(bvh.node_uppers);
     bvh.node_uppers = NULL;
-    wp_free_device(WP_CURRENT_CONTEXT, bvh.node_parents);
+    free_buffer(bvh.node_parents);
     bvh.node_parents = NULL;
-    wp_free_device(WP_CURRENT_CONTEXT, bvh.node_counts);
+    free_buffer(bvh.node_counts);
     bvh.node_counts = NULL;
-    wp_free_device(WP_CURRENT_CONTEXT, bvh.primitive_indices);
+    free_buffer(bvh.primitive_indices);
     bvh.primitive_indices = NULL;
-    wp_free_device(WP_CURRENT_CONTEXT, bvh.root);
+    free_buffer(bvh.root);
     bvh.root = NULL;
 }
 
@@ -888,8 +896,8 @@ uint64_t wp_bvh_create_device(
     // create device-side BVH descriptor
     wp::BVH* bvh_device_ptr = (wp::BVH*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(wp::BVH), "(native:bvh)");
     if (!bvh_device_ptr || !wp_memcpy_h2d(WP_CURRENT_CONTEXT, bvh_device_ptr, &bvh_device_on_host, sizeof(wp::BVH))) {
-        wp_free_device(WP_CURRENT_CONTEXT, bvh_device_ptr);
-        wp::bvh_destroy_device(bvh_device_on_host);
+        free_device_on_stream(WP_CURRENT_CONTEXT, bvh_device_ptr, wp_cuda_stream_get_current());
+        wp::bvh_destroy_device(bvh_device_on_host, /*free_on_current_stream=*/true);
         return 0;
     }
 
