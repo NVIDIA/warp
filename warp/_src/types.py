@@ -8153,7 +8153,7 @@ class Volume:
                 ("nodeCount", ctypes.c_uint32 * 4),
                 ("tileCount", ctypes.c_uint32 * 3),
                 ("codec", ctypes.c_uint16),
-                ("padding", ctypes.c_uint16),
+                ("blindDataCount", ctypes.c_uint16),
                 ("version", ctypes.c_uint32),
             )
 
@@ -8230,6 +8230,7 @@ class Volume:
             file_meta_data.voxelSize = grid_data.voxelSize
             file_meta_data.nameSize = len(grid_data.gridName) + 1  # including the closing 0x0
             file_meta_data.codec = codec_int
+            file_meta_data.blindDataCount = grid_data.blindMetadataCount
             file_meta_data.version = NVDB_VERSION
 
             grid_data_offset += file_meta_data.gridSize

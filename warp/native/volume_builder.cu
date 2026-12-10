@@ -344,11 +344,11 @@ __global__ void rebuild_init_grid_tree_root(RebuildGridData data)
     pnanovdb_tree_set_node_offset_lower(data.buf, tree, data.lower - data.tree);
     pnanovdb_tree_set_node_offset_leaf(data.buf, tree, data.leaf - data.tree);
     pnanovdb_tree_set_node_count_upper(data.buf, tree, upper_count);
-    pnanovdb_tree_set_tile_count_upper(data.buf, tree, upper_count);
+    pnanovdb_tree_set_tile_count_root(data.buf, tree, 0u);
     pnanovdb_tree_set_node_count_lower(data.buf, tree, lower_count);
-    pnanovdb_tree_set_tile_count_lower(data.buf, tree, lower_count);
+    pnanovdb_tree_set_tile_count_upper(data.buf, tree, 0u);
     pnanovdb_tree_set_node_count_leaf(data.buf, tree, leaf_count);
-    pnanovdb_tree_set_tile_count_leaf(data.buf, tree, leaf_count);
+    pnanovdb_tree_set_tile_count_lower(data.buf, tree, 0u);
     pnanovdb_tree_set_voxel_count(data.buf, tree, voxel_count);
 
     pnanovdb_grid_set_magic(data.buf, grid, NANOVDB_MAGIC_GRID);

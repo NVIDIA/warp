@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import struct
 import tempfile
 import unittest
 from typing import Any
@@ -1472,10 +1473,17 @@ def test_volume_write(test, device):
                 try:
                     volume.save_to_nvdb(file_path, codec=codec)
                     with open(file_path, "rb") as f:
-                        volume_2 = wp.Volume.load_from_nvdb(f)
+                        file_data = f.read()
+                    volume_2 = wp.Volume.load_from_nvdb(file_data)
+                    # Warp loads the count from the grid payload, so check the file metadata directly.
+                    metadata_offset = 16  # sizeof(FileHeader)
                     next_volume = volume
                     while next_volume:
+                        name_size = struct.unpack_from("<I", file_data, metadata_offset + 136)[0]
+                        blind_data_count = struct.unpack_from("<H", file_data, metadata_offset + 170)[0]
+                        test.assertEqual(blind_data_count, next_volume.get_feature_array_count())
                         np.testing.assert_array_equal(next_volume.array().numpy(), volume_2.array().numpy())
+                        metadata_offset += 176 + name_size  # sizeof(FileMetaData) + grid name
                         next_volume = next_volume.load_next_grid()
                         volume_2 = volume_2.load_next_grid()
 

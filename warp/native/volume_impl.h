@@ -46,7 +46,6 @@ inline CUDA_CALLABLE uint64_t effective_voxel_count(const pnanovdb_buf_t buf)
 
     switch (get_grid_type(buf)) {
     case PNANOVDB_GRID_TYPE_ONINDEX:
-    case PNANOVDB_GRID_TYPE_ONINDEXMASK:
         return pnanovdb_tree_get_voxel_count(buf, tree);
     default:
         return uint64_t(pnanovdb_tree_get_node_count_leaf(buf, tree)) * PNANOVDB_LEAF_TABLE_COUNT;
