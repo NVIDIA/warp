@@ -314,6 +314,22 @@ class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
             self.weights = np.array([self._scalar_type(w) for w in raw_weights])
             self.count = wp.constant(len(raw_points))
 
+            # Square and cube rules are Cartesian products in lexicographic order, with the last axis
+            # varying fastest. Keep the 1D rule when that contract holds; other elements return None.
+            if element in (Element.SQUARE, Element.CUBE):
+                dimension = 2 if element is Element.SQUARE else 3
+                raw = np.asarray(raw_points, dtype=np.float64)[:, :dimension]
+                _, first = np.unique(raw[:, 0], return_index=True)
+                axis_points = raw[:, 0][np.sort(first)]
+                expected = np.array(np.meshgrid(*([axis_points] * dimension), indexing="ij"))
+                expected = expected.reshape(dimension, -1).T
+                if axis_points.size == round(len(raw_points) ** (1.0 / dimension)) and np.allclose(raw, expected):
+                    self.points_1d = axis_points
+                else:
+                    self.points_1d = None
+            else:
+                self.points_1d = None
+
         @cache.cached_arg_value
         def arg_value(self, device):
             arg = self.ArgType()
@@ -394,6 +410,16 @@ class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
     def max_points_per_element(self):
         """Maximum number of quadrature points per element."""
         return self._formula.count
+
+    def tensor_product_points_1d(self) -> np.ndarray | None:
+        """Return the 1D quadrature points if the rule is a tensor product, or ``None``.
+
+        The points are in reference space, in the same order as the 1D rule they come from (which is
+        not necessarily ascending). Element-local point ``n`` is ``(i * Q + j) * Q + k`` on 3D cells
+        and ``i * Q + j`` on 2D cells, the last axis varying fastest. Only square and cube reference
+        elements give a tensor-product rule; triangle and tetrahedron rules return ``None``.
+        """
+        return self._formula.points_1d
 
     @property
     def points(self):

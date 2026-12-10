@@ -45,6 +45,16 @@ class ShapeFunction:
         """Unique name encoding all parameters defining the shape function"""
         raise NotImplementedError()
 
+    def tensor_product_nodes_1d(self) -> np.ndarray | None:
+        """Return the 1D node coordinates if the shape function is a tensor product, or ``None``.
+
+        The coordinates are in reference space, in the order used by the tensor-product node
+        numbering (the order of the underlying 1D rule, not necessarily ascending). If there are
+        ``P`` of them, element-local node ``n`` is ``(i * P + j) * P + k`` on 3D cells and
+        ``i * P + j`` on 2D cells, with the last axis varying fastest.
+        """
+        return None
+
     def make_node_coords_in_element(self):
         """Create a device function returning the coordinates of each node."""
         raise NotImplementedError()

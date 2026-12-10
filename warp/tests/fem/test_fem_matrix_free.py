@@ -182,7 +182,10 @@ def test_matrix_free_cg(test, device):
         # Uses CUDA graph capture of the solver iterations on CUDA devices
         cg(A, b, x_ref, tol=1.0e-10, maxiter=200)
         cg(op, b, x, tol=1.0e-10, maxiter=200)
-        np.testing.assert_allclose(x.numpy(), x_ref.numpy(), rtol=1.0e-7, atol=1.0e-9)
+        # The matrix-free application may sum the element contributions in a different order
+        # (sum-factorized node pass for Grid3D), so the two CG trajectories differ by float
+        # rounding amplified by the solver; both are converged to 1e-10.
+        np.testing.assert_allclose(x.numpy(), x_ref.numpy(), rtol=1.0e-5, atol=1.0e-7)
 
 
 def test_matrix_free_matvec_args(test, device):
@@ -236,6 +239,157 @@ def test_matrix_free_errors(test, device):
             fem.integrate(_mass_diffusion_form, fields={"u": u, "v": v}, assembly="matrix_free", output=A)
 
 
+def test_matrix_free_tensor_node(test, device):
+    with wp.ScopedDevice(device):
+        # Tensor-product cells use the sum-factorized node pass; everything else falls back
+        geo = fem.Grid3D(res=wp.vec3i(4, 3, 2), scalar_type=wp.float32)
+        for degree in (1, 2, 3):
+            space = fem.make_polynomial_space(geo, degree=degree)
+            domain = fem.Cells(geo)
+            quadrature = fem.RegularQuadrature(domain, order=2 * degree)
+            trial = fem.make_trial(space, domain=domain)
+            test_field = fem.make_test(space, domain=domain)
+            op = fem.integrate(
+                _mass_diffusion_form,
+                fields={"u": trial, "v": test_field},
+                quadrature=quadrature,
+                assembly="matrix_free",
+            )
+            test.assertEqual(op._matrix_free_node, "tensor_product")
+            _check_against_assembled(test, _mass_diffusion_form, test_field, trial, quadrature, device, 1.0e-5)
+
+            # Repeated calls with different inputs must not reuse stale per-element sums
+            rng = np.random.default_rng(degree)
+            x = wp.array(rng.standard_normal(op.shape[1]), dtype=space.dtype, device=device)
+            z = wp.zeros(op.shape[0], dtype=space.dtype, device=device)
+            op.matvec(x, z, z, 1.0, 0.0)
+            x = wp.array(rng.standard_normal(op.shape[1]), dtype=space.dtype, device=device)
+            op.matvec(x, z, z, 1.0, 0.0)
+            assembled = fem.integrate(
+                _mass_diffusion_form,
+                fields={"u": trial, "v": test_field},
+                quadrature=quadrature,
+                assembly="dispatch",
+            )
+            expected = (assembled @ x).numpy()
+            scale = max(np.abs(expected).max(), 1.0e-30)
+            np.testing.assert_allclose(z.numpy() / scale, expected / scale, atol=1.0e-5, rtol=0.0)
+
+        if device.is_cuda:
+            # Building inside graph capture uses the tensor path: setup is host-only, no readback.
+            space = fem.make_polynomial_space(geo, degree=2)
+            domain = fem.Cells(geo)
+            quadrature = fem.RegularQuadrature(domain, order=4)
+            with wp.ScopedCapture(force_module_load=False) as capture:
+                captured = fem.integrate(
+                    _mass_diffusion_form,
+                    fields={"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)},
+                    quadrature=quadrature,
+                    assembly="matrix_free",
+                )
+            wp.capture_launch(capture.graph)
+            test.assertEqual(captured._matrix_free_node, "tensor_product")
+
+        # 2D scalar spaces use the tensor path; vector-valued spaces keep the generic application
+        geo2 = fem.Grid2D(res=wp.vec2i(3, 2))
+        domain2 = fem.Cells(geo2)
+        space2 = fem.make_polynomial_space(geo2, degree=2)
+        quadrature2 = fem.RegularQuadrature(domain2, order=4)
+        trial2 = fem.make_trial(space2, domain=domain2)
+        test2 = fem.make_test(space2, domain=domain2)
+        sop = fem.integrate(
+            _mass_diffusion_form,
+            fields={"u": trial2, "v": test2},
+            quadrature=quadrature2,
+            assembly="matrix_free",
+        )
+        test.assertEqual(sop._matrix_free_node, "tensor_product")
+        _check_against_assembled(test, _mass_diffusion_form, test2, trial2, quadrature2, device, 1.0e-5)
+
+        vspace = fem.make_polynomial_space(geo2, degree=2, dtype=wp.vec2)
+        vop = fem.integrate(
+            _elasticity_form,
+            fields={"u": fem.make_trial(vspace), "v": fem.make_test(vspace)},
+            assembly="matrix_free",
+        )
+        test.assertEqual(vop._matrix_free_node, "generic")
+
+        # Hexmesh cells are tensor products too
+        pos, hex_idx = fem_example_utils.gen_hexmesh(res=wp.vec3i(2))
+        hex_pos = pos.numpy()
+        hex_pos += 0.05 * np.sin(7.0 * hex_pos[:, [1, 2, 0]])
+        hex_geo = fem.Hexmesh(hex_idx, wp.array(hex_pos, dtype=wp.vec3))
+        hex_domain = fem.Cells(hex_geo)
+        hex_space = fem.make_polynomial_space(hex_geo, degree=2)
+        hex_quadrature = fem.RegularQuadrature(hex_domain, order=4)
+        hex_trial = fem.make_trial(hex_space, domain=hex_domain)
+        hex_test = fem.make_test(hex_space, domain=hex_domain)
+        hex_op = fem.integrate(
+            _mass_diffusion_form,
+            fields={"u": hex_trial, "v": hex_test},
+            quadrature=hex_quadrature,
+            assembly="matrix_free",
+        )
+        test.assertEqual(hex_op._matrix_free_node, "tensor_product")
+        _check_against_assembled(test, _mass_diffusion_form, hex_test, hex_trial, hex_quadrature, device, 1.0e-5)
+
+        # Cap the 1D size so the unrolled kernel stays bounded; larger rules use the generic pass
+        capped_space = fem.make_polynomial_space(geo, degree=2)
+        capped_domain = fem.Cells(geo)
+        capped_quadrature = fem.RegularQuadrature(capped_domain, order=6, family=fem.Polynomial.EQUISPACED_CLOSED)
+        capped = fem.integrate(
+            _mass_diffusion_form,
+            fields={
+                "u": fem.make_trial(capped_space, domain=capped_domain),
+                "v": fem.make_test(capped_space, domain=capped_domain),
+            },
+            quadrature=capped_quadrature,
+            assembly="matrix_free",
+        )
+        test.assertEqual(capped._matrix_free_node, "generic")
+
+        # float64 uses the same tables with the geometry's scalar type
+        geo64 = fem.Grid3D(res=wp.vec3i(3, 2, 2), scalar_type=wp.float64)
+        space64 = fem.make_polynomial_space(geo64, degree=2)
+        domain64 = fem.Cells(geo64)
+        quadrature64 = fem.RegularQuadrature(domain64, order=4)
+        trial64 = fem.make_trial(space64, domain=domain64)
+        test64 = fem.make_test(space64, domain=domain64)
+        op64 = fem.integrate(
+            _mass_diffusion_form,
+            fields={"u": trial64, "v": test64},
+            quadrature=quadrature64,
+            assembly="matrix_free",
+        )
+        test.assertEqual(op64._matrix_free_node, "tensor_product")
+        _check_against_assembled(test, _mass_diffusion_form, test64, trial64, quadrature64, device, 1.0e-10)
+
+
+def test_tensor_product_apis(test, device):
+    with wp.ScopedDevice(device):
+        geo = fem.Grid3D(res=wp.vec3i(2))
+        space = fem.make_polynomial_space(geo, degree=2)
+        nodes = space.basis.shape.tensor_product_nodes_1d()
+        test.assertIsNotNone(nodes)
+        test.assertEqual(nodes.size, 3)
+
+        quadrature = fem.RegularQuadrature(fem.Cells(geo), order=4)
+        points = quadrature.tensor_product_points_1d()
+        test.assertIsNotNone(points)
+        test.assertEqual(points.size, 3)
+
+        geo2 = fem.Grid2D(res=wp.vec2i(2))
+        space2 = fem.make_polynomial_space(geo2, degree=2)
+        test.assertEqual(space2.basis.shape.tensor_product_nodes_1d().size, 3)
+        test.assertEqual(fem.RegularQuadrature(fem.Cells(geo2), order=4).tensor_product_points_1d().size, 3)
+
+        pos, tri_idx = fem_example_utils.gen_trimesh(res=wp.vec2i(2))
+        tri_geo = fem.Trimesh2D(tri_idx, wp.array(pos.numpy(), dtype=wp.vec2d))
+        tri_space = fem.make_polynomial_space(tri_geo, degree=2)
+        test.assertIsNone(tri_space.basis.shape.tensor_product_nodes_1d())
+        test.assertIsNone(fem.RegularQuadrature(fem.Cells(tri_geo), order=2).tensor_product_points_1d())
+
+
 devices = get_test_devices()
 
 
@@ -247,6 +401,8 @@ add_function_test(TestFemMatrixFree, "test_matrix_free_matvec", test_matrix_free
 add_function_test(TestFemMatrixFree, "test_matrix_free_cg", test_matrix_free_cg, devices=devices)
 add_function_test(TestFemMatrixFree, "test_matrix_free_matvec_args", test_matrix_free_matvec_args, devices=devices)
 add_function_test(TestFemMatrixFree, "test_matrix_free_errors", test_matrix_free_errors, devices=devices)
+add_function_test(TestFemMatrixFree, "test_matrix_free_tensor_node", test_matrix_free_tensor_node, devices=devices)
+add_function_test(TestFemMatrixFree, "test_tensor_product_apis", test_tensor_product_apis, devices=devices)
 
 
 if __name__ == "__main__":

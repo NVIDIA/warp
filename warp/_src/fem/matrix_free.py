@@ -33,6 +33,7 @@ from warp._src.fem.field.virtual import (
     make_linear_node_sum_dispatch_kernel,
     supports_dispatch_basis_table,
 )
+from warp._src.fem.matrix_free_tensor import make_tensor_node_kernel, tensor_product_tables
 from warp._src.fem.quadrature import Quadrature
 from warp._src.fem.space.restriction import borrow_element_partition_nodes
 from warp._src.fem.types import NULL_ELEMENT_INDEX, NULL_NODE_INDEX
@@ -214,6 +215,9 @@ def build_matrix_free_operator(
     else:
         block_type = cache.cached_mat_type(shape=(test_node_dof_count, trial_node_dof_count), dtype=output_dtype)
 
+    tensor_tables = None
+    tensor_node_kernel = None
+
     def make_operator(qp_pass=None, node_pass=None):
         def matvec(x: wp.array, y: wp.array, z: wp.array, alpha: float, beta: float):
             x_view = _as_node_dof_view(x, trial_node_count, trial_node_dof_count, "x")
@@ -275,12 +279,21 @@ def build_matrix_free_operator(
     trial_element_nodes = borrow_element_partition_nodes(
         domain, trial.space.topology, trial.space_partition, temporary_store, device
     )
-    # Test tables are read by quadrature point, trial tables by node
+
+    # Sum-factorized node pass for tensor-product cells; declined unless the basis and quadrature are
+    # tensor products. The qp pass is unchanged.
+    tensor_tables = tensor_product_tables(test, quadrature, domain)
+    if tensor_tables is not None:
+        tensor_node_kernel = make_tensor_node_kernel(
+            tensor_tables, test, quadrature, domain, kernel_options=kernel_options
+        )
+
+    # Test tables are read by quadrature point, trial tables by node. The tensor node pass does not use it.
     test_table = (
         borrow_dispatch_basis_table(
             test, quadrature, qp_arg, domain_arg, domain_index_arg, temporary_store, device, kernel_options
         )
-        if use_test_table
+        if tensor_tables is None and use_test_table
         else None
     )
     trial_table = (
@@ -330,6 +343,28 @@ def build_matrix_free_operator(
 
     def node_pass(z: wp.array):
         # Per (element, test node) sums over quadrature points, then per test node sums over elements
+        if tensor_node_kernel is not None:
+            wp.launch(
+                tensor_node_kernel,
+                dim=domain.element_count(),
+                inputs=[
+                    qp_arg,
+                    domain_arg,
+                    domain_index_arg,
+                    test_element_offsets,
+                    qp_values,
+                    node_sums,
+                ],
+                device=device,
+            )
+            wp.launch(
+                node_sum_kernel,
+                dim=test.space_restriction.node_count(),
+                inputs=[test_arg, node_sums, z],
+                device=device,
+            )
+            return
+
         launch_linear_element_dispatch(
             linear_element_kernel,
             node_sum_kernel,
@@ -349,4 +384,7 @@ def build_matrix_free_operator(
             device,
         )
 
-    return make_operator(qp_pass, node_pass)
+    operator = make_operator(qp_pass, node_pass)
+    # Application strategy, for tests and diagnostics
+    operator._matrix_free_node = "tensor_product" if tensor_node_kernel is not None else "generic"
+    return operator
