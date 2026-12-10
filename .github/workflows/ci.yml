@@ -987,7 +987,7 @@ jobs:
           show: "fail"
         if: always()
 
-  test-warp-gpu-linux-gb300:
+  test-warp-gpu-windows-gb300:
     needs: [build-warp, gpu-changes]
     if: |
       github.repository == 'NVIDIA/warp' && (
