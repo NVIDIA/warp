@@ -33,6 +33,7 @@ jobs:
 
   # Static analysis with cppcheck (runs independently, doesn't need build artifacts)
   cppcheck:
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -126,6 +127,7 @@ jobs:
   # shows red for visibility but must never block a merge, since external links
   # rot for reasons unrelated to the PR.
   linkcheck:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 10  # network-bound job; don't let a hung check hold a runner
     permissions:

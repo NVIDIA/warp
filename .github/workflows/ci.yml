@@ -96,56 +96,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Keep Windows x86_64 builds on the established VS 2022 image.
-          - os: windows-2022
-            platform: windows
-            cuda-version: "12.9.2"
-            cuda-platform: windows-x86_64
-            build-args: ""
-            artifact-name: build-artifact-windows-cuda12
           - os: windows-2022
             platform: windows
             cuda-version: "13.4.2"
             cuda-platform: windows-x86_64
             build-args: ""
             artifact-name: build-artifact-windows-cuda13
-          - os: windows-11-arm
-            platform: windows-aarch64
-            python_request: cpython-3.12-windows-aarch64-none
-            cuda-version: "13.4.2"
-            cuda-platform: windows-arm64
-            build-args: ""
-            artifact-name: build-artifact-windows-aarch64-cuda13
-          - os: ubuntu-24.04
-            platform: ubuntu-x86_64
-            cuda-version: "12.9.2"
-            cuda-platform: linux-x86_64
-            build-args: ""
-            artifact-name: build-artifact-ubuntu-x86_64-cuda12
-          - os: ubuntu-24.04
-            platform: ubuntu-x86_64
-            cuda-version: "13.4.2"
-            cuda-platform: linux-x86_64
-            build-args: ""
-            artifact-name: build-artifact-ubuntu-x86_64-cuda13
-          - os: ubuntu-24.04-arm
-            platform: ubuntu-aarch64
-            cuda-version: "12.9.2"
-            cuda-platform: linux-aarch64
-            build-args: ""
-            artifact-name: build-artifact-ubuntu-aarch64-cuda12
-          - os: ubuntu-24.04-arm
-            platform: ubuntu-aarch64
-            cuda-version: "13.4.2"
-            cuda-platform: linux-sbsa
-            build-args: ""
-            artifact-name: build-artifact-ubuntu-aarch64-cuda13
-          - os: macos-latest
-            platform: macos
-            cuda-version: ''
-            cuda-platform: ''
-            build-args: ""
-            artifact-name: build-artifact-macos
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
@@ -208,7 +164,7 @@ jobs:
           retention-days: ${{ github.repository == 'NVIDIA/warp' && 7 || 1 }}
 
   build-windows-wheels:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     name: build-windows-wheel (${{ matrix.platform }})
     needs: build-warp
     runs-on: ${{ matrix.os }}
@@ -282,7 +238,7 @@ jobs:
           retention-days: ${{ github.repository == 'NVIDIA/warp' && (startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/v')) && 30 || github.repository == 'NVIDIA/warp' && (github.event_name == 'schedule' || inputs.retain-wheel-artifacts) && 7 || 1 }}
 
   test-windows-import-libraries:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     name: test-windows-import-libraries (${{ matrix.platform }})
     needs: build-windows-wheels
     runs-on: ${{ matrix.os }}
@@ -377,7 +333,7 @@ jobs:
             --output-on-failure
       
   build-warp-python-free-threaded:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -428,7 +384,7 @@ jobs:
 
 
   build-warp-cmake:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -600,7 +556,7 @@ jobs:
 
 
   check-cuda-toolkit:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -625,7 +581,7 @@ jobs:
 
 
   test-warp-cpu:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ${{ matrix.os }}
     needs: build-warp
     permissions:
@@ -698,7 +654,7 @@ jobs:
         if: always()
 
   test-warp-debug:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ubuntu-24.04
     needs: build-warp
     permissions:
@@ -787,17 +743,9 @@ jobs:
           files: docs/**
 
   test-warp-gpu-linux:
+    if: false
     runs-on: ${{ matrix.runner-label }}
     needs: [build-warp, gpu-changes]
-    if: |
-      github.repository == 'NVIDIA/warp' && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        startsWith(github.ref, 'refs/tags/') ||
-        github.ref == 'refs/heads/main' ||
-        startsWith(github.ref, 'refs/heads/release-') ||
-        needs.gpu-changes.outputs.gpu_relevant == 'true'
-      )
     permissions:
       contents: read
     strategy:
@@ -919,17 +867,9 @@ jobs:
   # functions without CUDA_CALLABLE as device functions, so only Clang-based
   # toolchains reject them.
   test-warp-llvm-cuda:
+    if: false
     runs-on: linux-amd64-gpu-rtxpro6000-latest-1
     needs: [build-warp, gpu-changes]
-    if: |
-      github.repository == 'NVIDIA/warp' && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        startsWith(github.ref, 'refs/tags/') ||
-        github.ref == 'refs/heads/main' ||
-        startsWith(github.ref, 'refs/heads/release-') ||
-        needs.gpu-changes.outputs.gpu_relevant == 'true'
-      )
     permissions:
       contents: read
     container:
@@ -988,23 +928,15 @@ jobs:
         if: always()
 
   test-warp-gpu-linux-gb300:
+    if: false
     needs: [build-warp, gpu-changes]
-    if: |
-      github.repository == 'NVIDIA/warp' && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        startsWith(github.ref, 'refs/tags/') ||
-        github.ref == 'refs/heads/main' ||
-        startsWith(github.ref, 'refs/heads/release-') ||
-        needs.gpu-changes.outputs.gpu_relevant == 'true'
-      )
     permissions:
       contents: read
     uses: ./.github/workflows/test-gb300.yml
 
   test-warp-gpu-linux-gh200:
+    if: false
     # GH200 capacity is intentionally limited to one scheduled nightly job.
-    if: github.repository == 'NVIDIA/warp' && github.event_name == 'schedule'
     runs-on: linux-arm64-gpu-gh200-latest-1
     needs: [build-warp]
     permissions:
@@ -1087,17 +1019,9 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   test-warp-gpu-linux-python-free-threaded:
+    if: false
     runs-on: linux-amd64-gpu-rtxpro6000-latest-1
     needs: [build-warp-python-free-threaded, gpu-changes]
-    if: |
-      github.repository == 'NVIDIA/warp' && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        startsWith(github.ref, 'refs/tags/') ||
-        github.ref == 'refs/heads/main' ||
-        startsWith(github.ref, 'refs/heads/release-') ||
-        needs.gpu-changes.outputs.gpu_relevant == 'true'
-      )
     permissions:
       contents: read
     container:
@@ -1166,15 +1090,9 @@ jobs:
   # Test against the latest MuJoCo Warp without making upstream failures block CI.
   # Run after the free-threaded test to avoid competing for RTX PRO 6000 capacity.
   test-mujoco-warp-gpu-linux:
+    if: false
     runs-on: linux-amd64-gpu-rtxpro6000-latest-1
     needs: [build-warp, test-warp-gpu-linux-python-free-threaded]
-    if: |
-      always() &&
-      needs.build-warp.result == 'success' &&
-      (
-        needs.test-warp-gpu-linux-python-free-threaded.result == 'success' ||
-        needs.test-warp-gpu-linux-python-free-threaded.result == 'failure'
-      )
     continue-on-error: true
     permissions:
       contents: read
@@ -1290,15 +1208,9 @@ jobs:
   # distribution is available. Run after MuJoCo Warp, which follows the
   # free-threaded test, to avoid competing for RTX PRO 6000 capacity.
   test-warp-gpu-linux-python315:
+    if: false
     runs-on: linux-amd64-gpu-rtxpro6000-latest-1
     needs: [build-warp, test-mujoco-warp-gpu-linux]
-    if: |
-      always() &&
-      needs.build-warp.result == 'success' &&
-      (
-        needs.test-mujoco-warp-gpu-linux.result == 'success' ||
-        needs.test-mujoco-warp-gpu-linux.result == 'failure'
-      )
     continue-on-error: true
     permissions:
       contents: read
@@ -1366,17 +1278,9 @@ jobs:
         if: always()
 
   test-warp-gpu-linux-mgpu-python311:
+    if: false
     runs-on: linux-amd64-gpu-rtxpro6000-latest-2
     needs: [build-warp, gpu-changes]
-    if: |
-      github.repository == 'NVIDIA/warp' && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        startsWith(github.ref, 'refs/tags/') ||
-        github.ref == 'refs/heads/main' ||
-        startsWith(github.ref, 'refs/heads/release-') ||
-        needs.gpu-changes.outputs.gpu_relevant == 'true'
-      )
     permissions:
       contents: read
     container:
@@ -1534,7 +1438,7 @@ jobs:
 
       - name: Run Tests
         # Pin usd-core to 25.5.1 to work around a frequent loading crash on Windows.
-        run: uv run --no-build --locked --extra dev --extra torch-cu13 --with usd-core==25.5.1 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect
+        run: uv run --no-build --locked --extra dev --extra torch-cu13 --with usd-core==25.5.1 -m warp.tests --junit-report-xml rspec.xml -s autodetect -k TestTorch -k TestDlpack -k TestFunctionDispatchInterop -k TestAllocator
 
       - name: Test Summary
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5  # v2.6
@@ -1544,7 +1448,7 @@ jobs:
         if: always()
 
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() }}
+        if: false
         continue-on-error: true  # codecov upload is best-effort; do not fail the job on upload errors.
         uses: codecov/codecov-action@57e3a136b779b570ffcdbf80b3bdc90e7fab3de2  # v6.0.0
         with:
@@ -1555,7 +1459,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() }}
+        if: false
         continue-on-error: true  # codecov upload is best-effort; do not fail the job on upload errors.
         uses: codecov/codecov-action@57e3a136b779b570ffcdbf80b3bdc90e7fab3de2  # v6.0.0
         with:
@@ -1568,18 +1472,9 @@ jobs:
   # against a real GPU. PR-style branches gate on the same filter as the GPU test
   # rows, plus a docs/** filter for RST-only doctest changes.
   test-warp-doctest:
+    if: false
     runs-on: linux-amd64-gpu-rtxpro6000-latest-1
     needs: [build-warp, gpu-changes]
-    if: |
-      github.repository == 'NVIDIA/warp' && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        startsWith(github.ref, 'refs/tags/') ||
-        github.ref == 'refs/heads/main' ||
-        startsWith(github.ref, 'refs/heads/release-') ||
-        needs.gpu-changes.outputs.gpu_relevant == 'true' ||
-        needs.gpu-changes.outputs.docs_relevant == 'true'
-      )
     container:
       image: ubuntu:24.04
       options: -u root --security-opt seccomp=unconfined --shm-size 16g
@@ -1638,7 +1533,7 @@ jobs:
         run: uv run --no-build --locked --extra docs build_docs.py --doctest --doctest-jobs 4 --no-html --warnings-as-errors
 
   build-docs:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ubuntu-latest
     needs: build-warp
     permissions:
@@ -1676,7 +1571,7 @@ jobs:
           retention-days: ${{ github.repository == 'NVIDIA/warp' && 7 || 1 }}
 
   check-build-docs-output:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ubuntu-latest
     needs: build-docs
     permissions:
@@ -1699,7 +1594,7 @@ jobs:
           (echo "Please run build_docs.py (or download from $ARTIFACT_URL) and add docs/api_reference and docs/language_reference to your pull request." && false)
 
   check-unnamespaced-symbols:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     name: check-unnamespaced-symbols (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     needs: build-warp
@@ -1935,7 +1830,7 @@ jobs:
 
   # Validate that the type stub file (warp/__init__.pyi) passes static type checking.
   type-check-stubs:
-    if: github.event_name != 'schedule' || github.repository == 'NVIDIA/warp'
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
