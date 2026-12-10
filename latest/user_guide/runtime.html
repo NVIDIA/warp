@@ -3179,13 +3179,12 @@ face normal, face index, and barycentric coordinates:</p>
 <div class="highlight-none notranslate"><div class="highlight"><pre><span></span>[[0. 0. 1.]]
 </pre></div>
 </div>
-<p>Users may update mesh vertex positions at runtime simply by modifying the points buffer.
-After modifying point locations users should call <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Mesh.refit()</span></code></a> to rebuild the bounding volume hierarchy (BVH)
-structure and ensure that queries work correctly.</p>
-<div class="admonition note">
-<p class="admonition-title">Note</p>
-<p>Updating Mesh topology (indices) at runtime is not currently supported. Users should instead recreate a new Mesh object.</p>
-</div>
+<p>Users may update mesh vertex positions at runtime by modifying the points buffer,
+then calling <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Mesh.refit()</span></code></a> to update bounds in the existing BVH.
+Triangle indices may also be modified in place while preserving vertex and triangle
+counts, followed by <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Mesh.refit()</span></code></a>. <code class="docutils literal notranslate"><span class="pre">mesh.indices</span></code> is
+read-only; construct a new <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">Mesh</span></code></a> to replace the index buffer or change
+the vertex or triangle count.</p>
 </section>
 <section id="hash-grids">
 <h3>Hash Grids<a class="headerlink" href="#hash-grids" title="Link to this heading">#</a></h3>

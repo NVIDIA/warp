@@ -526,7 +526,7 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">groups</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7280-L7573"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7280-L7592"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh" title="Link to this definition">#</a></dt>
 <dd><p>Triangle mesh for collision detection, ray casting, and spatial queries.</p>
 <p>Class representing a triangle mesh.</p>
 <dl class="py attribute">
@@ -573,7 +573,7 @@ Should be a 1D array with shape <code class="docutils literal notranslate"><span
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
 <tr class="row-odd"><td><p><a class="reference internal" href="#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-obj docutils literal notranslate"><span class="pre">refit</span></code></a>()</p></td>
-<td><p>Refit the BVH to points.</p></td>
+<td><p>Refit the BVH to the current vertex positions and triangle indices.</p></td>
 </tr>
 </tbody>
 </table>
@@ -581,21 +581,34 @@ Should be a 1D array with shape <code class="docutils literal notranslate"><span
 <p class="rubric">Attributes</p>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
-<tr class="row-odd"><td><p><a class="reference internal" href="#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-obj docutils literal notranslate"><span class="pre">points</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.Mesh.indices" title="warp.Mesh.indices"><code class="xref py py-obj docutils literal notranslate"><span class="pre">indices</span></code></a></p></td>
+<td><p>The mesh's original flattened array of <code class="docutils literal notranslate"><span class="pre">int32</span></code> triangle indices.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-obj docutils literal notranslate"><span class="pre">points</span></code></a></p></td>
 <td><p>The array of mesh's vertex positions of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#warp.Mesh.vars" title="warp.Mesh.vars"><code class="xref py py-obj docutils literal notranslate"><span class="pre">vars</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.Mesh.vars" title="warp.Mesh.vars"><code class="xref py py-obj docutils literal notranslate"><span class="pre">vars</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-obj docutils literal notranslate"><span class="pre">velocities</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-obj docutils literal notranslate"><span class="pre">velocities</span></code></a></p></td>
 <td><p>The array of mesh's velocities of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
 <dl class="py property">
+<dt class="sig sig-object py" id="warp.Mesh.indices">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">indices</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7499-L7508"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.indices" title="Link to this definition">#</a></dt>
+<dd><p>The mesh’s original flattened array of <code class="docutils literal notranslate"><span class="pre">int32</span></code> triangle indices.</p>
+<p>This property is read-only, because the mesh keeps reading the array it was
+constructed with. Modify the array in place and call <a class="reference internal" href="#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">refit()</span></code></a> before
+querying. The array’s shape must remain unchanged. Construct a new mesh to
+use a different index array.</p>
+</dd></dl>
+
+<dl class="py property">
 <dt class="sig sig-object py" id="warp.Mesh.points">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">points</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7498-L7511"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.points" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">points</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7517-L7530"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.points" title="Link to this definition">#</a></dt>
 <dd><p>The array of mesh’s vertex positions of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p>
 <p>The <cite>Mesh.points</cite> property has a custom setter method. Users can modify the vertex positions in-place,
 but <a class="reference internal" href="#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">refit()</span></code></a> must be called manually after such modifications. Alternatively, assigning a new array
@@ -608,9 +621,10 @@ launched. Such a graph is replay-only and cannot be serialized with <a class="re
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.Mesh.refit">
-<span class="sig-name descname"><span class="pre">refit</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7446-L7462"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.refit" title="Link to this definition">#</a></dt>
-<dd><p>Refit the BVH to points.</p>
-<p>This should be called after users modify the <code class="docutils literal notranslate"><span class="pre">points</span></code> data.</p>
+<span class="sig-name descname"><span class="pre">refit</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7446-L7463"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.refit" title="Link to this definition">#</a></dt>
+<dd><p>Refit the BVH to the current vertex positions and triangle indices.</p>
+<p>Call after modifying vertex positions or triangle indices in place. The
+number of vertices and triangles must stay fixed.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>Under a CPU graph capture the refit is recorded and re-run on replay against the
@@ -626,7 +640,7 @@ with <a class="reference internal" href="warp.capture_save.html#warp.capture_sav
 
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.Mesh.velocities">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">velocities</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7538-L7549"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.velocities" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">velocities</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7557-L7568"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.velocities" title="Link to this definition">#</a></dt>
 <dd><p>The array of mesh’s velocities of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p>
 <p>This is a property with a custom setter method. Users can modify the velocities in-place,
 or assign a new array to this property. No refitting is needed for changing velocities.</p>
@@ -691,6 +705,7 @@ replay-only and cannot be serialized with <a class="reference internal" href="wa
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.Mesh"><code class="docutils literal notranslate"><span class="pre">Mesh</span></code></a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.Mesh.id"><code class="docutils literal notranslate"><span class="pre">id</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.Mesh.device"><code class="docutils literal notranslate"><span class="pre">device</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.Mesh.indices"><code class="docutils literal notranslate"><span class="pre">indices</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.Mesh.points"><code class="docutils literal notranslate"><span class="pre">points</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.Mesh.refit"><code class="docutils literal notranslate"><span class="pre">refit()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.Mesh.vars"><code class="docutils literal notranslate"><span class="pre">vars</span></code></a></li>

@@ -19,6 +19,7 @@
 
    .. autosummary::
    
+      ~Mesh.indices
       ~Mesh.points
       ~Mesh.vars
       ~Mesh.velocities
