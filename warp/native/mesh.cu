@@ -56,7 +56,7 @@ __global__ void compute_mesh_edge_lengths(int n, const vec3* points, const int* 
 
 __global__ void compute_average_mesh_edge_length(int n, float* sum_edge_lengths, Mesh* m)
 {
-    m->average_edge_length = sum_edge_lengths[n - 1] / (3 * n);
+    m->average_edge_length = n > 0 ? sum_edge_lengths[n - 1] / (3 * n) : 0.0f;
 }
 
 __global__ void bvh_refit_with_solid_angle_kernel(

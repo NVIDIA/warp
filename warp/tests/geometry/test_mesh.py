@@ -86,6 +86,15 @@ def read_indices_kernel(
     out_indices[tid * 3 + 2] = mesh.indices[tid * 3 + 2]
 
 
+def test_mesh_zero_triangles(test, device):
+    """Construct a mesh that has no triangles."""
+    points = wp.array(POINT_POSITIONS, dtype=wp.vec3, device=device)
+    mesh = wp.Mesh(points, wp.empty(0, dtype=int, device=device))
+    # An invalid access by a device kernel is reported at the next synchronization.
+    wp.synchronize_device(device)
+    test.assertEqual(mesh.indices.shape[0], 0)
+
+
 def test_mesh_read_properties(test, device):
     if device.is_cpu:
         constructors = ["sah", "median"]
@@ -900,6 +909,7 @@ class TestMesh(unittest.TestCase):
 
 
 add_function_test(TestMesh, "test_mesh_read_properties", test_mesh_read_properties, devices=devices)
+add_function_test(TestMesh, "test_mesh_zero_triangles", test_mesh_zero_triangles, devices=devices)
 add_function_test(TestMesh, "test_mesh_query_point", test_mesh_query_point, devices=devices)
 add_function_test(TestMesh, "test_mesh_query_ray", test_mesh_query_ray, devices=devices)
 add_function_test(TestMesh, "test_grouped_mesh_query_ray", test_grouped_mesh_query_ray, devices=devices)
