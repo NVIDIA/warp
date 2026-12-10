@@ -1256,15 +1256,11 @@ jobs:
 
       - name: Run MuJoCo Warp tests
         id: mujoco_tests
-        # Temporarily skip two MuJoCo Warp tests. Remove each skip once the test
-        # passes with Warp main on this runner.
-        # - test_proximal_flag_clear_unchanged asserts an exact node count for a
-        #   captured CUDA graph, and the count doesn't match what Warp main
-        #   captures. MuJoCo Warp's CI runs on CPU, where the test skips.
-        # - test_mesh_mesh_common_translation requires two meshes that only touch
-        #   to report a negative contact distance, and this runner computes
-        #   exactly zero.
-        run: uv run --no-sync pytest -n 4 -ra --pyargs mujoco_warp --junit-xml=rspec.xml -k "not test_proximal_flag_clear_unchanged and not test_mesh_mesh_common_translation"
+        # Temporarily skip test_mesh_mesh_common_translation. It requires two
+        # meshes that only touch to report a negative contact distance, and this
+        # runner computes exactly zero. Remove the skip once the test passes with
+        # Warp main on this runner.
+        run: uv run --no-sync pytest -n 4 -ra --pyargs mujoco_warp --junit-xml=rspec.xml -k "not test_mesh_mesh_common_translation"
 
       - name: Re-run failed MuJoCo Warp tests serially
         if: ${{ failure() && steps.mujoco_tests.outcome == 'failure' }}
