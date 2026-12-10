@@ -8,6 +8,7 @@ import numpy as np
 import warp as wp
 import warp.examples.fem.utils as fem_example_utils
 import warp.fem as fem
+from warp._src.fem.matrix_free_tensor import _kernel_options_with_defaults
 from warp.optim.linear import LinearOperator, cg
 from warp.tests.unittest_utils import *
 
@@ -389,6 +390,32 @@ def test_tensor_product_apis(test, device):
         test.assertIsNone(tri_space.basis.shape.tensor_product_nodes_1d())
         test.assertIsNone(fem.RegularQuadrature(fem.Cells(tri_geo), order=2).tensor_product_points_1d())
 
+        # A custom quadrature that predates the tensor accessor must fall back, not raise
+        class LegacyQuadrature(fem.RegularQuadrature):
+            tensor_product_points_1d = fem.Quadrature.tensor_product_points_1d
+
+        legacy_domain = fem.Cells(geo)
+        legacy_quadrature = LegacyQuadrature(legacy_domain, order=4)
+        test.assertIsNone(legacy_quadrature.tensor_product_points_1d())
+        legacy_op = fem.integrate(
+            _mass_diffusion_form,
+            quadrature=legacy_quadrature,
+            fields={
+                "u": fem.make_trial(space, domain=legacy_domain),
+                "v": fem.make_test(space, domain=legacy_domain),
+            },
+            assembly="matrix_free",
+        )
+        test.assertEqual(legacy_op._matrix_free_node, "generic")
+
+
+def test_tensor_node_kernel_options(test, device):
+    # The caller's enable_backward choice is inherited; the tensor kernel does not force it off
+    test.assertNotIn("enable_backward", _kernel_options_with_defaults(None))
+    test.assertTrue(_kernel_options_with_defaults({"enable_backward": True})["enable_backward"])
+    test.assertFalse(_kernel_options_with_defaults({"enable_backward": False})["enable_backward"])
+    test.assertEqual(_kernel_options_with_defaults(None)["max_unroll"], 1 << 14)
+
 
 devices = get_test_devices()
 
@@ -403,6 +430,9 @@ add_function_test(TestFemMatrixFree, "test_matrix_free_matvec_args", test_matrix
 add_function_test(TestFemMatrixFree, "test_matrix_free_errors", test_matrix_free_errors, devices=devices)
 add_function_test(TestFemMatrixFree, "test_matrix_free_tensor_node", test_matrix_free_tensor_node, devices=devices)
 add_function_test(TestFemMatrixFree, "test_tensor_product_apis", test_tensor_product_apis, devices=devices)
+add_function_test(
+    TestFemMatrixFree, "test_tensor_node_kernel_options", test_tensor_node_kernel_options, devices=devices
+)
 
 
 if __name__ == "__main__":

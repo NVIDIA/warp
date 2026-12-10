@@ -87,6 +87,14 @@ class Quadrature:
         """Maximum number of points per element if known, or ``None`` otherwise"""
         return None
 
+    def tensor_product_points_1d(self) -> np.ndarray | None:
+        """Return the 1D quadrature points if the rule is a tensor product, or ``None``.
+
+        The default returns ``None``. Rules that are Cartesian products of a 1D rule, such as
+        :class:`RegularQuadrature` on square and cube reference elements, override this.
+        """
+        return None
+
     def evaluation_points_per_element(self) -> int | None:
         """Number of evaluation indices reserved for each element, if they are laid out regularly.
 

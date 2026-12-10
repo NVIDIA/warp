@@ -130,7 +130,6 @@ def tensor_product_tables(
 def _kernel_options_with_defaults(kernel_options: dict[str, Any] | None) -> dict[str, Any]:
     """Keep caller options; only fill in the defaults this kernel needs."""
     options = dict(kernel_options or {})
-    options.setdefault("enable_backward", False)
     options.setdefault("max_unroll", 1 << 14)
     return options
 
