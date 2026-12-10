@@ -7362,7 +7362,7 @@ class Mesh:
         self.device = points.device
         self._points = points
         self._velocities = velocities
-        self.indices = indices
+        self._indices = indices
         self.groups = groups
         self.support_winding_number = support_winding_number
         """Whether the mesh was built with the data structures that
@@ -7444,9 +7444,10 @@ class Mesh:
             pass
 
     def refit(self):
-        """Refit the BVH to points.
+        """Refit the BVH to the current vertex positions and triangle indices.
 
-        This should be called after users modify the ``points`` data.
+        Call after modifying vertex positions or triangle indices in place. The
+        number of vertices and triangles must stay fixed.
 
         Note:
             Under a CPU graph capture the refit is recorded and re-run on replay against the
@@ -7494,6 +7495,24 @@ class Mesh:
             for capture_ref, arr in self._capture_retained_arrays
             if capture_ref() is not None or arr.ptr in read_ptrs
         ]
+
+    @property
+    def indices(self):
+        """The mesh's original flattened array of ``int32`` triangle indices.
+
+        This property is read-only, because the mesh keeps reading the array it was
+        constructed with. Modify the array in place and call :meth:`refit` before
+        querying. The array's shape must remain unchanged. Construct a new mesh to
+        use a different index array.
+        """
+        return self._indices
+
+    @indices.setter
+    def indices(self, value):
+        raise AttributeError(
+            "Mesh.indices is read-only because the mesh keeps reading the array it was constructed with. "
+            "Edit that array in place and call refit(), or construct a new Mesh."
+        )
 
     @property
     def points(self):

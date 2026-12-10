@@ -2775,12 +2775,12 @@ face normal, face index, and barycentric coordinates:
     [[0. 0. 1.]]
 
 
-Users may update mesh vertex positions at runtime simply by modifying the points buffer.
-After modifying point locations users should call :meth:`Mesh.refit()` to rebuild the bounding volume hierarchy (BVH)
-structure and ensure that queries work correctly.
-
-.. note::
-    Updating Mesh topology (indices) at runtime is not currently supported. Users should instead recreate a new Mesh object.
+Users may update mesh vertex positions at runtime by modifying the points buffer,
+then calling :meth:`Mesh.refit()` to update bounds in the existing BVH.
+Triangle indices may also be modified in place while preserving vertex and triangle
+counts, followed by :meth:`Mesh.refit()`. ``mesh.indices`` is
+read-only; construct a new :class:`Mesh` to replace the index buffer or change
+the vertex or triangle count.
 
 
 Hash Grids
