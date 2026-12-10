@@ -155,6 +155,38 @@ def test_array_scan_strided_views(test, device):
     np.testing.assert_allclose(result_exc_base[::2], sentinel)
 
 
+def test_array_scan_stride_range(test, device):
+    """Reject scan strides that don't fit the native int32 argument instead of wrapping them."""
+    # A byte stride of 2**32 + 4 wraps to 4 when truncated, so a missing range
+    # check scans in-bounds elements instead of crashing.
+    wrapping_stride = 2**32 + 4
+    expected = np.arange(8, dtype=np.int32)
+    backing = wp.array(expected, dtype=int, device=device)
+    view = wp.array(ptr=backing.ptr, dtype=int, shape=(2,), strides=(wrapping_stride,), capacity=32, device=device)
+    contiguous = wp.full(2, -1, dtype=int, device=device)
+
+    # Check the input and the output separately, so a check that only looks at one of them fails.
+    with test.assertRaisesRegex(ValueError, rf"array_scan\(\) .*got {wrapping_stride} bytes"):
+        wp.utils.array_scan(view, contiguous)
+
+    np.testing.assert_array_equal(contiguous.numpy(), [-1, -1])
+
+    with test.assertRaisesRegex(ValueError, rf"array_scan\(\) .*got {wrapping_stride} bytes"):
+        wp.utils.array_scan(contiguous, view)
+
+    np.testing.assert_array_equal(backing.numpy(), expected)
+
+
+def test_array_scan_single_element_stride_range(test, device):
+    """Accept any stride when scanning a single element, since only index 0 is read."""
+    backing = wp.array(np.arange(1, 9, dtype=np.int32), dtype=int, device=device)
+    single = wp.array(ptr=backing.ptr, dtype=int, shape=(1,), strides=(2**32 + 4,), capacity=32, device=device)
+    out = wp.zeros(1, dtype=int, device=device)
+
+    wp.utils.array_scan(single, out)
+    np.testing.assert_array_equal(out.numpy(), [1])
+
+
 def test_array_scan_empty(test, device):
     values = wp.array((), dtype=int, device=device)
     result = wp.array((), dtype=int, device=device)
@@ -1925,6 +1957,13 @@ class TestUtils(unittest.TestCase):
 add_function_test(TestUtils, "test_array_scan", test_array_scan, devices=devices)
 add_function_test(TestUtils, "test_array_scan_vector", test_array_scan_vector, devices=devices)
 add_function_test(TestUtils, "test_array_scan_strided_views", test_array_scan_strided_views, devices=devices)
+add_function_test(TestUtils, "test_array_scan_stride_range", test_array_scan_stride_range, devices=devices)
+add_function_test(
+    TestUtils,
+    "test_array_scan_single_element_stride_range",
+    test_array_scan_single_element_stride_range,
+    devices=devices,
+)
 add_function_test(TestUtils, "test_array_scan_empty", test_array_scan_empty, devices=devices)
 add_function_test(
     TestUtils, "test_array_scan_error_sizes_mismatch", test_array_scan_error_sizes_mismatch, devices=devices

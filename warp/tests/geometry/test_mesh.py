@@ -86,6 +86,15 @@ def read_indices_kernel(
     out_indices[tid * 3 + 2] = mesh.indices[tid * 3 + 2]
 
 
+def test_mesh_zero_triangles(test, device):
+    """Construct a mesh that has no triangles."""
+    points = wp.array(POINT_POSITIONS, dtype=wp.vec3, device=device)
+    mesh = wp.Mesh(points, wp.empty(0, dtype=int, device=device))
+    # An invalid access by a device kernel is reported at the next synchronization.
+    wp.synchronize_device(device)
+    test.assertEqual(mesh.indices.shape[0], 0)
+
+
 def test_mesh_read_properties(test, device):
     if device.is_cpu:
         constructors = ["sah", "median"]
@@ -316,6 +325,45 @@ def query_ray_hit_kernel(
         hit_result[0] = 1
     else:
         hit_result[0] = 0
+
+
+def test_mesh_indices_read_only(test, device):
+    """Reject assigning a different index array to a mesh."""
+    points = wp.array(POINT_POSITIONS, dtype=wp.vec3, device=device)
+    indices = wp.array(RIGHT_HANDED_FACE_VERTEX_INDICES, dtype=int, device=device)
+    mesh = wp.Mesh(points, indices)
+    replacement = wp.array(LEFT_HANDED_FACE_VERTEX_INDICES, dtype=int, device=device)
+    with test.assertRaisesRegex(AttributeError, "read-only"):
+        mesh.indices = replacement
+    test.assertIs(mesh.indices, indices)
+    # The mesh keeps the array that its queries read alive.
+    reference = weakref.ref(indices)
+    del indices
+    gc.collect()
+    test.assertIs(mesh.indices, reference())
+
+
+@wp.kernel(enable_backward=False)
+def query_distance_kernel(mesh_id: wp.uint64, point: wp.vec3, max_dist: float, distance: wp.array[float]):
+    query = wp.mesh_query_point_no_sign(mesh_id, point, max_dist)
+    distance[0] = -1.0
+    if query.result:
+        distance[0] = wp.length(point - wp.mesh_eval_position(mesh_id, query.face, query.u, query.v))
+
+
+def test_mesh_indices_edit_in_place(test, device):
+    """Find a triangle moved by an in-place index edit once the mesh is refit."""
+    # Two triangles ten units apart share one vertex array, and the mesh starts as the first.
+    points = wp.array(
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (10, 0, 0), (11, 0, 0), (10, 1, 0)], dtype=wp.vec3, device=device
+    )
+    mesh = wp.Mesh(points, wp.array([0, 1, 2], dtype=int, device=device))
+    mesh.indices.assign([3, 4, 5])
+    mesh.refit()
+    distance = wp.zeros(1, dtype=float, device=device)
+    for point, expected in ((wp.vec3(10.25, 0.25, 0.5), 0.5), (wp.vec3(0.25, 0.25, 0.5), -1.0)):
+        wp.launch(query_distance_kernel, 1, inputs=[mesh.id, point, 1.0, distance], device=device)
+        test.assertAlmostEqual(float(distance.numpy()[0]), expected, places=5)
 
 
 def test_mesh_refit(test, device):
@@ -900,10 +948,13 @@ class TestMesh(unittest.TestCase):
 
 
 add_function_test(TestMesh, "test_mesh_read_properties", test_mesh_read_properties, devices=devices)
+add_function_test(TestMesh, "test_mesh_zero_triangles", test_mesh_zero_triangles, devices=devices)
 add_function_test(TestMesh, "test_mesh_query_point", test_mesh_query_point, devices=devices)
 add_function_test(TestMesh, "test_mesh_query_ray", test_mesh_query_ray, devices=devices)
 add_function_test(TestMesh, "test_grouped_mesh_query_ray", test_grouped_mesh_query_ray, devices=devices)
 add_function_test(TestMesh, "test_mesh_refit", test_mesh_refit, devices=devices)
+add_function_test(TestMesh, "test_mesh_indices_read_only", test_mesh_indices_read_only, devices=devices)
+add_function_test(TestMesh, "test_mesh_indices_edit_in_place", test_mesh_indices_edit_in_place, devices=devices)
 add_function_test(TestMesh, "test_mesh_refit_graph", test_mesh_refit_graph, devices=cuda_devices_with_mempool)
 add_function_test(
     TestMesh,

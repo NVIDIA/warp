@@ -172,7 +172,7 @@ uint64_t wp_mesh_create_host(
         // compute edge lengths
         sum += length(p0 - p1) + length(p0 - p2) + length(p2 - p1);
     }
-    m->average_edge_length = sum / (num_tris * 3);
+    m->average_edge_length = num_tris > 0 ? sum / (num_tris * 3) : 0.0f;
 
 #ifndef WP_DISABLE_CUBQL
     if (use_cubql) {
@@ -284,7 +284,7 @@ void wp_mesh_refit_host(uint64_t id)
 
         sum += length(p0 - p1) + length(p0 - p2) + length(p2 - p1);
     }
-    m->average_edge_length = sum / (m->num_tris * 3);
+    m->average_edge_length = m->num_tris > 0 ? sum / (m->num_tris * 3) : 0.0f;
 
     if (m->solid_angle_props) {
         // If solid angle were used, use refit solid angle

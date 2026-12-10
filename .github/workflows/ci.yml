@@ -987,7 +987,7 @@ jobs:
           show: "fail"
         if: always()
 
-  test-warp-gpu-linux-gb300:
+  test-warp-gpu-windows-gb300:
     needs: [build-warp, gpu-changes]
     if: |
       github.repository == 'NVIDIA/warp' && (
@@ -1256,15 +1256,11 @@ jobs:
 
       - name: Run MuJoCo Warp tests
         id: mujoco_tests
-        # Temporarily skip two MuJoCo Warp tests. Remove each skip once the test
-        # passes with Warp main on this runner.
-        # - test_proximal_flag_clear_unchanged asserts an exact node count for a
-        #   captured CUDA graph, and the count doesn't match what Warp main
-        #   captures. MuJoCo Warp's CI runs on CPU, where the test skips.
-        # - test_mesh_mesh_common_translation requires two meshes that only touch
-        #   to report a negative contact distance, and this runner computes
-        #   exactly zero.
-        run: uv run --no-sync pytest -n 4 -ra --pyargs mujoco_warp --junit-xml=rspec.xml -k "not test_proximal_flag_clear_unchanged and not test_mesh_mesh_common_translation"
+        # Temporarily skip test_mesh_mesh_common_translation. It requires two
+        # meshes that only touch to report a negative contact distance, and this
+        # runner computes exactly zero. Remove the skip once the test passes with
+        # Warp main on this runner.
+        run: uv run --no-sync pytest -n 4 -ra --pyargs mujoco_warp --junit-xml=rspec.xml -k "not test_mesh_mesh_common_translation"
 
       - name: Re-run failed MuJoCo Warp tests serially
         if: ${{ failure() && steps.mujoco_tests.outcome == 'failure' }}
@@ -1475,7 +1471,7 @@ jobs:
       )
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Display GPU information
         run: nvidia-smi
@@ -1500,9 +1496,37 @@ jobs:
           name: build-artifact-windows-cuda13
           path: .
 
+      - name: Install Visual C++ runtime
+        # The runner image's C++ runtime is too old to load PyTorch.
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "vc_redist.x64.exe"
+          Invoke-WebRequest -Uri https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile $installer
+          $signature = Get-AuthenticodeSignature $installer
+          $signer = $signature.SignerCertificate
+          # The signature status covers validity; the chain only identifies
+          # the root, so its own result is not checked.
+          $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+          $chain.ChainPolicy.RevocationMode = "NoCheck"
+          $null = $chain.Build($signer)
+          $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
+          # Microsoft Root Certificate Authority 2011
+          $expectedRoot = "8F43288AD272F3103B6FB1428485EA3014C0BCFE"
+          $expectedSigner = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+          if ($signature.Status -ne "Valid" -or $signer.Subject -ne $expectedSigner -or $root.Thumbprint -ne $expectedRoot) {
+            throw "Unexpected installer signature: status $($signature.Status), signer '$($signer.Subject)', root '$($root.Subject)' ($($root.Thumbprint))"
+          }
+          Write-Host "Installing Visual C++ runtime $((Get-Item $installer).VersionInfo.FileVersion)"
+          $process = Start-Process -FilePath $installer -ArgumentList "/install", "/quiet", "/norestart" -Wait -PassThru
+          if ($process.ExitCode -notin 0, 1638, 3010) {
+            throw "Visual C++ runtime installer failed with exit code $($process.ExitCode)"
+          }
+
       - name: Report Warp diagnostics
         # See the note in test-warp-gpu-linux; the Warp counterpart to nvidia-smi.
-        run: uv run --no-build --locked --extra dev --extra torch-cu13 --with usd-core==25.5.1 python -c "import warp as wp; wp.print_diagnostics(); assert wp.get_cuda_devices(), 'No CUDA device visible to Warp'"
+        # Also import PyTorch, so a broken install fails the job instead of
+        # silently dropping the PyTorch interop tests.
+        run: uv run --no-build --locked --extra dev --extra torch-cu13 --with usd-core==25.5.1 python -c "import warp as wp; wp.print_diagnostics(); assert wp.get_cuda_devices(), 'No CUDA device visible to Warp'; import torch"
 
       - name: Run Tests
         # Pin usd-core to 25.5.1 to work around a frequent loading crash on Windows.

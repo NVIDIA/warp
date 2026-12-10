@@ -775,7 +775,8 @@ contains_any(HaystackIter haystack_begin, HaystackIter haystack_end, NeedleIter 
 void* wp_alloc_pinned(size_t s, const char* tag)
 {
     void* ptr = NULL;
-    check_cuda(cudaMallocHost(&ptr, s));
+    if (!check_cuda(cudaMallocHost(&ptr, s)))
+        cudaGetLastError();  // clear the reported error so later error checks don't report it again
     if (g_alloc_tracker.enabled && ptr)
         g_alloc_tracker.record_alloc(ptr, s, ALLOC_KIND_PINNED, -1, tag);
     return ptr;
@@ -844,7 +845,8 @@ void* wp_alloc_device_default(void* context, size_t s, const char* tag)
     ContextGuard guard(context);
 
     void* ptr = NULL;
-    check_cuda(cudaMalloc(&ptr, s));
+    if (!check_cuda(cudaMalloc(&ptr, s)))
+        cudaGetLastError();  // clear the reported error so later error checks don't report it again
 
     if (g_alloc_tracker.enabled && ptr)
         g_alloc_tracker.record_alloc(ptr, s, ALLOC_KIND_DEVICE, wp_cuda_context_get_device_ordinal(context), tag);
@@ -937,7 +939,8 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
         return ptr;
     }
 
-    check_cuda(cudaMallocAsync(&ptr, s, stream));
+    if (!check_cuda(cudaMallocAsync(&ptr, s, stream)))
+        cudaGetLastError();  // clear the reported error so later error checks don't report it again
 
     if (ptr) {
         // if the stream is capturing, the allocation requires special handling
@@ -1005,8 +1008,10 @@ void* wp_alloc_device_managed(void* context, size_t s, const char* tag)
 
     void* ptr = NULL;
 
-    if (!check_cuda(cudaMallocManaged(&ptr, s, cudaMemAttachGlobal)))
+    if (!check_cuda(cudaMallocManaged(&ptr, s, cudaMemAttachGlobal))) {
+        cudaGetLastError();  // clear the reported error so later error checks don't report it again
         return NULL;
+    }
 
     if (g_alloc_tracker.enabled && ptr)
         g_alloc_tracker.record_alloc(ptr, s, ALLOC_KIND_DEVICE, wp_cuda_context_get_device_ordinal(context), tag);

@@ -107,6 +107,11 @@ bool volume_validate_grid_metadata(
     const pnanovdb_grid_t& grid_data, uint64_t buffer_size, uint64_t& metadata_offset, uint64_t& metadata_size
 )
 {
+    // NanoVDB retired IndexMask (21) and OnIndexMask (22) but retains placeholder entries in its layout table.
+    if (grid_data.grid_type == PNANOVDB_GRID_TYPE_UNKNOWN || grid_data.grid_type >= PNANOVDB_GRID_TYPE_END
+        || grid_data.grid_type == 21 || grid_data.grid_type == 22)
+        return false;
+
     // A NanoVDB grid starts with a grid header followed by a tree header.
     const uint64_t minimum_grid_size = sizeof(pnanovdb_grid_t) + sizeof(pnanovdb_tree_t);
     if (grid_data.grid_size < minimum_grid_size || grid_data.grid_size > buffer_size) {
@@ -331,16 +336,13 @@ int volume_validate_index_leaves(
     // before any kernel uses it to access that array.
 
     // Each leaf covers an 8x8x8 block. Index assigns a slot to every voxel in the block, including inactive ones.
-    // OnIndex assigns slots only to voxels marked active in the leaf's value mask. The Mask variants add a separate
-    // per-voxel mask and keep their base type's index mapping.
+    // OnIndex assigns slots only to voxels marked active in the leaf's value mask.
     bool active_only;
     switch (grid_type) {
     case PNANOVDB_GRID_TYPE_INDEX:
-    case PNANOVDB_GRID_TYPE_INDEXMASK:
         active_only = false;
         break;
     case PNANOVDB_GRID_TYPE_ONINDEX:
-    case PNANOVDB_GRID_TYPE_ONINDEXMASK:
         active_only = true;
         break;
     default:
@@ -355,7 +357,7 @@ int volume_validate_index_leaves(
     // leaves after finding one, so a malformed leaf is still reported as invalid rather than too large.
     bool exceeds_index_limit = false;
 
-    // All four index leaf types keep what this check reads in their first 96 bytes: the value mask at [16, 80),
+    // Both index leaf types keep what this check reads in their first 96 bytes: the value mask at [16, 80),
     // then the base index and on-index prefix sums at leaf_off_table = 80.
     constexpr uint32_t index_leaf_header_size = 96;
     static_assert(
@@ -400,8 +402,7 @@ int volume_validate_index_leaves(
             // NanoVDB gives empty leaves after the last active voxel a base index one past the voxel count.
             if (pnanovdb_leaf_onindex_get_value_count(buf, leaf) == 0)
                 continue;
-            // With consistent counts, the last active voxel has the largest index. The onindex accessors also cover
-            // OnIndexMask, which shares the leaf layout.
+            // With consistent counts, the last active voxel has the largest index.
             last_index = pnanovdb_leaf_onindex_get_last_offset(buf, leaf);
         } else {
             // Index leaves assign a slot to every voxel, so the last slot has the largest index.
@@ -610,9 +611,6 @@ static int volume_validate_grid(const uint8_t* grid_buffer, uint64_t available_s
     if (!volume_validate_grid_metadata(grid_data, available_size, metadata_offset, metadata_size))
         return WP_VOLUME_VALIDATION_INVALID;
 
-    if (grid_data.grid_type == PNANOVDB_GRID_TYPE_UNKNOWN || grid_data.grid_type >= PNANOVDB_GRID_TYPE_END)
-        return WP_VOLUME_VALIDATION_INVALID;
-
     std::vector<pnanovdb_gridblindmetadata_t> blind_metadata(grid_data.blind_metadata_count);
     if (metadata_size > 0) {
         std::memcpy(blind_metadata.data(), grid_buffer + metadata_offset, metadata_size);
@@ -818,9 +816,10 @@ uint64_t volume_create_rebuildable_device(
     volume.tree_data.node_count_upper = capacities.upper_count;
     volume.tree_data.node_count_lower = capacities.lower_count;
     volume.tree_data.node_count_leaf = capacities.leaf_count;
-    volume.tree_data.tile_count_upper = capacities.upper_count;
-    volume.tree_data.tile_count_lower = capacities.lower_count;
-    volume.tree_data.tile_count_leaf = capacities.leaf_count;
+    // Warp stores values in leaf voxels and creates no active tile values in the internal or root nodes.
+    volume.tree_data.tile_count_root = 0;
+    volume.tree_data.tile_count_upper = 0;
+    volume.tree_data.tile_count_lower = 0;
     volume.tree_data.voxel_count = capacities.voxel_count;
 
     uint64_t id = reinterpret_cast<uint64_t>(grid);
@@ -871,7 +870,6 @@ void wp_volume_get_tile_and_voxel_count(uint64_t id, uint32_t& tile_count, uint6
 
         switch (grid_type) {
         case PNANOVDB_GRID_TYPE_ONINDEX:
-        case PNANOVDB_GRID_TYPE_ONINDEXMASK:
             // number of indexable voxels is number of active voxels
             voxel_count = volume->tree_data.voxel_count;
             break;
@@ -906,7 +904,6 @@ void wp_volume_get_active_stats(
 
     switch (grid_data.grid_type) {
     case PNANOVDB_GRID_TYPE_ONINDEX:
-    case PNANOVDB_GRID_TYPE_ONINDEXMASK:
         *voxel_count = tree_data.voxel_count;
         break;
     default:
@@ -1107,6 +1104,7 @@ static bool volume_check_rebuildable_point_count(int num_points, uint32_t* statu
     if (num_points > 0)
         return true;
 
+    volume_builder::internal::report_point_count_failure(size_t(num_points));
     volume_set_host_status(status, WP_VOLUME_REBUILD_INVALID_INPUT);
     return false;
 }

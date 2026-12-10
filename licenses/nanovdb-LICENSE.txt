@@ -1,6 +1,6 @@
 This license applies to the NanoVDB headers in warp/native/nanovdb/.
-These headers are from OpenVDB v12.1.0:
-https://github.com/AcademySoftwareFoundation/openvdb/tree/v12.1.0/nanovdb/nanovdb
+These headers are from OpenVDB v14.0.0:
+https://github.com/AcademySoftwareFoundation/openvdb/tree/v14.0.0/nanovdb/nanovdb
 
 Copyright Contributors to the OpenVDB Project
 SPDX-License-Identifier: Apache-2.0

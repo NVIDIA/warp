@@ -216,10 +216,6 @@ CUDA_CALLABLE inline pnanovdb_uint64_t get_grid_voxel_index(
         return pnanovdb_leaf_index_get_value_index(buf, value_address, PNANOVDB_REF(ijk));
     case PNANOVDB_GRID_TYPE_ONINDEX:
         return pnanovdb_leaf_onindex_get_value_index(buf, value_address, PNANOVDB_REF(ijk));
-    case PNANOVDB_GRID_TYPE_INDEXMASK:
-        return pnanovdb_leaf_indexmask_get_value_index(buf, value_address, PNANOVDB_REF(ijk));
-    case PNANOVDB_GRID_TYPE_ONINDEXMASK:
-        return pnanovdb_leaf_onindexmask_get_value_index(buf, value_address, PNANOVDB_REF(ijk));
     default:
         return leaf_regular_get_voxel_index(buf, value_address, PNANOVDB_REF(ijk));
     }
@@ -823,7 +819,6 @@ CUDA_CALLABLE inline int32_t volume_voxel_count(uint64_t id)
     uint64_t count;
     switch (grid_type) {
     case PNANOVDB_GRID_TYPE_ONINDEX:
-    case PNANOVDB_GRID_TYPE_ONINDEXMASK:
         count = pnanovdb_tree_get_voxel_count(buf, tree);
         break;
     default:

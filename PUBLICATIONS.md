@@ -7,6 +7,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 
 ## 2026
 
+- **Automated crystal orientation mapping by analytic azimuthal-harmonic correlation of sparse Bragg peak lists**. *S. You, J. Metz, J. Boehmer, M. Wu, J. Will, J. Vollhüter, S. Neumeier, P.-C. Liao, J. Bachmann, E. Spiecker, P. M. Pelz*. December 2026. [arXiv:2612.06060](https://arxiv.org/abs/2612.06060)
 - **A GPU-Native Atom-Resolved Framework for Moiré Analysis of Twisted Bilayer Graphene**. *S. Kim, Y.-G. Kim, S. Choi, J. Wang, S. Lee*. November 2026. [arXiv:2611.36624](https://arxiv.org/abs/2611.36624)
 - **FOCI: Trajectory Optimization on Gaussian Splats for Gaussian Robots**. *M. Gomez Andreu, C. Martinez Cuenca, M. Wilder-Smith, V. Klemm, V. Patil, M. Hutter, J. Tordesillas*. November 2026. [arXiv:2611.33380](https://arxiv.org/abs/2611.33380)
 - **Slipstream: nonlinear beam dynamics in PyTorch**. *J. K. Jones, A. D. Brynes, M. King, H. L. Owen, A. Pollard*. November 2026. [arXiv:2611.32300](https://arxiv.org/abs/2611.32300)
@@ -18,6 +19,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 - **Implicit velocity projection method for incompressible SPH fluids**. *M. H. Kee, J. Ahn, S. Park, K. Um, J. Han*. November 2026. [DOI:10.1145/3829340.3842220](https://doi.org/10.1145/3829340.3842220)
 - **A Finite-Element Method for Elastic Stress Inversion from Wellbore Deformation**. *D. Wang, Y. Li, K. Zhang, X. Hu, J. Sun*. November 2026. [DOI:10.3390/app162211395](https://doi.org/10.3390/app162211395)
 - **CuPIQP: A Batched and Differentiable QP Solver on GPUs for Robot Learning and Control**. *F. Song, R. Schwan, Y. Chen, Y. Jiang, C. N. Jones*. October 2026. [arXiv:2610.41021](https://arxiv.org/abs/2610.41021)
+- **PhysicsNeMo-Mesh: GPU-Native Meshes and Simulation Cases for Physics AI**. *P. D. Sharpe, C. Adams, N. Sobhani, S. Choudhry*. October 2026. [arXiv:2610.39072](https://arxiv.org/abs/2610.39072)
 - **Multimodal MPC via Bayesian Set Optimization for Dynamic Manipulation of Deformable Linear Objects**. *Y. Long, G. Solak, A. Ajoudani*. October 2026. [arXiv:2610.31852](https://arxiv.org/abs/2610.31852)
 - **RLMuscle: Muscle-Driven Character Animation via Reinforcement Learning**. *C. Li, S. Yu, Y. Gao, S. Li, P. Yu, A. Hao, H. Wang*. October 2026. [arXiv:2610.30033](https://arxiv.org/abs/2610.30033)
 - **DefFlow: Goal-Conditioned Deformable Object Manipulation using 3D Point Flows**. *G. Singh, S. Orozco, R. Duong, M. T. Akbulut, G. Konidaris, S. Sridhar*. October 2026. [arXiv:2610.22827](https://arxiv.org/abs/2610.22827)

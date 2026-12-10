@@ -3292,6 +3292,30 @@ class shape_t(ctypes.Structure):
         pass
 
 
+# Writes a descriptor's dimensions and byte strides as signed 32-bit integers, zeroing the unused
+# dimensions and raising struct.error when a value doesn't fit. Indexed by the number of dimensions.
+_ARRAY_DESCRIPTOR_FORMATS = tuple(
+    struct.Struct(f"={ndim}i{(ARRAY_MAX_DIMS - ndim) * 4}x{ndim}i") for ndim in range(ARRAY_MAX_DIMS + 1)
+)
+
+
+def _array_descriptor_range_error(shape, strides) -> ValueError | None:
+    """Return the error for the first dimension or stride that doesn't fit in a signed 32-bit integer, if any."""
+    try:
+        check_array_shape(shape)
+    except ValueError as error:
+        return error
+
+    for i, stride in enumerate(strides):
+        if not -(2**31) <= stride < 2**31:
+            return ValueError(
+                "Array byte strides must fit in a signed 32-bit integer to be passed to native code, "
+                f"got {stride} bytes in dimension {i}."
+            )
+
+    return None
+
+
 class array_t(ctypes.Structure):
     _fields_ = (
         ("data", ctypes.c_uint64),
@@ -3307,9 +3331,29 @@ class array_t(ctypes.Structure):
         self.grad = grad
         self.ndim = ndim
         self.flags = flags
-        for i in range(ndim):
-            self.shape[i] = shape[i]
-            self.strides[i] = strides[i]
+        shape = shape[:ndim]
+        strides = strides[:ndim]
+
+        # ctypes silently wraps out-of-range values, which would make kernels address the wrong memory,
+        # so write the dimensions and strides through struct, which rejects values that don't fit.
+        try:
+            _ARRAY_DESCRIPTOR_FORMATS[ndim].pack_into(self, _ARRAY_DESCRIPTOR_SHAPE_OFFSET, *shape, *strides)
+        except struct.error:
+            # A stride on a dimension of size 1, or in an empty array, only ever multiplies index 0,
+            # so don't reject it. Store its low 32 bits, as ctypes would: native code may compare
+            # it against a dense layout that it computes in 32 bits.
+            empty = 0 in shape
+            strides = tuple(
+                (stride + 2**31) % 2**32 - 2**31 if empty or dim_size == 1 else stride
+                for dim_size, stride in zip(shape, strides, strict=False)
+            )
+            try:
+                _ARRAY_DESCRIPTOR_FORMATS[ndim].pack_into(self, _ARRAY_DESCRIPTOR_SHAPE_OFFSET, *shape, *strides)
+            except struct.error:
+                error = _array_descriptor_range_error(shape, strides)
+                if error is None:
+                    raise
+                raise error from None
 
     # structured type description used when array_t is packed in a struct and shared via numpy structured array.
     @classmethod
@@ -3320,6 +3364,9 @@ class array_t(ctypes.Structure):
     def numpy_value(self):
         return (self.data, self.grad, list(self.shape), list(self.strides), self.ndim, self.flags)
 
+
+# _ARRAY_DESCRIPTOR_FORMATS writes the shape and then the strides, which follow it in array_t
+_ARRAY_DESCRIPTOR_SHAPE_OFFSET = array_t.shape.offset
 
 # NOTE: must match array_t._fields_
 array_t._numpy_dtype_ = {
@@ -3996,6 +4043,9 @@ def array_ctype_from_interface(interface: dict, dtype=None, owner=None):
     shape = interface.get("shape")
     strides = interface.get("strides")
     typestr = interface.get("typestr")
+
+    # the descriptor only rejects dimensions that don't fit in 32 bits, so also reject negative ones like wp.array()
+    check_array_shape(shape)
 
     element_dtype = dtype_from_numpy(np.dtype(typestr))
 
@@ -5065,13 +5115,11 @@ class array(Array[DType, NDim]):
 
         for idx, k in enumerate(key):
             if isinstance(k, slice):
-                start, stop, step = k.start, k.stop, k.step
-                if start is None:
-                    start = 0
-                if stop is None:
-                    stop = self.shape[idx]
-                if step is None:
-                    step = 1
+                # operator.index() rejects non-integers, and turns NumPy integers into Python ints,
+                # whose arithmetic can't wrap or overflow
+                start = 0 if k.start is None else operator.index(k.start)
+                stop = self.shape[idx] if k.stop is None else operator.index(k.stop)
+                step = 1 if k.step is None else operator.index(k.step)
                 if step == 0:
                     raise ValueError("slice step cannot be zero")
                 if start < 0:
@@ -5086,11 +5134,12 @@ class array(Array[DType, NDim]):
                 if stop < start:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
 
+                # cast stride to int, since NumPy integer arithmetic would silently wrap
+                # the new stride or the pointer offset
+                stride = int(self.strides[idx])
                 new_shape.append(-((stop - start) // -step))  # ceil division
-                new_strides.append(self.strides[idx] * step)
-
-                # cast stride to int to avoid Numpy int32 overflow when adding to large pointer addresses
-                ptr_offset += int(self.strides[idx]) * start
+                new_strides.append(stride * step)
+                ptr_offset += stride * start
 
             elif isinstance(k, array):
                 # note: index array properties will be checked during indexedarray construction
@@ -5327,11 +5376,13 @@ class array(Array[DType, NDim]):
             # write-after-read.
             self.mark_init()
             return
-        self._apic_ensure_tracked()
         if self.is_contiguous:
+            self._apic_ensure_tracked()
             # simple memset is usually faster than generic fill
             self.device.memset(self.ptr, 0, self.size * type_size_in_bytes(self.dtype))
         else:
+            # fill_() tracks the array only once its descriptor is built, so a rejected
+            # stride leaves an APIC capture untouched
             self.fill_(0)
         self.mark_init()
 
@@ -5409,6 +5460,8 @@ class array(Array[DType, NDim]):
             _check_fill_capturable(self.device, cvalue_size)
         else:
             _check_fill_capturable(self.device, cvalue_size, self.strides, self.dtype, value)
+        # build the descriptor before tracking, so a rejected stride leaves the capture untouched
+        carr = None if self.is_contiguous else self.__ctype__()
         self._apic_ensure_tracked()
 
         # prefer using memtile for contiguous arrays, because it should be faster than generic fill
@@ -5417,7 +5470,6 @@ class array(Array[DType, NDim]):
         else:
             # During an APIC capture on this device, the native fill records an array-fill
             # operation: record-only on CPU, record-and-execute on CUDA.
-            carr = self.__ctype__()
             carr_ptr = ctypes.pointer(carr)
 
             if self.device.is_cuda:
@@ -6159,6 +6211,9 @@ class noncontiguous_array_base(Array[DType, NDim]):
         except Exception as e:
             raise ValueError(f"Failed to convert the value to the array data type: {e}") from e
 
+        # build the descriptor before tracking, so a rejected stride leaves the capture untouched
+        ctype = self.__ctype__()
+
         apic_capture = warp._src.context._get_apic_capture_for_device(self.device)
         if apic_capture is not None:
             # During an APIC capture on this device, the native fill records an indexed
@@ -6178,7 +6233,6 @@ class noncontiguous_array_base(Array[DType, NDim]):
         cvalue_ptr = ctypes.pointer(cvalue)
         cvalue_size = ctypes.sizeof(cvalue)
 
-        ctype = self.__ctype__()
         ctype_ptr = ctypes.pointer(ctype)
 
         if self.device.is_cuda:
@@ -7308,7 +7362,7 @@ class Mesh:
         self.device = points.device
         self._points = points
         self._velocities = velocities
-        self.indices = indices
+        self._indices = indices
         self.groups = groups
         self.support_winding_number = support_winding_number
         """Whether the mesh was built with the data structures that
@@ -7390,9 +7444,10 @@ class Mesh:
             pass
 
     def refit(self):
-        """Refit the BVH to points.
+        """Refit the BVH to the current vertex positions and triangle indices.
 
-        This should be called after users modify the ``points`` data.
+        Call after modifying vertex positions or triangle indices in place. The
+        number of vertices and triangles must stay fixed.
 
         Note:
             Under a CPU graph capture the refit is recorded and re-run on replay against the
@@ -7440,6 +7495,24 @@ class Mesh:
             for capture_ref, arr in self._capture_retained_arrays
             if capture_ref() is not None or arr.ptr in read_ptrs
         ]
+
+    @property
+    def indices(self):
+        """The mesh's original flattened array of ``int32`` triangle indices.
+
+        This property is read-only, because the mesh keeps reading the array it was
+        constructed with. Modify the array in place and call :meth:`refit` before
+        querying. The array's shape must remain unchanged. Construct a new mesh to
+        use a different index array.
+        """
+        return self._indices
+
+    @indices.setter
+    def indices(self, value):
+        raise AttributeError(
+            "Mesh.indices is read-only because the mesh keeps reading the array it was constructed with. "
+            "Edit that array in place and call refit(), or construct a new Mesh."
+        )
 
     @property
     def points(self):
@@ -8080,7 +8153,7 @@ class Volume:
                 ("nodeCount", ctypes.c_uint32 * 4),
                 ("tileCount", ctypes.c_uint32 * 3),
                 ("codec", ctypes.c_uint16),
-                ("padding", ctypes.c_uint16),
+                ("blindDataCount", ctypes.c_uint16),
                 ("version", ctypes.c_uint32),
             )
 
@@ -8157,6 +8230,7 @@ class Volume:
             file_meta_data.voxelSize = grid_data.voxelSize
             file_meta_data.nameSize = len(grid_data.gridName) + 1  # including the closing 0x0
             file_meta_data.codec = codec_int
+            file_meta_data.blindDataCount = grid_data.blindMetadataCount
             file_meta_data.version = NVDB_VERSION
 
             grid_data_offset += file_meta_data.gridSize
@@ -8527,6 +8601,12 @@ class Volume:
         synchronization. Active-topology queries such as :meth:`get_active_stats` must also be performed outside
         graph capture.
 
+        Unspecified capacities use conservative sparse-grid defaults: ``max_tiles`` defaults to the number of points,
+        and each internal node capacity defaults to the capacity of the level below it, because arbitrary tile points
+        can place each tile in its own lower and upper node. This reserves about 300 KB per point for scalar grids,
+        mostly for upper nodes, and about 1.2 MB per point for ``vec4d`` grids. Points that are close together need far
+        fewer nodes: pass tighter capacities explicitly to reduce memory use.
+
         Args:
             tile_points (:class:`warp.array`): Array of positions that define the tiles to be allocated.
               The array may use an integer scalar type (2D N-by-3 array of :class:`warp.int32` or 1D array of :class:`warp.vec3i` values), indicating index space positions,
@@ -8544,11 +8624,12 @@ class Volume:
               If ``None``, deduced from ``voxel_size``.
             rebuildable: Whether to allocate persistent capacity for rebuilds.
             max_tiles: Maximum number of NanoVDB leaf nodes reserved for rebuilds. Supplying this makes the
-              volume rebuildable. Each tile can contain up to 512 voxels.
+              volume rebuildable. Each tile can contain up to 512 voxels. Defaults to the number of points,
+              including masked points.
             max_lower_nodes: Maximum number of lower internal nodes reserved for rebuilds. Supplying this makes
-              the volume rebuildable.
+              the volume rebuildable. Defaults to ``max_tiles``.
             max_upper_nodes: Maximum number of upper internal nodes reserved for rebuilds. Supplying this makes
-              the volume rebuildable.
+              the volume rebuildable. Defaults to ``max_lower_nodes``.
             status: Optional one-element ``uint32`` array receiving ``Volume.REBUILD_*`` status flags from the
               initial build. ``Volume.REBUILD_SUCCESS`` means the requested topology fit in the reserved capacity.
             point_mask: Optional ``int32`` array with one entry per point. Points with a zero mask value are ignored.
@@ -8557,7 +8638,8 @@ class Volume:
         Raises:
             RuntimeError: If ``tile_points``, ``point_mask``, or ``status`` is not a contiguous array of the
                 required type and shape.
-            RuntimeError: If :class:`Volume` creation fails.
+            RuntimeError: If :class:`Volume` creation fails, for example because the reserved storage can't be
+                allocated.
             ValueError: If neither ``voxel_size`` nor ``transform`` is provided.
             ValueError: If both ``voxel_size`` and ``transform`` are provided.
             ValueError: If a rebuild capacity is not positive or does not fit in ``uint32``.
@@ -8695,7 +8777,7 @@ class Volume:
                 )
 
         if volume.id == 0:
-            raise RuntimeError("Failed to create volume")
+            raise RuntimeError(f"Failed to create volume: {volume.runtime.get_error_string()}")
 
         if rebuildable:
             volume._rebuild_info = Volume.RebuildInfo(
@@ -8745,10 +8827,12 @@ class Volume:
         synchronization. Active-topology queries such as :meth:`get_active_stats` must also be performed outside
         graph capture.
 
-        Unspecified node capacities use conservative sparse-grid defaults. In particular, ``max_leaf_nodes`` defaults
-        to ``max_active_voxels`` because arbitrary voxel points can place one active voxel in each leaf node. For dense
-        voxel sets, pass tighter node capacities explicitly to reduce memory use. Non-index volumes are allocated and
-        rebuilt by tiles with :meth:`allocate_by_tiles`, where ``max_tiles`` directly controls leaf capacity.
+        Unspecified capacities use conservative sparse-grid defaults: ``max_active_voxels`` defaults to the number of
+        points, and each node capacity defaults to the capacity of the level below it, because arbitrary voxel points
+        can place each active voxel in its own leaf, lower, and upper node. This reserves about 300 KB per point,
+        mostly for upper nodes, so 100,000 points reserve about 30 GB. Points that are close together need far fewer
+        nodes: pass tighter node capacities explicitly to reduce memory use. Non-index volumes are allocated and rebuilt
+        by tiles with :meth:`allocate_by_tiles`, where ``max_tiles`` directly controls leaf capacity.
 
         Args:
             voxel_points (:class:`warp.array`): Array of positions that define the voxels to be allocated.
@@ -8761,13 +8845,13 @@ class Volume:
               If ``None``, deduced from ``voxel_size``.
             rebuildable: Whether to allocate persistent capacity for rebuilds.
             max_active_voxels: Maximum number of active voxels reserved for rebuilds. Supplying this makes the
-                volume rebuildable.
+                volume rebuildable. Defaults to the number of points, including masked points.
             max_leaf_nodes: Maximum number of NanoVDB leaf nodes reserved for rebuilds. Supplying this makes the
-                volume rebuildable.
+                volume rebuildable. Defaults to ``max_active_voxels``.
             max_lower_nodes: Maximum number of lower internal nodes reserved for rebuilds. Supplying this makes
-                the volume rebuildable.
+                the volume rebuildable. Defaults to ``max_leaf_nodes``.
             max_upper_nodes: Maximum number of upper internal nodes reserved for rebuilds. Supplying this makes
-                the volume rebuildable.
+                the volume rebuildable. Defaults to ``max_lower_nodes``.
             status: Optional one-element ``uint32`` array receiving ``Volume.REBUILD_*`` status flags from the
                 initial build. ``Volume.REBUILD_SUCCESS`` means the requested topology fit in the reserved capacity.
             point_mask: Optional ``int32`` array with one entry per point. Points with a zero mask value are ignored.
@@ -8776,7 +8860,8 @@ class Volume:
         Raises:
             RuntimeError: If ``voxel_points``, ``point_mask``, or ``status`` is not a contiguous array of the
                 required type and shape.
-            RuntimeError: If :class:`Volume` creation fails.
+            RuntimeError: If :class:`Volume` creation fails, for example because the reserved storage can't be
+                allocated.
             ValueError: If neither ``voxel_size`` nor ``transform`` is provided.
             ValueError: If both ``voxel_size`` and ``transform`` are provided.
             ValueError: If a rebuild capacity is not positive or does not fit in ``uint32``.
@@ -8862,7 +8947,7 @@ class Volume:
             )
 
         if volume.id == 0:
-            raise RuntimeError("Failed to create volume")
+            raise RuntimeError(f"Failed to create volume: {volume.runtime.get_error_string()}")
 
         if rebuildable:
             volume._rebuild_info = Volume.RebuildInfo(

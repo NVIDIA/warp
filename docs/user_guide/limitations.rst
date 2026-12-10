@@ -83,6 +83,18 @@ Arrays
   :math:`2^{31}-1`. As a result, one-dimensional Warp arrays cannot represent larger logical data sets; split them
   across multiple dimensions instead. See :ref:`large-array launch indexing <large_launch_indexing>` for the launch
   and indexing pattern.
+* The byte stride of each dimension with more than one element must fit in a signed 32-bit integer, unless the array
+  is empty. For example, a two-dimensional array with several rows needs rows smaller than 2 GiB. Arrays with larger
+  strides can be created, sliced, and read back with :meth:`array.numpy() <warp.array.numpy>`, but these calls raise
+  :exc:`ValueError` for them:
+
+  * :func:`wp.launch() <warp.launch>` with the array as a kernel argument, and assigning the array to a struct field.
+  * :func:`wp.copy() <warp.copy>`, :meth:`array.fill_() <warp.array.fill_>`, and
+    :meth:`array.zero_() <warp.array.zero_>` on a non-contiguous array, such as a strided view. Contiguous arrays are
+    copied and filled as flat memory, whatever their strides.
+  * :func:`wp.utils.array_sum() <warp.utils.array_sum>` and :func:`wp.utils.array_inner() <warp.utils.array_inner>`
+    with ``axis``, when the stride along that axis is too large.
+  * :func:`wp.utils.array_scan() <warp.utils.array_scan>` on a non-contiguous array.
 * There is currently no dedicated complex scalar type.
 * ``wp.config.launch_array_access_mode = wp.config.LaunchArrayAccessMode.CHECKED``
   only fully verifies cross-device :class:`wp.array <warp.array>` arguments when

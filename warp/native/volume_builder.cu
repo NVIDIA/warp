@@ -344,11 +344,11 @@ __global__ void rebuild_init_grid_tree_root(RebuildGridData data)
     pnanovdb_tree_set_node_offset_lower(data.buf, tree, data.lower - data.tree);
     pnanovdb_tree_set_node_offset_leaf(data.buf, tree, data.leaf - data.tree);
     pnanovdb_tree_set_node_count_upper(data.buf, tree, upper_count);
-    pnanovdb_tree_set_tile_count_upper(data.buf, tree, upper_count);
+    pnanovdb_tree_set_tile_count_root(data.buf, tree, 0u);
     pnanovdb_tree_set_node_count_lower(data.buf, tree, lower_count);
-    pnanovdb_tree_set_tile_count_lower(data.buf, tree, lower_count);
+    pnanovdb_tree_set_tile_count_upper(data.buf, tree, 0u);
     pnanovdb_tree_set_node_count_leaf(data.buf, tree, leaf_count);
-    pnanovdb_tree_set_tile_count_leaf(data.buf, tree, leaf_count);
+    pnanovdb_tree_set_tile_count_lower(data.buf, tree, 0u);
     pnanovdb_tree_set_voxel_count(data.buf, tree, voxel_count);
 
     pnanovdb_grid_set_magic(data.buf, grid, NANOVDB_MAGIC_GRID);
@@ -1008,12 +1008,32 @@ bool rebuild_check_allocation_point_count(size_t count, uint32_t* status)
     if (rebuild_valid_point_count(count)) {
         return true;
     }
+    report_point_count_failure(count);
     if (status) {
         cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
         rebuild_write_status<<<1, 1, 0, stream>>>(status, WP_VOLUME_REBUILD_INVALID_INPUT);
         check_cuda(cudaGetLastError());
     }
     return false;
+}
+
+template <typename BuildT>
+bool rebuild_alloc_grid(
+    nanovdb::Grid<nanovdb::NanoTree<BuildT>>*& out_grid,
+    size_t& out_grid_size,
+    const VolumeRebuildCapacities& capacities
+)
+{
+    out_grid_size = rebuildable_grid_size<BuildT>(capacities);
+    out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
+        wp_alloc_device(WP_CURRENT_CONTEXT, out_grid_size, "(native:volume_builder)")
+    );
+    if (out_grid == nullptr) {
+        report_grid_allocation_failure(out_grid_size, capacities);
+        out_grid_size = 0;
+        return false;
+    }
+    return true;
 }
 
 template <typename BuildT, typename PtrT>
@@ -1062,8 +1082,10 @@ void allocate_exact_grid_from_points_impl(
 {
     out_grid = nullptr;
     out_grid_size = 0;
-    if (!rebuild_valid_point_count(num_points))
+    if (!rebuild_valid_point_count(num_points)) {
+        report_point_count_failure(num_points);
         return;
+    }
 
     cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
     RebuildKeyScratch scratch;
@@ -1078,11 +1100,7 @@ void allocate_exact_grid_from_points_impl(
         return;
     }
 
-    out_grid_size = rebuildable_grid_size<BuildT>(capacities);
-    out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, out_grid_size, "(native:volume_builder)")
-    );
-    if (out_grid
+    if (rebuild_alloc_grid(out_grid, out_grid_size, capacities)
         && !rebuild_populate_grid_from_scratch(out_grid, out_grid_size, scratch, capacities, params, nullptr, stream)) {
         free_device_on_stream(WP_CURRENT_CONTEXT, out_grid, stream);
         out_grid = nullptr;
@@ -1198,11 +1216,7 @@ void allocate_rebuildable_grid_from_tiles(
         return;
     }
 
-    out_grid_size = rebuildable_grid_size<BuildT>(capacities);
-    out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<BuildT>>*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, out_grid_size, "(native:volume_builder)")
-    );
-    if (out_grid
+    if (rebuild_alloc_grid(out_grid, out_grid_size, capacities)
         && !rebuild_grid_from_tiles(
             out_grid, out_grid_size, points, num_points, points_in_world_space, point_mask, capacities, params, status
         )) {
@@ -1253,11 +1267,7 @@ void allocate_rebuildable_grid_from_active_voxels(
         return;
     }
 
-    out_grid_size = rebuildable_grid_size<nanovdb::ValueOnIndex>(capacities);
-    out_grid = static_cast<nanovdb::Grid<nanovdb::NanoTree<nanovdb::ValueOnIndex>>*>(
-        wp_alloc_device(WP_CURRENT_CONTEXT, out_grid_size, "(native:volume_builder)")
-    );
-    if (out_grid
+    if (rebuild_alloc_grid(out_grid, out_grid_size, capacities)
         && !rebuild_grid_from_active_voxels(
             out_grid, out_grid_size, points, num_points, points_in_world_space, point_mask, capacities, params, status
         )) {
