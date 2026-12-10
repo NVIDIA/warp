@@ -23,6 +23,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import copy as shallowcopy
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any, ClassVar, Literal, NamedTuple, get_args, get_origin
 
 import numpy as np
@@ -7555,7 +7556,8 @@ class Adjoint:
         The fourth result maps each closure or global name, or dotted path, to the function,
         ``wp.grad()`` handle, or type it denotes. The type and function results are sets, so
         on their own they cannot tell ``op`` bound to ``f`` from ``op`` bound to ``g`` once
-        the source also names both ``f`` and ``g``.
+        the source also names both ``f`` and ``g``. A name that refers to a host function or
+        a Python built-in maps to the built-in that a call through it runs.
 
         As a side effect, also sets ``adj.kernel_dim`` (the thread-grid dimension inferred from
         ``wp.tid()``) and ``adj.tid_extent_limit_candidate``. They are folded into this
@@ -7600,9 +7602,12 @@ class Adjoint:
                 obj = adj.resolve_external_reference(node.id)
                 if warp._src.types.is_value(obj):
                     constants[node.id] = obj
-                elif obj is not None and node.id not in arg_names and _is_code_binding(obj):
-                    # a parameter shadows a global of the same name
-                    bindings[node.id] = obj
+                elif obj is not None and node.id not in arg_names and not isinstance(obj, ModuleType):
+                    # A parameter shadows a global of the same name. A module is the root of a
+                    # dotted path, such as ``wp``: the path is what gets a binding.
+                    binding = obj if _is_code_binding(obj) else _find_called_builtin(obj, node.id)
+                    if binding is not None:
+                        bindings[node.id] = binding
 
             elif isinstance(node, ast.Attribute):
                 obj, path = adj.resolve_static_expression(node, eval_types=False)
@@ -7615,8 +7620,10 @@ class Adjoint:
                     in_warp = warp_roots.get(root)
                     if in_warp is None:
                         in_warp = warp_roots[root] = adj.resolve_external_reference(root) is warp
-                    if not in_warp and _is_code_binding(obj):
-                        bindings[".".join(path)] = obj
+                    if not in_warp:
+                        binding = obj if _is_code_binding(obj) else _find_called_builtin(obj, path[-1])
+                        if binding is not None:
+                            bindings[".".join(path)] = binding
 
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in local_variables:
@@ -7684,6 +7691,25 @@ def _is_code_binding(obj) -> bool:
     if isinstance(obj, (warp._src.context.Function, warp._src.context.GradWrapper, Struct)):
         return True
     return isinstance(obj, type) and (warp._src.types.type_is_value(obj) or warp._src.types.is_native_type(obj))
+
+
+def _find_called_builtin(obj, name: str):
+    """Return the built-in that a call through ``name`` runs when ``name`` refers to ``obj``.
+
+    ``obj`` is neither a Warp function nor a type. Code generation then calls the built-in
+    named after it, as in ``Adjoint.emit_Call()``: ``wp.max()`` for Python's ``max()``, and
+    the built-in ``wp.matrix_from_rows()`` for the host function of that name. The source
+    only spells ``name``, so module hashing records the built-in. Returns ``None`` when
+    there's none.
+    """
+    builtin_functions = warp._src.context.builtin_functions
+    if name in builtin_functions:
+        # Code generation calls the built-in that the source names, whatever ``obj`` is.
+        return None
+    func_name = getattr(obj, "__name__", None)
+    if type(func_name) is not str:
+        return None
+    return builtin_functions.get(func_name)
 
 
 def _builtin_affects_module_hash(func) -> bool:

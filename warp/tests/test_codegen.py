@@ -2600,6 +2600,25 @@ class TestCodeGen(unittest.TestCase):
         # A path through the Warp namespace denotes the same object wherever it is written.
         self.assertNotIn("wp.length", bindings)
 
+    def test_reference_scan_maps_callables_to_builtins(self):
+        """Record the built-in that a call through a captured host function or Python built-in runs."""
+        captured_python = max
+        captured_host = wp.matrix_from_rows
+        captured_ops = types.SimpleNamespace(op=max)
+
+        def binding_kernel(out: wp.array[float]):
+            m = captured_host(wp.vec2(1.0, 2.0), wp.vec2(3.0, 4.0))
+            out[0] = captured_python(m[0, 0], 2.0) + captured_ops.op(m[0, 1], 2.0) + min(m[1, 0], 2.0)
+
+        bindings = codegen.Adjoint(binding_kernel).get_references()[3]
+        builtin_functions = wp._src.context.builtin_functions
+
+        self.assertIs(bindings.get("captured_python"), builtin_functions["max"])
+        self.assertIs(bindings.get("captured_host"), builtin_functions["matrix_from_rows"])
+        self.assertIs(bindings.get("captured_ops.op"), builtin_functions["max"])
+        # Code generation calls the built-in that the source names, whatever the name refers to.
+        self.assertNotIn("min", bindings)
+
     def test_namespaced_tid_call_sets_kernel_dim(self):
         namespace = types.SimpleNamespace(warp=wp)
 

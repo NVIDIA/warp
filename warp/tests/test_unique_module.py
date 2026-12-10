@@ -700,6 +700,158 @@ def test_unique_module_nongeneric_closure_disambiguation(test, device):
         assert_np_equal(out_twenty.numpy(), np.array([21, 22, 23]))
 
 
+_CLOSURE_INPUT = np.array([0.5, 1.0, 2.0, 3.0], dtype=np.float32)
+
+
+def _launch_closure_kernel(kernel, tiled=False):
+    x = wp.array(_CLOSURE_INPUT, dtype=float)
+    y = wp.zeros_like(x)
+    if tiled:
+        wp.launch_tiled(kernel, dim=1, inputs=[x, y], block_dim=32)
+    else:
+        wp.launch(kernel, dim=x.shape, inputs=[x, y])
+    return y.numpy()
+
+
+def _reload_from_kernel_cache(*kernels):
+    # Drop the loaded binaries so the next launch reads them back from the kernel cache.
+    for kernel in kernels:
+        kernel.module.unload()
+
+
+def test_unique_module_closure_builtin_disambiguation(test, device):
+    """Verify that closure variables holding different built-ins must create different modules.
+
+    The kernel source only names the closure variable, so the built-in it holds must
+    contribute to the module hash. Otherwise the second kernel reuses the first one's
+    module and binary, in memory and in the kernel cache.
+    """
+
+    def make_kernel(op):
+        @wp.kernel(enable_backward=False, module="unique")
+        def closure_builtin_kernel(x: wp.array[float], y: wp.array[float]):
+            i = wp.tid()
+            y[i] = op(x[i])
+
+        return closure_builtin_kernel
+
+    kernel_sin = make_kernel(wp.sin)
+    kernel_cos = make_kernel(wp.cos)
+
+    with wp.ScopedDevice(device):
+        assert_np_equal(_launch_closure_kernel(kernel_sin), np.sin(_CLOSURE_INPUT), tol=1e-6)
+        assert_np_equal(_launch_closure_kernel(kernel_cos), np.cos(_CLOSURE_INPUT), tol=1e-6)
+
+        test.assertIsNot(kernel_sin, kernel_cos)
+        test.assertNotEqual(kernel_sin.module.hash_module(), kernel_cos.module.hash_module())
+        test.assertIs(make_kernel(wp.sin), kernel_sin)
+
+        _reload_from_kernel_cache(kernel_sin, kernel_cos)
+        assert_np_equal(_launch_closure_kernel(kernel_cos), np.cos(_CLOSURE_INPUT), tol=1e-6)
+        assert_np_equal(_launch_closure_kernel(kernel_sin), np.sin(_CLOSURE_INPUT), tol=1e-6)
+
+
+def test_unique_module_closure_host_function_disambiguation(test, device):
+    """Verify that closure variables holding different Warp host functions must create different modules.
+
+    A kernel calls the built-in named after the host function, such as ``wp.matrix_from_cols()``,
+    so the built-in must contribute to the module hash.
+    """
+
+    def make_kernel(op):
+        @wp.kernel(enable_backward=False, module="unique")
+        def closure_host_function_kernel(y: wp.array[wp.mat22]):
+            i = wp.tid()
+            y[i] = op(wp.vec2(1.0, 2.0), wp.vec2(3.0, 4.0))
+
+        return closure_host_function_kernel
+
+    def launch(kernel):
+        y = wp.zeros(1, dtype=wp.mat22)
+        wp.launch(kernel, dim=1, outputs=[y])
+        return y.numpy()[0]
+
+    kernel_cols = make_kernel(wp.matrix_from_cols)
+    kernel_rows = make_kernel(wp.matrix_from_rows)
+
+    with wp.ScopedDevice(device):
+        assert_np_equal(launch(kernel_cols), np.array([[1.0, 3.0], [2.0, 4.0]]))
+        assert_np_equal(launch(kernel_rows), np.array([[1.0, 2.0], [3.0, 4.0]]))
+
+        test.assertIsNot(kernel_cols, kernel_rows)
+        test.assertNotEqual(kernel_cols.module.hash_module(), kernel_rows.module.hash_module())
+        test.assertIs(make_kernel(wp.matrix_from_cols), kernel_cols)
+
+        _reload_from_kernel_cache(kernel_cols, kernel_rows)
+        assert_np_equal(launch(kernel_rows), np.array([[1.0, 2.0], [3.0, 4.0]]))
+        assert_np_equal(launch(kernel_cols), np.array([[1.0, 3.0], [2.0, 4.0]]))
+
+
+def test_unique_module_closure_python_builtin_disambiguation(test, device):
+    """Verify that closure variables holding different Python built-ins must create different modules.
+
+    A kernel calls the Warp built-in named after the Python built-in, such as ``min()``.
+    """
+
+    def make_kernel(op):
+        @wp.kernel(enable_backward=False, module="unique")
+        def closure_python_builtin_kernel(x: wp.array[float], y: wp.array[float]):
+            i = wp.tid()
+            y[i] = op(x[i], 1.0)
+
+        return closure_python_builtin_kernel
+
+    kernel_min = make_kernel(min)
+    kernel_max = make_kernel(max)
+
+    with wp.ScopedDevice(device):
+        assert_np_equal(_launch_closure_kernel(kernel_min), np.minimum(_CLOSURE_INPUT, 1.0))
+        assert_np_equal(_launch_closure_kernel(kernel_max), np.maximum(_CLOSURE_INPUT, 1.0))
+
+        test.assertIsNot(kernel_min, kernel_max)
+        test.assertNotEqual(kernel_min.module.hash_module(), kernel_max.module.hash_module())
+        test.assertIs(make_kernel(min), kernel_min)
+
+        _reload_from_kernel_cache(kernel_min, kernel_max)
+        assert_np_equal(_launch_closure_kernel(kernel_max), np.maximum(_CLOSURE_INPUT, 1.0))
+        assert_np_equal(_launch_closure_kernel(kernel_min), np.minimum(_CLOSURE_INPUT, 1.0))
+
+
+def test_unique_module_tile_map_func_captured_constant(test, device):
+    """Verify that a constant captured by a ``wp.func`` passed to ``wp.tile_map()`` must contribute to the module hash.
+
+    Both kernels name the same function, which differs only in the constant it captures. As
+    with a direct call, the function must be hashed with its captures.
+    """
+
+    def make_kernel(scale):
+        @wp.func
+        def scaled(x: float) -> float:
+            return scale * x
+
+        @wp.kernel(enable_backward=False, module="unique")
+        def captured_constant_tile_map_kernel(x: wp.array[float], y: wp.array[float]):
+            t = wp.tile_load(x, shape=4)
+            wp.tile_store(y, wp.tile_map(scaled, t))
+
+        return captured_constant_tile_map_kernel
+
+    kernel_double = make_kernel(2.0)
+    kernel_triple = make_kernel(3.0)
+
+    with wp.ScopedDevice(device):
+        assert_np_equal(_launch_closure_kernel(kernel_double, tiled=True), 2.0 * _CLOSURE_INPUT)
+        assert_np_equal(_launch_closure_kernel(kernel_triple, tiled=True), 3.0 * _CLOSURE_INPUT)
+
+        test.assertIsNot(kernel_double, kernel_triple)
+        test.assertNotEqual(kernel_double.module.hash_module(), kernel_triple.module.hash_module())
+        test.assertIs(make_kernel(2.0), kernel_double)
+
+        _reload_from_kernel_cache(kernel_double, kernel_triple)
+        assert_np_equal(_launch_closure_kernel(kernel_triple, tiled=True), 3.0 * _CLOSURE_INPUT)
+        assert_np_equal(_launch_closure_kernel(kernel_double, tiled=True), 2.0 * _CLOSURE_INPUT)
+
+
 devices = get_test_devices()
 
 add_function_test(
@@ -733,6 +885,30 @@ add_function_test(
     TestUniqueModule,
     "test_unique_module_nongeneric_closure_disambiguation",
     test_unique_module_nongeneric_closure_disambiguation,
+    devices=devices,
+)
+add_function_test(
+    TestUniqueModule,
+    "test_unique_module_closure_builtin_disambiguation",
+    test_unique_module_closure_builtin_disambiguation,
+    devices=devices,
+)
+add_function_test(
+    TestUniqueModule,
+    "test_unique_module_closure_host_function_disambiguation",
+    test_unique_module_closure_host_function_disambiguation,
+    devices=devices,
+)
+add_function_test(
+    TestUniqueModule,
+    "test_unique_module_closure_python_builtin_disambiguation",
+    test_unique_module_closure_python_builtin_disambiguation,
+    devices=devices,
+)
+add_function_test(
+    TestUniqueModule,
+    "test_unique_module_tile_map_func_captured_constant",
+    test_unique_module_tile_map_func_captured_constant,
     devices=devices,
 )
 
