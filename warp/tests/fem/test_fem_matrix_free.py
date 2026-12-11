@@ -410,10 +410,10 @@ def test_tensor_product_apis(test, device):
 
 
 def test_tensor_node_kernel_options(test, device):
-    # The caller's enable_backward choice is inherited; the tensor kernel does not force it off
-    test.assertNotIn("enable_backward", _kernel_options_with_defaults(None))
-    test.assertTrue(_kernel_options_with_defaults({"enable_backward": True})["enable_backward"])
-    test.assertFalse(_kernel_options_with_defaults({"enable_backward": False})["enable_backward"])
+    # The tensor node kernel is forward-only: its internal temporaries carry no gradients, and the
+    # unrolled backward compile is expensive.
+    test.assertFalse(_kernel_options_with_defaults(None)["enable_backward"])
+    test.assertFalse(_kernel_options_with_defaults({"enable_backward": True})["enable_backward"])
     test.assertEqual(_kernel_options_with_defaults(None)["max_unroll"], 1 << 14)
 
 

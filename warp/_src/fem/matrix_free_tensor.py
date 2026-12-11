@@ -130,6 +130,10 @@ def tensor_product_tables(
 def _kernel_options_with_defaults(kernel_options: dict[str, Any] | None) -> dict[str, Any]:
     """Keep caller options; only fill in the defaults this kernel needs."""
     options = dict(kernel_options or {})
+    # The node pass writes internal qp_values/node_sums temporaries that carry no gradients: a tape
+    # backward through the operator leaves x.grad at zero on both the generic and tensor paths.
+    # Disable the adjoint so the fully unrolled kernel is not compiled with backward code.
+    options["enable_backward"] = False
     options.setdefault("max_unroll", 1 << 14)
     return options
 
