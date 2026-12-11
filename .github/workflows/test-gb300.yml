@@ -16,7 +16,7 @@ jobs:
       queue: max
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       PYTHONFAULTHANDLER: "1"
       UV_PYTHON: cpython-3.12-windows-aarch64-none
