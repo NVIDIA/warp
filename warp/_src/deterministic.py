@@ -2782,10 +2782,9 @@ def launch_deterministic(
         capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
         capture_graph = runtime.captures.get(capture_id)
 
-    if not adjoint:
-        # Backward reductions are ordered against stores above. Gradient-only
-        # aliases, e.g. ``kernel(x, x)``, are safe because their reduction passes
-        # execute in a fixed order.
+    # A forward launch may need deterministic context for backward reductions
+    # or phase guards without having any deferred forward updates to validate.
+    if not adjoint and (active_scatter_targets or active_counter_targets):
         target_arrays = [
             (target, resolve_det_target_array(target)) for target in (*active_scatter_targets, *active_counter_targets)
         ]
