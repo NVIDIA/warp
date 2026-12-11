@@ -268,8 +268,10 @@ class FSAI(LinearOperator):
             before a rejected pivot.
         factor_dtype: Factor storage type: the matrix scalar type, or ``wp.float32``
             to compress a ``float64`` factor. ``None`` uses the matrix scalar type.
-            Products accumulate in the matrix scalar type; the transpose is formed
-            from the same rounded factor, preserving the Gram form.
+            Single-vector products accumulate in the matrix scalar type, and batched
+            products accumulate in the scalar type of the batch vectors (see
+            :meth:`reserve_batch`). The transpose is formed from the same rounded
+            factor, preserving the Gram form.
         reuse_pattern: Retain a plan for :meth:`update` on the original factor
             supports. Requires compact input storage; use :func:`warp.sparse.bsr_compress`
             with ``prune_numerical_zeros=False`` to compact a padded matrix first. Ordinary construction accepts either.

@@ -627,10 +627,26 @@ batch::
 
 Here ``x`` and ``y`` are contiguous ``(24, n)`` float32 arrays; smaller batches
 reuse the same scratch. The vector dtype is independent of the factor storage
-type. A :class:`MultiRHSOperator` or :class:`KrylovSolve` given an FSAI
-preconditioner reserves batches of the matrix scalar type itself, so
-``KrylovSolve(A, 24, M=factor, method="cg")`` applies the preconditioner to all
-RHSs at once.
+type. A :class:`MultiRHSOperator` given an FSAI preconditioner reserves batches
+itself, in the scalar type of the FSAI's matrix unless its ``dtype`` argument
+names another vector type. A :class:`KrylovSolve` reserves them in its
+``working_dtype``, so ``KrylovSolve(A, 24, M=factor, method="cg")`` applies the
+preconditioner to all RHSs at once.
+
+A float32 solve can therefore use an FSAI built from a float64 matrix, which
+keeps its factors::
+
+    factor = FSAI(A, factor_dtype=wp.float32)  # A is float64
+    action = KrylovSolve(A, nrhs=24, method="cg", M=factor,
+                         working_dtype=wp.float32, residual="fresh", tol=1e-5)
+    action.solve(rhs, out)
+
+Here ``rhs`` and ``out`` stay float64, and ``residual="fresh"`` checks the
+float64 system. The matrix precision controls how the factors are built; the
+factor storage type and the vector type are separate choices. Other
+single-system preconditioners must already use ``working_dtype``, because no
+operator is converted implicitly. Updating the matrix through the solve does
+not refit ``M``; refreshing or rebuilding the preconditioner is up to the caller.
 
 ``algorithm="rows"`` uses one thread per factor row and vector.
 ``algorithm="columns"``, on CUDA, keeps the batch transposed across both factor

@@ -288,7 +288,9 @@ class KrylovSolve(_SolveAction):
         M: Optional fixed linear preconditioner: a single-system operator, or for
             ``nrhs > 1`` a prepared operator with ``nrhs`` equal partitions of
             length ``n``, such as a :class:`MultiRHSOperator`. Its arithmetic must
-            use ``working_dtype``.
+            use ``working_dtype``. A single-system :class:`FSAI` may have a
+            different source or factor type; its batch arithmetic is prepared
+            in ``working_dtype`` without rebuilding its factors.
         tol: Nonnegative relative tolerance. Defaults to 1e-6 for a float32
             ``working_dtype`` and 1e-12 for float64.
         atol: Nonnegative absolute tolerance, raised to the safety floor above.
@@ -409,12 +411,12 @@ class KrylovSolve(_SolveAction):
             if M.device != self.device:
                 raise ValueError("M must be on the system device")
             if M.batch_offsets is None:
-                if M.scalar_type != self.working_dtype:
+                if M.scalar_type != self.working_dtype and not hasattr(M, "reserve_batch"):
                     raise ValueError("Single-system M must use the working dtype; supply a prepared operator otherwise")
                 if _scalar_shape(M) not in ((self.n,), (self.n, self.n)):
                     raise ValueError("Single-system M must match the system dimension")
-                if self._batched:
-                    M = MultiRHSOperator(M, self.nrhs)
+                if self._batched or M.scalar_type != self.working_dtype:
+                    M = MultiRHSOperator(M, self.nrhs, dtype=self.working_dtype)
             elif not self._batched:
                 raise ValueError("A partitioned M requires nrhs > 1")
             elif M.shape != self.operator.shape or M.batch_count != self.nrhs or M.max_batch_length != self.n:

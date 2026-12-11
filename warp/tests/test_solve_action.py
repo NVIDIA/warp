@@ -10,6 +10,7 @@ import numpy as np
 import warp as wp
 import warp.sparse as sp
 from warp.optim.linear import (
+    FSAI,
     KrylovSolve,
     MultiRHSOperator,
     aslinearoperator,
@@ -74,6 +75,78 @@ def test_krylov_methods(test, device):
         KrylovSolve(matrix, method="cg", restart=8)
     with test.assertRaises(ValueError):
         KrylovSolve(aslinearoperator(matrix), method="cg", working_dtype=wp.float32)
+
+
+def test_mixed_precision_fsai(test, device):
+    """Preserve FP64-source factors while applying FP32 batches and reporting FP64 residuals."""
+    n = 15
+    a = np.diag(np.linspace(3.0, 5.0, n)) + np.diag(np.full(n - 1, -0.5), 1) + np.diag(np.full(n - 1, -0.5), -1)
+    matrix = _matrix(a, device, wp.float64, 1)
+    factor = FSAI(matrix, max_row_size=8, factor_dtype=wp.float32)
+    factor.reserve_batch(4, algorithm="columns" if device.is_cuda else "rows", dtype=wp.float32)
+    factor_pointer = factor.G.values.ptr
+    parent = _cg(matrix, 4, M=factor, working_dtype=wp.float32, tol=1e-5, maxiter=30, residual="fresh")
+    test.assertIs(factor.source, matrix)
+    test.assertEqual(factor.G.values.ptr, factor_pointer)
+    test.assertIs(parent.state._M.single, factor)
+    test.assertTrue(parent.state._M._delegate)
+    test.assertIs(parent.state._M.scalar_type, wp.float32)
+    test.assertEqual(parent.state._M.algorithm, "columns" if device.is_cuda else "rows")
+    # Also exercise a directly constructed single-RHS solve, whose system is not batched.
+    single = _cg(matrix, 1, M=factor, working_dtype=wp.float32, tol=1e-5, maxiter=30, residual="fresh")
+    for action in (parent, parent.with_nrhs(2), parent.with_nrhs(1), single):
+        rhs = np.random.default_rng(action.nrhs).normal(size=(action.nrhs, n))
+        b = wp.array(rhs, dtype=wp.float64, device=device)
+        out = wp.empty_like(b)
+        action.solve(b, out)
+        graph = None
+        if device.is_cuda:
+            with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+                action.solve(b, out)
+            graph = capture.graph
+        for scale in (1.0, 1.7):
+            b.assign(rhs * scale)
+            if graph is None:
+                action.solve(b, out)
+            else:
+                wp.capture_launch(graph)
+            actual = out.numpy()
+            expected = np.linalg.solve(a, (rhs * scale).T).T
+            np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
+            residual = np.linalg.norm(actual @ a.T - rhs * scale, axis=1)
+            np.testing.assert_allclose(action.absolute_residual.numpy(), residual, rtol=1e-7, atol=1e-14)
+            np.testing.assert_array_equal(action.converged.numpy(), np.ones(action.nrhs))
+
+
+def test_multiple_rhs_vector_dtype(test, device):
+    """Apply typed FSAI batches with aliasing and reject incompatible vector arithmetic."""
+    matrix = _matrix(np.diag(np.linspace(2.0, 5.0, 9)), device, wp.float64, 1)
+    factor = FSAI(matrix, factor_dtype=wp.float32)
+    operator = MultiRHSOperator(factor, 3, dtype=wp.float32)
+    test.assertIs(operator.dtype, wp.float32)
+    test.assertIs(operator.single, factor)
+    test.assertTrue(operator._delegate)
+    child = operator.with_nrhs(2)
+    test.assertIs(child.dtype, wp.float32)
+    rhs = np.arange(18, dtype=np.float32).reshape(2, 9)
+    x = wp.array(rhs.ravel(), dtype=wp.float32, device=device)
+    y = wp.full(18, 2.0, dtype=wp.float32, device=device)
+    child.matvec(x, y, x, 0.75, -0.25)
+    expected = 0.75 * rhs / np.linspace(2.0, 5.0, 9) - 0.5
+    np.testing.assert_allclose(x.numpy().reshape(2, 9), expected, rtol=1e-6, atol=1e-6)
+    for source in (matrix, aslinearoperator(matrix)):
+        with test.assertRaisesRegex(ValueError, "different vector dtype"):
+            MultiRHSOperator(source, 2, dtype=wp.float32)
+        with test.assertRaisesRegex(ValueError, "working dtype"):
+            _cg(matrix, 2, M=source, working_dtype=wp.float32)
+    with test.assertRaisesRegex(ValueError, "different vector dtype"):
+        MultiRHSOperator(factor, 2, algorithm="loop", dtype=wp.float32)
+    test.assertIs(MultiRHSOperator(factor, 2, dtype=float).dtype, wp.float32)
+    with test.assertRaisesRegex(ValueError, "^dtype must be float32 or float64"):
+        MultiRHSOperator(factor, 2, dtype=wp.float16)
+    half = _matrix(np.diag(np.linspace(2.0, 5.0, 9)), device, wp.float16, 1)
+    with test.assertRaisesRegex(ValueError, "^A must have float32 or float64 scalar type"):
+        MultiRHSOperator(half, 2)
 
 
 def test_gmres_action(test, device, dtype):
@@ -798,6 +871,8 @@ for dtype in (wp.float32, wp.float64):
     )
 for func in (
     test_krylov_methods,
+    test_mixed_precision_fsai,
+    test_multiple_rhs_vector_dtype,
     test_gmres_action_failures,
     test_gmres_action_validation,
     test_gmres_action_capacities_and_modes,

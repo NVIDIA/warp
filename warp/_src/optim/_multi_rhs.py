@@ -11,7 +11,7 @@ import warp as wp
 from warp._src import sparse as sp
 from warp._src import sparse_multi_rhs as batch
 from warp._src.optim.linear import LinearOperator, aslinearoperator
-from warp._src.types import type_length
+from warp._src.types import type_length, type_to_warp
 
 
 class _StreamOrder:
@@ -78,9 +78,21 @@ class MultiRHSOperator(LinearOperator):
             ``"rows"`` and ``"columns"`` set its batch strategy, ``"auto"`` keeps a
             strategy it already has, and ``"loop"`` applies it to one RHS row at a
             time. Other operators accept only ``"auto"`` or ``"loop"``.
+        dtype: Vector arithmetic type, float32 or float64. Defaults to the
+            operator scalar type. A batched :class:`FSAI` can use a different
+            vector type from its source matrix and stored factors. Other
+            operators, including FSAI with ``algorithm="loop"``, require their
+            own scalar type.
     """
 
-    def __init__(self, A, nrhs: int, algorithm: Literal["auto", "loop", "rows", "columns"] = "auto"):
+    def __init__(
+        self,
+        A,
+        nrhs: int,
+        algorithm: Literal["auto", "loop", "rows", "columns"] = "auto",
+        *,
+        dtype: type | None = None,
+    ):
         if isinstance(nrhs, bool):
             raise TypeError("nrhs must be an integer, not bool")
         if index(nrhs) < 1:
@@ -95,14 +107,22 @@ class MultiRHSOperator(LinearOperator):
             or self.single.batch_offsets is not None
         ):
             raise ValueError("Expected one nonempty square system")
-        dtype = self.single.scalar_type
-        if dtype not in (wp.float32, wp.float64):
-            raise ValueError("A must have float32 or float64 scalar type")
+        if dtype is None:
+            dtype = self.single.scalar_type
+            if dtype not in (wp.float32, wp.float64):
+                raise ValueError("A must have float32 or float64 scalar type")
+        else:
+            # Python float means float32, as elsewhere in Warp.
+            dtype = type_to_warp(dtype)
+            if dtype not in (wp.float32, wp.float64):
+                raise ValueError("dtype must be float32 or float64")
         device = self.single.device
         self.sparse = isinstance(A, sp.BsrMatrix)
         # An operator that applies whole batches, such as FSAI, receives each batch and
         # owns the scratch and strategy for it.
         self._delegate = not self.sparse and algorithm != "loop" and hasattr(self.single, "reserve_batch")
+        if dtype != self.single.scalar_type and not self._delegate:
+            raise ValueError("A different vector dtype requires an operator with batched dtype support")
         self._work = None
         if self.sparse:
             mean_row_count = None
