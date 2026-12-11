@@ -850,6 +850,171 @@ def test_multiple_rhs_block_diagonal(test, device):
     np.testing.assert_allclose(out.numpy(), np.linalg.solve(a, rhs.T).T, rtol=1e-8, atol=1e-8)
 
 
+def test_krylov_refinements_offset_diffusion(test, device):
+    """Check float64 accuracy recovery with working_dtype=float32 on an offset diffusion problem."""
+    grid, r, steps, background, rms_target = 32, 1.0, 20, 288.0, 0.01
+    n = grid * grid
+    cells = np.arange(n).reshape(grid, grid)
+    rows = np.tile(cells.ravel(), 5)
+    cols = np.concatenate([cells.ravel(), *(np.roll(cells, s, a).ravel() for a in (0, 1) for s in (1, -1))])
+    vals = np.concatenate([np.full(n, 1.0 + 4.0 * r), np.full(4 * n, -r)])
+    matrix = sp.bsr_from_triplets(
+        n,
+        n,
+        wp.array(rows, dtype=int, device=device),
+        wp.array(cols, dtype=int, device=device),
+        wp.array(vals, dtype=wp.float64, device=device),
+    )
+
+    k = np.fft.fftfreq(grid, 1.0 / grid)
+    k2 = k[:, None] ** 2 + k[None, :] ** 2
+    s = 4.0 * np.sin(np.pi * k / grid) ** 2
+    eigenvalues = s[:, None] + s[None, :]
+    rng = np.random.default_rng(7)
+    perturbations = []
+    for _ in range(2):
+        p = np.fft.ifft2(rng.normal(size=k2.shape) / np.where(k2 > 0, k2, np.inf)).real
+        p *= rms_target / np.sqrt((p**2).mean())
+        perturbations.append(p)
+    p0 = np.stack(perturbations, axis=0)
+
+    def exact(step_count: int) -> np.ndarray:
+        denom = (1.0 + r * eigenvalues) ** step_count
+        return np.stack([np.fft.ifft2(np.fft.fft2(p) / denom).real.ravel() for p in p0], axis=0)
+
+    def rms(a: np.ndarray) -> np.ndarray:
+        return np.sqrt((a**2).mean(axis=-1))
+
+    # 1. Converged float64 warm start must not come back degraded to float32 at 288.
+    b_host = background + p0.reshape(2, n)
+    exact_1 = exact(1)
+    step_norm = rms(exact_1 - p0.reshape(2, n))
+    b = wp.array(b_host, dtype=wp.float64, device=device)
+    x0 = wp.array(background + exact_1, dtype=wp.float64, device=device)
+    out = wp.empty_like(b)
+
+    unrefined = _cg(matrix, 2, working_dtype=wp.float32, residual="fresh")
+    unrefined.solve(b, out, x0)
+    unrefined_warm_err = rms(out.numpy() - background - exact_1) / step_norm
+    test.assertTrue(np.all(unrefined_warm_err > 1e-3))
+
+    for mode in ("recurrence", "fresh"):
+        refined = _cg(matrix, 2, working_dtype=wp.float32, refinements=2, residual=mode)
+        refined.solve(b, out, x0)
+        warm_err = rms(out.numpy() - background - exact_1) / step_norm
+        test.assertTrue(np.all(warm_err < 1e-9), msg=f"{mode}: {warm_err}")
+        np.testing.assert_array_equal(refined.converged.numpy(), [1, 1])
+        # Tolerance stays relative to ||b||, not to the tiny warm-start residual.
+        np.testing.assert_allclose(refined.tolerance.numpy(), 1e-6 * np.linalg.norm(b_host, axis=1), rtol=1e-5)
+
+    # 2. Multi-step warm-started evolution, in-place solve, with_nrhs, and CUDA graph capture.
+    exact_steps = exact(steps)
+    perturbation_norm = rms(exact_steps)
+
+    t_unrefined = wp.array(b_host, dtype=wp.float64, device=device)
+    for _ in range(steps):
+        unrefined.solve(t_unrefined, t_unrefined, x0=t_unrefined)
+    test.assertTrue(np.all(rms(t_unrefined.numpy() - background - exact_steps) / perturbation_norm > 0.2))
+
+    stepper = _cg(matrix, 2, working_dtype=wp.float32, refinements=2)
+    t_refined = wp.array(b_host, dtype=wp.float64, device=device)
+    t_next = wp.empty_like(t_refined)
+    graph = None
+    if wp.get_device(device).is_cuda:
+        stepper.solve(t_refined, t_next, x0=t_refined)
+        t_refined.assign(b_host)
+        wp.synchronize_device(device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            stepper.solve(t_refined, t_next, x0=t_refined, diagnostics=True)
+        graph = capture.graph
+
+    stepper.reset_stats()
+    for _ in range(steps):
+        if graph is not None:
+            wp.capture_launch(graph)
+            wp.copy(t_refined, t_next)
+        else:
+            stepper.solve(t_refined, t_refined, x0=t_refined)
+    refined_err = rms(t_refined.numpy() - background - exact_steps) / perturbation_norm
+    test.assertTrue(np.all(refined_err < 1e-9), msg=f"refined error: {refined_err}")
+    test.assertEqual(stepper.stats.numpy()[2], 0)
+
+    if graph is not None:
+        with tempfile.TemporaryDirectory() as folder:
+            dot = Path(folder) / "refined_cg.dot"
+            wp.capture_debug_dot_print(graph, str(dot))
+            for forbidden in ("HOST", "DtoH", "HtoD"):
+                test.assertNotIn(forbidden, dot.read_text())
+
+    # 3. Smaller capacity via with_nrhs and argument validation.
+    single = stepper.with_nrhs(1)
+    b_single = wp.array(b_host[0], dtype=wp.float64, device=device)
+    single.solve(b_single, b_single)
+    test.assertLess(float(np.sqrt(((b_single.numpy() - background - exact_1[0]) ** 2).mean()) / step_norm[0]), 1e-6)
+
+    for bad, exc in ((-1, ValueError), (True, TypeError), (False, TypeError)):
+        with test.assertRaises(exc):
+            _cg(matrix, 1, working_dtype=wp.float32, refinements=bad)
+
+
+def test_krylov_refinements_failed_correction(test, device):
+    """Check that refinement keeps its iterate when a later inner solve breaks down."""
+    matrix = _matrix(np.diag([3.0, 7.0]), device, wp.float64, 1)
+    b = wp.array([1.0, 1.0], dtype=wp.float64, device=device)
+    out = wp.empty_like(b)
+    for residual in ("recurrence", "fresh"):
+        # After two steps the float32 correction RHS is tiny enough for BiCGSTAB to break down.
+        action = KrylovSolve(matrix, method="bicgstab", working_dtype=wp.float32, refinements=3, residual=residual)
+        action.solve(b, out)
+        np.testing.assert_allclose(out.numpy(), [1.0 / 3.0, 1.0 / 7.0], rtol=1e-13)
+        np.testing.assert_array_equal(action.converged.numpy(), [1])
+        test.assertLess(action.relative_residual.numpy()[0], 1e-13)
+
+
+def test_krylov_refinements_source_residual(test, device):
+    """Check that refined solves report and accept the residual of the source system."""
+    n = 4
+    matrix = _matrix(np.eye(n), device, wp.float64, 1)
+    b = wp.array(np.ones(n), dtype=wp.float64, device=device)
+    x0 = wp.array(np.full(n, 2.0**23 + 0.25), dtype=wp.float64, device=device)
+    out = wp.empty_like(b)
+    for residual in ("recurrence", "fresh"):
+        # The first correction rounds to a float32 integer, so it leaves a defect of 0.25.
+        once = _cg(matrix, 1, working_dtype=wp.float32, refinements=1, residual=residual)
+        once.solve(b, out, x0)
+        np.testing.assert_allclose(out.numpy(), np.full(n, 1.25))
+        np.testing.assert_array_equal(once.converged.numpy(), [0])
+        np.testing.assert_allclose(once.relative_residual.numpy(), [0.25])
+        twice = _cg(matrix, 1, working_dtype=wp.float32, refinements=2, residual=residual)
+        twice.solve(b, out, x0)
+        np.testing.assert_allclose(out.numpy(), np.ones(n))
+        np.testing.assert_array_equal(twice.converged.numpy(), [1])
+
+    # Without diagnostics, the returned residual is still the source system's.
+    _, residual_sq, tolerance_sq = _cg(matrix, 1, working_dtype=wp.float32, refinements=1).solve(
+        b, out, x0, diagnostics=False
+    )
+    np.testing.assert_allclose(residual_sq.numpy(), [0.0625 * n])
+    test.assertGreater(residual_sq.numpy()[0], tolerance_sq.numpy()[0])
+
+
+def test_krylov_refinements_large_rhs(test, device):
+    """Check that a refined solve keeps the range of a float64 RHS in its tolerance."""
+    n = 4
+    matrix = _matrix(np.eye(n), device, wp.float64, 1)
+    b = wp.array(np.full(n, 1e30), dtype=wp.float64, device=device)
+    x0 = wp.array(np.full(n, 1e30), dtype=wp.float64, device=device)
+    out = wp.empty_like(b)
+    for residual in ("recurrence", "fresh"):
+        # The squared tolerance (1e-6 * ||b||)^2 = 4e48 is beyond the float32 range.
+        action = _cg(matrix, 1, working_dtype=wp.float32, refinements=1, residual=residual)
+        action.solve(b, out, x0)
+        np.testing.assert_array_equal(out.numpy(), x0.numpy())
+        np.testing.assert_array_equal(action.converged.numpy(), [1])
+        np.testing.assert_array_equal(action.absolute_residual.numpy(), [0.0])
+        np.testing.assert_allclose(action.tolerance.numpy(), [2e24], rtol=1e-6)
+
+
 class TestSolveAction(unittest.TestCase):
     pass
 
@@ -893,6 +1058,10 @@ for func in (
     test_solver_state_rhs_norm,
     test_multiple_rhs_storage_change,
     test_multiple_rhs_default_tolerance,
+    test_krylov_refinements_offset_diffusion,
+    test_krylov_refinements_failed_correction,
+    test_krylov_refinements_source_residual,
+    test_krylov_refinements_large_rhs,
 ):
     add_function_test(TestSolveAction, func.__name__, func, devices=get_test_devices())
 for func in (
