@@ -113,6 +113,11 @@ generic_scale_f64 = wp.overload(generic_scale_kernel, [wp.array[wp.float64], wp.
 
 
 @wp.kernel
+def copy_apic_handle_bits_kernel(value: wp.handle, output: wp.array[wp.uint64]):
+    output[0] = value
+
+
+@wp.kernel
 def bvh_query_aabb_hits(bvh: wp.uint64, lower: wp.vec3, upper: wp.vec3, hits: wp.array[wp.int32]):
     # Marks hits[i] = 1 for every BVH primitive whose bounds overlap [lower, upper].
     query = wp.bvh_query_aabb(bvh, lower, upper)
@@ -204,6 +209,56 @@ class TestApic(unittest.TestCase):
                         if not overwrite:
                             self.assertFalse(os.path.exists(path + ".wrp"))
                             self.assertFalse(os.path.exists(path + "_modules"))
+
+    def test_capture_save_reports_native_open_failure(self):
+        """Report file-open failures and leave the previous export intact."""
+        values = wp.zeros(4, dtype=wp.int32, device="cpu")
+        native_save = wp_context.runtime.core.wp_apic_state_save
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with wp.ScopedCapture(device="cpu", apic=True, force_module_load=False) as capture:
+                values.fill_(7)
+            path = os.path.join(tmpdir, "capture")
+            wp.capture_save(capture.graph, path, outputs={"values": values})
+            original = _snapshot_apic_export(path)
+            failed_path = os.path.join(tmpdir, "missing", "capture.wrp")
+
+            def fail_open(state, _filename, target_arch, context):
+                return native_save(state, os.fsencode(failed_path), target_arch, context)
+
+            with (
+                mock.patch.object(wp_context.runtime.core, "wp_apic_state_save", side_effect=fail_open),
+                suppress_native_error_output(),
+                self.assertRaises(RuntimeError) as error,
+            ):
+                wp.capture_save(capture.graph, path, outputs={"values": values})
+            message = str(error.exception)
+            self.assertIn("Failed to open graph file", message)
+            self.assertIn(failed_path, message)
+            self.assertEqual(_snapshot_apic_export(path), original)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.path.exists("/dev/full"), "Requires Linux /dev/full")
+    def test_capture_save_reports_native_write_failure(self):
+        """Report write failures and leave the previous export intact."""
+        values = wp.zeros(4, dtype=wp.int32, device="cpu")
+        native_save = wp_context.runtime.core.wp_apic_state_save
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with wp.ScopedCapture(device="cpu", apic=True, force_module_load=False) as capture:
+                values.fill_(7)
+            path = os.path.join(tmpdir, "capture")
+            wp.capture_save(capture.graph, path, outputs={"values": values})
+            original = _snapshot_apic_export(path)
+
+            def fail_write(state, _filename, target_arch, context):
+                return native_save(state, b"/dev/full", target_arch, context)
+
+            # Buffering decides whether the failure surfaces at a write or at the final close.
+            with (
+                mock.patch.object(wp_context.runtime.core, "wp_apic_state_save", side_effect=fail_write),
+                suppress_native_error_output(),
+                self.assertRaisesRegex(RuntimeError, r"Failed to (?:write .+ to|close) graph file '/dev/full'"),
+            ):
+                wp.capture_save(capture.graph, path, outputs={"values": values})
+            self.assertEqual(_snapshot_apic_export(path), original)
 
     def test_capture_save_restores_existing_export_on_publication_failure(self):
         """Roll back companion-directory replacement if publication fails."""
@@ -7293,11 +7348,16 @@ def test_capture_save_aborts_on_mesh_registration_failure(test, device):
     # mesh; the stub ignores the id and reports failure, so it is never dereferenced.
     capture.graph._apic_capture.collected_mesh_ids.add(1)
 
-    with mock.patch.object(wp_context.runtime.core, "wp_apic_register_mesh", lambda *_args: False):
+    with (
+        mock.patch.object(wp_context.runtime.core, "wp_apic_register_mesh", return_value=False),
+        mock.patch.object(wp_context.runtime.core, "wp_apic_is_mesh", return_value=True),
+        mock.patch.object(wp_context.runtime, "get_error_string", return_value="injected Mesh snapshot failure"),
+    ):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "mesh_snapshot_fail")
-            with test.assertRaisesRegex(RuntimeError, "mesh"):
+            with test.assertRaisesRegex(RuntimeError, r"live wp\.Mesh ID.*injected Mesh snapshot failure"):
                 wp.capture_save(capture.graph, path, outputs={"b": b})
+            test.assertEqual(os.listdir(tmpdir), [])
 
 
 def test_capture_save_aborts_on_region_snapshot_failure(test, device):
@@ -7403,17 +7463,25 @@ def test_capture_with_bvh_refit_save_rejected(test, device):
     bvh = wp.Bvh(lowers, uppers)
 
     wp.load_module(device=device)
-    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
-        bvh.refit()
+    bits = wp.zeros(1, dtype=wp.uint64, device=device)
+    for with_handle in (False, True):
+        with test.subTest(with_handle=with_handle):
+            with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+                bvh.refit()
+                if with_handle:
+                    wp.launch(
+                        copy_apic_handle_bits_kernel,
+                        dim=1,
+                        inputs=[bvh.id, bits],
+                        device=device,
+                    )
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        path = os.path.join(tmpdir, "bvh_refit_should_not_save")
-        # The error must name the offending op so it is actionable.
-        with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, r"wp\.Bvh\.refit\(\)"):
-            wp.capture_save(capture.graph, path)
-        # A rejected save must not leave a .wrp behind (an empty _modules dir may
-        # remain, as on any failed capture_save).
-        test.assertFalse(os.path.exists(path + ".wrp"))
+            with tempfile.TemporaryDirectory() as tmpdir:
+                path = os.path.join(tmpdir, "bvh_refit_should_not_save")
+                # The named operation error must take precedence over unsupported handle registration.
+                with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, r"wp\.Bvh\.refit\(\)"):
+                    wp.capture_save(capture.graph, path)
+                test.assertEqual(os.listdir(tmpdir), [])
 
 
 def test_capture_with_bvh_rebuild_save_rejected(test, device):

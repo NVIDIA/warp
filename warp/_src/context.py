@@ -15168,16 +15168,31 @@ def capture_save(
                 ctypes.byref(recipe),
             )
 
-        # Register meshes before serializing the staged graph.
+        # Preserve registration failures, but let serialization report a more specific
+        # unsupported operation first. Neither failure may publish the staged artifact.
+        registration_error = None
         for mesh_id in mesh_ids:
             if not runtime.core.wp_apic_register_mesh(state, ctypes.c_uint64(mesh_id)):
-                raise RuntimeError(f"APIC: failed to register mesh for capture_save. {runtime.get_error_string()}")
+                if registration_error is None:
+                    native_error = runtime.get_error_string()
+                    if runtime.core.wp_apic_is_mesh(ctypes.c_uint64(mesh_id)):
+                        registration_error = (
+                            f"APIC: failed to register live wp.Mesh ID 0x{mesh_id:x} for capture_save(). {native_error}"
+                        )
+                    else:
+                        registration_error = (
+                            "APIC: capture_save() can only serialize live wp.Mesh resources. "
+                            f"Handle 0x{mesh_id:x}, passed as a wp.handle kernel argument or struct field, is invalid, "
+                            "expired, or refers to an unsupported resource such as wp.Volume, wp.Bvh, or wp.HashGrid."
+                        )
 
         target_arch = graph.device.get_cuda_compile_arch() if graph.device.is_cuda else 0
         context = graph.device.context if graph.device.is_cuda else None
         result = runtime.core.wp_apic_state_save(state, staged_wrp_path.encode("utf-8"), target_arch, context)
         if not result:
             raise RuntimeError(f"Failed to save APIC graph to {wrp_path}. {runtime.get_error_string()}")
+        if registration_error is not None:
+            raise RuntimeError(registration_error)
 
         # Publish only after all writes succeed. Retain the old companion
         # directory until the final .wrp replacement commits the new artifact.

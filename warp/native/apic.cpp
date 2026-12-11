@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <climits>
 #include <cmath>
 #include <cstddef>  // offsetof
@@ -3959,7 +3960,7 @@ static void apic_write_string_nc(std::vector<uint8_t>& buf, const std::string& s
 bool wp_apic_state_save(APICState* state, const char* path, int target_arch, void* context)
 {
     if (!state || !path) {
-        fprintf(stderr, "Warp APIC error: Null %s passed to wp_apic_state_save\n", !state ? "state" : "path");
+        wp::set_error_string("Warp APIC error: Null %s passed to wp_apic_state_save()", !state ? "state" : "path");
         return false;
     }
 
@@ -4109,10 +4110,30 @@ bool wp_apic_state_save(APICState* state, const char* path, int target_arch, voi
     if (!state->operation_stream.empty())
         memcpy(ops_section.data() + 4, state->operation_stream.data(), state->operation_stream.size());
 
+    // Report I/O failures before returning so earlier registration errors cannot leak through.
+    const auto io_error = [&](const char* operation, int error) {
+        wp::set_error_string(
+            "Warp APIC error: Failed to %s graph file '%s': %s", operation, path,
+            error ? std::strerror(error) : "unknown I/O error"
+        );
+        return false;
+    };
+
     // Write file
+    errno = 0;
     FILE* f = fopen(path, "wb");
     if (!f)
-        return false;
+        return io_error("open", errno);
+
+    const auto write_section = [&](const void* data, size_t size, size_t count, const char* operation) {
+        errno = 0;
+        if (fwrite(data, size, count, f) != count) {
+            const int error = errno;
+            fclose(f);
+            return io_error(operation, error);
+        }
+        return true;
+    };
 
     const uint32_t HEADER_SIZE = 64;
     const uint32_t SECTION_ENTRY_SIZE = 32;
@@ -4134,8 +4155,7 @@ bool wp_apic_state_save(APICState* state, const char* path, int target_arch, voi
     header.target_arch = target_arch;
     header.device_type = (target_arch == 0) ? APIC_DEVICE_CPU : APIC_DEVICE_CUDA;
 
-    if (fwrite(&header, sizeof(header), 1, f) != 1) {
-        fclose(f);
+    if (!write_section(&header, sizeof(header), 1, "write header to")) {
         return false;
     }
 
@@ -4150,26 +4170,23 @@ bool wp_apic_state_save(APICState* state, const char* path, int target_arch, voi
     entries[2].offset = operations_offset;
     entries[2].size = entries[2].uncompressed_size = ops_section.size();
 
-    if (fwrite(entries, sizeof(APICSectionEntry), 3, f) != 3) {
-        fclose(f);
+    if (!write_section(entries, sizeof(APICSectionEntry), 3, "write section table to")) {
         return false;
     }
     if (!metadata_section.empty()
-        && fwrite(metadata_section.data(), 1, metadata_section.size(), f) != metadata_section.size()) {
-        fclose(f);
+        && !write_section(metadata_section.data(), 1, metadata_section.size(), "write metadata to")) {
         return false;
     }
-    if (!memory_section.empty()
-        && fwrite(memory_section.data(), 1, memory_section.size(), f) != memory_section.size()) {
-        fclose(f);
+    if (!memory_section.empty() && !write_section(memory_section.data(), 1, memory_section.size(), "write memory to")) {
         return false;
     }
-    if (!ops_section.empty() && fwrite(ops_section.data(), 1, ops_section.size(), f) != ops_section.size()) {
-        fclose(f);
+    if (!ops_section.empty() && !write_section(ops_section.data(), 1, ops_section.size(), "write operations to")) {
         return false;
     }
 
-    fclose(f);
+    errno = 0;
+    if (fclose(f) != 0)
+        return io_error("close", errno);
     return true;
 }
 
