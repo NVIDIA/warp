@@ -1095,10 +1095,25 @@ batch:</p>
 </div>
 <p>Here <code class="docutils literal notranslate"><span class="pre">x</span></code> and <code class="docutils literal notranslate"><span class="pre">y</span></code> are contiguous <code class="docutils literal notranslate"><span class="pre">(24,</span> <span class="pre">n)</span></code> float32 arrays; smaller batches
 reuse the same scratch. The vector dtype is independent of the factor storage
-type. A <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">MultiRHSOperator</span></code></a> or <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.KrylovSolve.html#warp.optim.linear.KrylovSolve" title="warp.optim.linear.KrylovSolve"><code class="xref py py-class docutils literal notranslate"><span class="pre">KrylovSolve</span></code></a> given an FSAI
-preconditioner reserves batches of the matrix scalar type itself, so
-<code class="docutils literal notranslate"><span class="pre">KrylovSolve(A,</span> <span class="pre">24,</span> <span class="pre">M=factor,</span> <span class="pre">method=&quot;cg&quot;)</span></code> applies the preconditioner to all
-RHSs at once.</p>
+type. A <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.MultiRHSOperator.html#warp.optim.linear.MultiRHSOperator" title="warp.optim.linear.MultiRHSOperator"><code class="xref py py-class docutils literal notranslate"><span class="pre">MultiRHSOperator</span></code></a> given an FSAI preconditioner reserves batches
+itself, in the scalar type of the FSAI’s matrix unless its <code class="docutils literal notranslate"><span class="pre">dtype</span></code> argument
+names another vector type. A <a class="reference internal" href="../api_reference/_generated/warp.optim.linear.KrylovSolve.html#warp.optim.linear.KrylovSolve" title="warp.optim.linear.KrylovSolve"><code class="xref py py-class docutils literal notranslate"><span class="pre">KrylovSolve</span></code></a> reserves them in its
+<code class="docutils literal notranslate"><span class="pre">working_dtype</span></code>, so <code class="docutils literal notranslate"><span class="pre">KrylovSolve(A,</span> <span class="pre">24,</span> <span class="pre">M=factor,</span> <span class="pre">method=&quot;cg&quot;)</span></code> applies the
+preconditioner to all RHSs at once.</p>
+<p>A float32 solve can therefore use an FSAI built from a float64 matrix, which
+keeps its factors:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">factor</span> <span class="o">=</span> <span class="n">FSAI</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">factor_dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>  <span class="c1"># A is float64</span>
+<span class="n">action</span> <span class="o">=</span> <span class="n">KrylovSolve</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">nrhs</span><span class="o">=</span><span class="mi">24</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"cg"</span><span class="p">,</span> <span class="n">M</span><span class="o">=</span><span class="n">factor</span><span class="p">,</span>
+                     <span class="n">working_dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">residual</span><span class="o">=</span><span class="s2">"fresh"</span><span class="p">,</span> <span class="n">tol</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">)</span>
+<span class="n">action</span><span class="o">.</span><span class="n">solve</span><span class="p">(</span><span class="n">rhs</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>Here <code class="docutils literal notranslate"><span class="pre">rhs</span></code> and <code class="docutils literal notranslate"><span class="pre">out</span></code> stay float64, and <code class="docutils literal notranslate"><span class="pre">residual=&quot;fresh&quot;</span></code> checks the
+float64 system. The matrix precision controls how the factors are built; the
+factor storage type and the vector type are separate choices. Other
+single-system preconditioners must already use <code class="docutils literal notranslate"><span class="pre">working_dtype</span></code>, because no
+operator is converted implicitly. Updating the matrix through the solve does
+not refit <code class="docutils literal notranslate"><span class="pre">M</span></code>; refreshing or rebuilding the preconditioner is up to the caller.</p>
 <p><code class="docutils literal notranslate"><span class="pre">algorithm=&quot;rows&quot;</span></code> uses one thread per factor row and vector.
 <code class="docutils literal notranslate"><span class="pre">algorithm=&quot;columns&quot;</span></code>, on CUDA, keeps the batch transposed across both factor
 products so that adjacent threads read adjacent vectors, which suits long
