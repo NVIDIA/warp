@@ -2231,9 +2231,12 @@ def kernel(
             k.module.name = f"{k.key}_{module_hash.hex()[:8]}"
 
             # Check if we've already created a module with this name
-            # This can happen when the same kernel is compiled for multiple devices
+            # This can happen when the same kernel is compiled for multiple devices.
+            # A kernel that calls a name bound to None is not reused: the name was hashed as None,
+            # but an existing kernel may have been rebuilt after its own closure was rebound.
+            has_call_bound_to_none = m.hashers[m.options["block_dim"]].has_call_bound_to_none
             existing_module = user_modules.get(k.module.name)
-            if existing_module is not None:
+            if existing_module is not None and not has_call_bound_to_none:
                 log_debug(f"[wp.kernel] Reusing existing unique module: {k.module.name}")
 
                 # This temporary module is discarded below. It may already have
@@ -2270,8 +2273,10 @@ def kernel(
                 # so run the dependency scan that registration deferred.
                 m.defer_reference_scan = False
                 m._find_references(k.adj)
-                # Register the new unique module in the global registry
-                user_modules[k.module.name] = k.module
+                # Register the new unique module in the global registry. Modules that are not reused
+                # share their name, so each gets its own key to stay visible to wp.force_load().
+                registry_key = f"{k.module.name}#{id(k.module):x}" if has_call_bound_to_none else k.module.name
+                user_modules[registry_key] = k.module
                 log_debug(f"[wp.kernel] Created new unique module: {k.module.name}")
 
         k = functools.update_wrapper(k, f)
@@ -2773,6 +2778,9 @@ def register_api_function(
 # global dictionary of modules
 user_modules: dict[str, Module] = {}
 
+# CPU module handles name LLVM JIT libraries, which are shared by every module in the process
+_cpu_exec_ids = itertools.count(1)
+
 
 def get_module(name: str) -> Module:
     """Return or create the Warp module associated with a given name.
@@ -3194,6 +3202,9 @@ class ModuleHasher:
         # avoid recursive spiral of doom (e.g., function calling an overload of itself)
         self.functions_in_progress = set()
 
+        # whether any hashed adjoint calls a name bound to None, which may be rebound before the next load
+        self.has_call_bound_to_none = False
+
         # all unique kernels for codegen, filtered by hash
         self.unique_kernels = {}  # (hash: kernel)
 
@@ -3426,6 +3437,10 @@ class ModuleHasher:
         # Users should wrap such values with wp.static() to make them visible.
         # find referenced constants, types, and functions
         constants, types, functions, bindings = adj.get_references()
+        if adj.has_call_bound_to_none:
+            # keep this hash apart from binaries built when such calls fell back to a builtin
+            ch.update(b"call_bound_to_none")
+            self.has_call_bound_to_none = True
 
         # hash referenced constants
         for name, value in constants.items():
@@ -4549,7 +4564,9 @@ class Module:
 
     @synchronized()
     def increment_id(self) -> int:
-        self.cpu_exec_id += 1
+        # LLVM JIT handles are process-wide, and unique modules whose kernels call a name bound
+        # to None are not reused, so several live modules can share a name. Count across modules.
+        self.cpu_exec_id = next(_cpu_exec_ids)
         return self.cpu_exec_id
 
     def register_struct(self, struct):
@@ -4812,6 +4829,29 @@ class Module:
                     self.resolved_options[block_dim] = options
 
         return self.hashers[block_dim].get_hash()
+
+    @synchronized(_codegen_lock)
+    def _rehash_call_bound_to_none(self, block_dim: int) -> None:
+        """Hash a variant again whose hash was taken while a called name was bound to None.
+
+        Unlike ``mark_modified()``, this replaces the variant's hasher and options instead of
+        clearing them, so a concurrent load of another variant or device keeps its state. Build
+        failures recorded for this variant are dropped only if the module content changed.
+        """
+        hasher = self.hashers.get(block_dim)
+        if hasher is None or not hasher.has_call_bound_to_none:
+            return
+
+        options = self.resolve_options(warp.config, block_dim=block_dim)
+        new_hasher = ModuleHasher(self._get_live_kernels(), options)
+        if new_hasher.hash != hasher.hash:
+            # Retire the old failures before publishing the new hasher: a load that sees the new
+            # hasher skips this refresh and must not find them. Remove them in place, so a failure
+            # recorded concurrently for another variant is kept.
+            for key in [key for key in list(self.failed_builds) if key[1] == block_dim]:
+                self.failed_builds.pop(key, None)
+        self.resolved_options[block_dim] = options
+        self.hashers[block_dim] = new_hasher
 
     def _cache_kernel_tid_extent_limit(self, kernel: Kernel, block_dim: int) -> None:
         """Cache exact ``wp.tid()`` metadata from the kernel's latest build."""
@@ -5162,11 +5202,16 @@ class Module:
         # successful build has to mean every kernel in it built; dropping the
         # failing kernel and continuing would leave the module claiming
         # kernels its binary does not contain.
-        try:
-            source_str, source_code_ext, meta, ltoir_values, fatbin_values = self._run_codegen(options, is_cpu)
-        except Exception as e:
-            self._record_build_failure(device, is_cpu, active_block_dim, e)
-            raise
+        #
+        # The failure is recorded before the codegen lock is released, so a concurrent
+        # _rehash_call_bound_to_none() cannot retire it first and leave it recorded for content
+        # that has since changed.
+        with _codegen_lock:
+            try:
+                source_str, source_code_ext, meta, ltoir_values, fatbin_values = self._run_codegen(options, is_cpu)
+            except Exception as e:
+                self._record_build_failure(device, is_cpu, active_block_dim, e)
+                raise
 
         meta_path = os.path.join(output_dir, self._get_meta_name(block_dim=active_block_dim))
 
@@ -5357,6 +5402,12 @@ class Module:
                 old_str = exec.module_hash.hex()[:8] if exec.module_hash else "None"
                 new_str = current_hash.hex()[:8] if current_hash else "None"
                 log_debug(f"[Module.load] Module hash changed, recompiling: {self.name} ({old_str} -> {new_str})")
+
+        # A name bound to None when the module was hashed may have been bound to a Warp function since,
+        # so hash the module again before its hash selects a cached binary or a recorded failure.
+        hasher = self.hashers.get(active_block_dim)
+        if hasher is not None and hasher.has_call_bound_to_none:
+            self._rehash_call_bound_to_none(active_block_dim)
 
         # A module that failed to build reports that failure for every kernel in it,
         # until mark_modified() clears the record and lets the module build again.
