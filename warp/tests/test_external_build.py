@@ -51,12 +51,14 @@ wp.experimental.build.add_builtin(
     {"value": NativeColor, "scale": wp.float32},
     NativeColor,
     native_name="warp_test::scale",
+    is_global=True,
 )
 wp.experimental.build.add_builtin(
     "_test_native_image_handle",
     {"image": NativeImage},
     wp.uint64,
     native_name="warp_test::image_handle",
+    is_global=True,
 )
 
 external_scale = wp.experimental.build.add_builtin(
@@ -1219,6 +1221,7 @@ def test_captured_native_type_identity(test, device):
             {"value": dtype},
             wp.int32,
             native_name="warp_capture_identity::read",
+            is_global=True,
         )
 
     preamble = """
@@ -1305,6 +1308,7 @@ def test_captured_struct_type_identity(test, device):
             {"value": dtype},
             wp.int32,
             native_name="warp_nested_capture_identity::read",
+            is_global=True,
         )
 
     preamble = """
@@ -1395,7 +1399,8 @@ class TestExternalBuild(unittest.TestCase):
 
         self.assertIs(warp.experimental.build.add_builtin, external_build.add_builtin)
         self.assertIs(warp.experimental.build.add_native_type, external_build.add_native_type)
-        self.assertEqual(warp.experimental.build.__all__, ["add_builtin", "add_native_type"])
+        self.assertIs(warp.experimental.build.native_func, external_build.native_func)
+        self.assertEqual(warp.experimental.build.__all__, ["add_builtin", "add_native_type", "native_func"])
 
     def test_deprecated_build_experimental_attribute(self):
         saved_verbose = wp.config.verbose_warnings
@@ -2041,6 +2046,7 @@ class TestExternalBuild(unittest.TestCase):
             {"value": wp.float32},
             wp.float32,
             native_name="external::first_target",
+            is_global=True,
         )
 
         @wp.kernel(module="unique")
@@ -2371,12 +2377,14 @@ wp.experimental.build.add_builtin(
     {"x": wp.float32},
     wp.float32,
     native_name="warp_test_preamble_double",
+    is_global=True,
 )
 wp.experimental.build.add_builtin(
     "warp_test_preamble_cast",
     {"value": wp.int32},
     wp.float32,
     native_name="warp_test::preamble_cast",
+    is_global=True,
 )
 
 add_function_test(
