@@ -578,7 +578,7 @@ def test_vec_norm_dtypes(test, device):
     np.testing.assert_allclose(float(np.linalg.norm(normalized)), 1.0, rtol=2e-3, atol=2e-3)
 
     # Large thresholds must not overflow float16 when adding delta squared to the squared norm.
-    for vector, delta_value in (((200.0, 0.0, 0.0), 200.0), ((1.0, 0.0, 0.0), 256.0)):
+    for vector, delta_value in (((200.0, 0.0, 0.0), 200.0), ((200.0, 0.0, 0.0), 256.0)):
         xs = wp.array(np.asarray([vector], dtype=np.float16), dtype=wp.vec3h, device=device)
         delta = wp.array([delta_value], dtype=wp.float16, device=device)
         out = wp.empty((1, 7), dtype=wp.float16, device=device)

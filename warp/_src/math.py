@@ -115,8 +115,9 @@ def norm_pseudo_huber(v: Any, delta: Any = 1.0) -> float:
     one = type(primal)(1.0)
     a = wp.dot(v, v)
     if wp.abs(delta_t) >= one:
-        # Overflowing delta * delta gives inf, so a / inf = 0 and the result is |delta|.
-        return delta_t * wp.sqrt(one + a / (delta_t * delta_t))
+        # Divide twice instead of forming delta * delta, which overflows float16
+        # for large thresholds even when the result is representable.
+        return delta_t * wp.sqrt(one + (a / delta_t) / delta_t)
     # a / delta * delta would overflow for tiny thresholds, so keep the sum under the root.
     return (delta_t / wp.abs(delta_t)) * wp.sqrt(a + delta_t * delta_t)
 
