@@ -19,6 +19,7 @@
       ~CubeTripolynomialShapeFunctions.make_node_dual_weight
       ~CubeTripolynomialShapeFunctions.make_node_quadrature_weight
       ~CubeTripolynomialShapeFunctions.make_trace_node_quadrature_weight
+      ~CubeTripolynomialShapeFunctions.tensor_product_nodes_1d
    
    
    

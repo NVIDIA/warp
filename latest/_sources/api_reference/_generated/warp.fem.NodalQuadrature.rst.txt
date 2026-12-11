@@ -22,6 +22,7 @@
       ~NodalQuadrature.point_evaluation_index
       ~NodalQuadrature.point_index
       ~NodalQuadrature.point_weight
+      ~NodalQuadrature.tensor_product_points_1d
       ~NodalQuadrature.total_point_count
    
    

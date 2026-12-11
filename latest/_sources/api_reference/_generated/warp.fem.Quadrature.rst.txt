@@ -22,6 +22,7 @@
       ~Quadrature.point_evaluation_index
       ~Quadrature.point_index
       ~Quadrature.point_weight
+      ~Quadrature.tensor_product_points_1d
       ~Quadrature.total_point_count
    
    

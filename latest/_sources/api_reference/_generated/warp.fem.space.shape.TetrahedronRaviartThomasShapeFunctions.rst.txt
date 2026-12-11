@@ -17,6 +17,7 @@
       ~TetrahedronRaviartThomasShapeFunctions.make_node_quadrature_weight
       ~TetrahedronRaviartThomasShapeFunctions.make_trace_node_quadrature_weight
       ~TetrahedronRaviartThomasShapeFunctions.node_type_and_index
+      ~TetrahedronRaviartThomasShapeFunctions.tensor_product_nodes_1d
    
    
    

@@ -16,6 +16,7 @@
       ~SquareNedelecFirstKindShapeFunctions.make_node_dual_weight
       ~SquareNedelecFirstKindShapeFunctions.make_node_quadrature_weight
       ~SquareNedelecFirstKindShapeFunctions.make_trace_node_quadrature_weight
+      ~SquareNedelecFirstKindShapeFunctions.tensor_product_nodes_1d
    
    
    

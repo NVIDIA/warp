@@ -514,7 +514,7 @@
 <h1>warp.fem.Quadrature<a class="headerlink" href="#warp-fem-quadrature" title="Link to this heading">#</a></h1>
 <dl class="py class">
 <dt class="sig sig-object py" id="warp.fem.Quadrature">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.fem.</span></span><span class="sig-name descname"><span class="pre">Quadrature</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L26-L223"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.fem.</span></span><span class="sig-name descname"><span class="pre">Quadrature</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L26-L231"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature" title="Link to this definition">#</a></dt>
 <dd><p>Interface class for quadrature rules.</p>
 <p class="rubric">Methods</p>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
@@ -555,7 +555,10 @@
 <tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.Quadrature.point_weight" title="warp.fem.Quadrature.point_weight"><code class="xref py py-obj docutils literal notranslate"><span class="pre">point_weight</span></code></a>(elt_arg, qp_arg, ...)</p></td>
 <td><p>Weight of the element's qp_index'th quadrature point.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.Quadrature.total_point_count" title="warp.fem.Quadrature.total_point_count"><code class="xref py py-obj docutils literal notranslate"><span class="pre">total_point_count</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#warp.fem.Quadrature.tensor_product_points_1d" title="warp.fem.Quadrature.tensor_product_points_1d"><code class="xref py py-obj docutils literal notranslate"><span class="pre">tensor_product_points_1d</span></code></a>()</p></td>
+<td><p>Return the 1D quadrature points if the rule is a tensor product, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#warp.fem.Quadrature.total_point_count" title="warp.fem.Quadrature.total_point_count"><code class="xref py py-obj docutils literal notranslate"><span class="pre">total_point_count</span></code></a>()</p></td>
 <td><p>Number of unique quadrature points that can be indexed by this rule.</p></td>
 </tr>
 </tbody>
@@ -657,8 +660,21 @@ The default is conservative for rules that do not provide this guarantee.</p>
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="warp.fem.Quadrature.tensor_product_points_1d">
+<span class="sig-name descname"><span class="pre">tensor_product_points_1d</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L90-L96"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.tensor_product_points_1d" title="Link to this definition">#</a></dt>
+<dd><p>Return the 1D quadrature points if the rule is a tensor product, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p>
+<p>The default returns <code class="docutils literal notranslate"><span class="pre">None</span></code>. Rules that are Cartesian products of a 1D rule, such as
+<a class="reference internal" href="warp.fem.RegularQuadrature.html#warp.fem.RegularQuadrature" title="warp.fem.RegularQuadrature"><code class="xref py py-class docutils literal notranslate"><span class="pre">RegularQuadrature</span></code></a> on square and cube reference elements, override this.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><em>ndarray</em></a> | None</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="warp.fem.Quadrature.evaluation_points_per_element">
-<span class="sig-name descname"><span class="pre">evaluation_points_per_element</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L90-L97"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.evaluation_points_per_element" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">evaluation_points_per_element</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L98-L105"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.evaluation_points_per_element" title="Link to this definition">#</a></dt>
 <dd><p>Number of evaluation indices reserved for each element, if they are laid out regularly.</p>
 <p>When not <code class="docutils literal notranslate"><span class="pre">None</span></code>, <a class="reference internal" href="#warp.fem.Quadrature.point_evaluation_index" title="warp.fem.Quadrature.point_evaluation_index"><code class="xref py py-meth docutils literal notranslate"><span class="pre">point_evaluation_index()</span></code></a> returns <code class="docutils literal notranslate"><span class="pre">N</span> <span class="pre">*</span> <span class="pre">domain_element_index</span> <span class="pre">+</span> <span class="pre">qp_index</span></code>, where
 <code class="docutils literal notranslate"><span class="pre">N</span></code> is the returned count, so the evaluation points of each element are contiguous. The default makes no
@@ -681,7 +697,7 @@ such guarantee.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">geo_element_index</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L99-L107"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_count" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L107-L115"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_count" title="Link to this definition">#</a></dt>
 <dd><p>Number of quadrature points for a given element.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -707,7 +723,7 @@ such guarantee.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">element_qp_index</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L109-L118"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_coords" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L117-L126"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_coords" title="Link to this definition">#</a></dt>
 <dd><p>Coordinate values in element of the element’s qp_index’th quadrature point.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -734,7 +750,7 @@ such guarantee.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">element_qp_index</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L120-L129"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_weight" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L128-L137"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_weight" title="Link to this definition">#</a></dt>
 <dd><p>Weight of the element’s qp_index’th quadrature point.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -761,7 +777,7 @@ such guarantee.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">element_qp_index</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L131-L144"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_index" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L139-L152"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_index" title="Link to this definition">#</a></dt>
 <dd><p>Global index of the element’s qp_index’th  quadrature point.
 May be shared among elements.
 This is what determines <cite>qp_index</cite> in integrands’ <cite>Sample</cite> arguments.</p>
@@ -790,7 +806,7 @@ This is what determines <cite>qp_index</cite> in integrands’ <cite>Sample</cit
 <dd><em class="sig-param"><span class="n"><span class="pre">element_qp_index</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L146-L159"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_evaluation_index" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/fem/quadrature/quadrature.py#L154-L167"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.Quadrature.point_evaluation_index" title="Link to this definition">#</a></dt>
 <dd><p>Quadrature point index according to evaluation order.</p>
 <p>Quadrature points for distinct elements must have different evaluation indices.
 Only required if <code class="docutils literal notranslate"><span class="pre">evaluation_point_element_index</span></code> is not overloaded.</p>
@@ -894,6 +910,7 @@ Only required if <code class="docutils literal notranslate"><span class="pre">ev
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.fem.Quadrature.evaluation_point_count"><code class="docutils literal notranslate"><span class="pre">evaluation_point_count()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.fem.Quadrature.has_unique_evaluation_indices"><code class="docutils literal notranslate"><span class="pre">has_unique_evaluation_indices()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.fem.Quadrature.max_points_per_element"><code class="docutils literal notranslate"><span class="pre">max_points_per_element()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.fem.Quadrature.tensor_product_points_1d"><code class="docutils literal notranslate"><span class="pre">tensor_product_points_1d()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.fem.Quadrature.evaluation_points_per_element"><code class="docutils literal notranslate"><span class="pre">evaluation_points_per_element()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.fem.Quadrature.point_count"><code class="docutils literal notranslate"><span class="pre">point_count()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#warp.fem.Quadrature.point_coords"><code class="docutils literal notranslate"><span class="pre">point_coords()</span></code></a></li>

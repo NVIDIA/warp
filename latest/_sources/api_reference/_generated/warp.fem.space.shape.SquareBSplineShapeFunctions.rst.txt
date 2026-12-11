@@ -19,6 +19,7 @@
       ~SquareBSplineShapeFunctions.make_node_dual_weight
       ~SquareBSplineShapeFunctions.make_node_quadrature_weight
       ~SquareBSplineShapeFunctions.make_trace_node_quadrature_weight
+      ~SquareBSplineShapeFunctions.tensor_product_nodes_1d
    
    
    

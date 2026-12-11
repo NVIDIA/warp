@@ -17,6 +17,7 @@
       ~TriangleShapeFunction.make_node_quadrature_weight
       ~TriangleShapeFunction.make_trace_node_quadrature_weight
       ~TriangleShapeFunction.node_type_and_index
+      ~TriangleShapeFunction.tensor_product_nodes_1d
    
    
    

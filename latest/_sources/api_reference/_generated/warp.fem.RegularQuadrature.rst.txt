@@ -22,6 +22,7 @@
       ~RegularQuadrature.point_evaluation_index
       ~RegularQuadrature.point_index
       ~RegularQuadrature.point_weight
+      ~RegularQuadrature.tensor_product_points_1d
       ~RegularQuadrature.total_point_count
    
    

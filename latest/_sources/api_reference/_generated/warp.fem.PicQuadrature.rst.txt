@@ -24,6 +24,7 @@
       ~PicQuadrature.point_evaluation_index
       ~PicQuadrature.point_index
       ~PicQuadrature.point_weight
+      ~PicQuadrature.tensor_product_points_1d
       ~PicQuadrature.total_point_count
    
    

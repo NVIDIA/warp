@@ -16,6 +16,7 @@
       ~SquareShapeFunction.make_node_dual_weight
       ~SquareShapeFunction.make_node_quadrature_weight
       ~SquareShapeFunction.make_trace_node_quadrature_weight
+      ~SquareShapeFunction.tensor_product_nodes_1d
    
    
    

@@ -21,6 +21,7 @@
       ~ExplicitQuadrature.point_evaluation_index
       ~ExplicitQuadrature.point_index
       ~ExplicitQuadrature.point_weight
+      ~ExplicitQuadrature.tensor_product_points_1d
       ~ExplicitQuadrature.total_point_count
    
    
