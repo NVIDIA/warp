@@ -1497,7 +1497,7 @@ jobs:
           path: .
 
       - name: Install Visual C++ runtime
-        # The runner image's C++ runtime is too old to load PyTorch.
+        # The runner image's C++ runtime is too old to load PyTorch and USD.
         shell: pwsh
         run: |
           $installer = Join-Path $env:RUNNER_TEMP "vc_redist.x64.exe"
@@ -1526,11 +1526,10 @@ jobs:
         # See the note in test-warp-gpu-linux; the Warp counterpart to nvidia-smi.
         # Also import PyTorch, so a broken install fails the job instead of
         # silently dropping the PyTorch interop tests.
-        run: uv run --no-build --locked --extra dev --extra torch-cu13 --with usd-core==25.5.1 python -c "import warp as wp; wp.print_diagnostics(); assert wp.get_cuda_devices(), 'No CUDA device visible to Warp'; import torch"
+        run: uv run --no-build --locked --extra dev --extra torch-cu13 python -c "import warp as wp; wp.print_diagnostics(); assert wp.get_cuda_devices(), 'No CUDA device visible to Warp'; import torch"
 
       - name: Run Tests
-        # Pin usd-core to 25.5.1 to work around a frequent loading crash on Windows.
-        run: uv run --no-build --locked --extra dev --extra torch-cu13 --with usd-core==25.5.1 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect
+        run: uv run --no-build --locked --extra dev --extra torch-cu13 -m warp.tests --junit-report-xml rspec.xml --coverage --coverage-xml coverage.xml -s autodetect
 
       - name: Test Summary
         uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5  # v2.6
