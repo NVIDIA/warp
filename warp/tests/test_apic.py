@@ -7559,6 +7559,24 @@ def test_capture_with_mesh_velocities_save_rejected(test, device):
     _assert_capture_save_rejected(test, capture.graph, "mesh_velocities_should_not_save", r"wp\.Mesh\.velocities")
 
 
+def test_capture_with_mesh_updates_on_other_stream_still_saves(test, device):
+    """Mesh updates issued on a non-capturing CUDA stream must not block saving the captured graph."""
+    mesh = _make_triangle_mesh(device)
+    new_velocities = wp.clone(mesh.velocities)
+    other_stream = wp.Stream(device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        with wp.ScopedStream(other_stream, sync_enter=False):
+            mesh.velocities = new_velocities
+    wp.synchronize_stream(other_stream)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "other_stream_mesh_updates")
+        wp.capture_save(capture.graph, path)
+        test.assertTrue(os.path.exists(path + ".wrp"))
+
+
 def _make_rebuildable_voxel_volume(device):
     return wp.Volume.allocate_by_voxels(
         wp.array([[0, 0, 0]], dtype=wp.int32, device=device),
@@ -7672,19 +7690,25 @@ add_function_test(
     TestApic,
     "test_capture_with_mesh_refit_save_rejected",
     test_capture_with_mesh_refit_save_rejected,
-    devices=[d for d in devices if d.is_cpu],
+    devices=devices_with_cuda_graph_module_load,
 )
 add_function_test(
     TestApic,
     "test_capture_with_mesh_points_save_rejected",
     test_capture_with_mesh_points_save_rejected,
-    devices=[d for d in devices if d.is_cpu],
+    devices=devices_with_cuda_graph_module_load,
 )
 add_function_test(
     TestApic,
     "test_capture_with_mesh_velocities_save_rejected",
     test_capture_with_mesh_velocities_save_rejected,
-    devices=[d for d in devices if d.is_cpu],
+    devices=devices_with_cuda_graph_module_load,
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_mesh_updates_on_other_stream_still_saves",
+    test_capture_with_mesh_updates_on_other_stream_still_saves,
+    devices=[d for d in devices_with_cuda_graph_module_load if d.is_cuda],
 )
 add_function_test(
     TestApic,
