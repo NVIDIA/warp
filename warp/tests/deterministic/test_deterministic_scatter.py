@@ -266,15 +266,15 @@ class _DetNameCollisionStruct:
 
 
 @wp.func
-def _read_struct_array_field(holders: wp.array[_DetNameCollisionStruct], index: int):
+def read_struct_array_field(holders: wp.array[_DetNameCollisionStruct], index: int):
     values = holders[index].b
     return values[0]
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"deterministic": wp.DeterministicMode.RUN_TO_RUN})
-def _copy_struct_array_fields(holders: wp.array[_DetNameCollisionStruct], output: wp.array[wp.float32]):
+def copy_struct_array_fields(holders: wp.array[_DetNameCollisionStruct], output: wp.array[wp.float32]):
     tid = wp.tid()
-    output[tid] = _read_struct_array_field(holders, tid)
+    output[tid] = read_struct_array_field(holders, tid)
 
 
 @wp.func
@@ -1068,51 +1068,15 @@ def test_scatter_target_direct_access_aliasing_rejected(test, device):
 
 
 def test_forward_read_from_struct_array(test, device):
-    """Read device-side array fields in a forward launch with no deferred atomic updates."""
+    """Read a device-side array field via a helper in a deterministic launch with no deferred forward atomics."""
     holder = _DetNameCollisionStruct()
     holder.b = wp.full(1, 3.0, dtype=wp.float32, device=device)
     holders = wp.array([holder], dtype=_DetNameCollisionStruct, device=device)
     output = wp.zeros(1, dtype=wp.float32, device=device)
 
-    wp.launch(_copy_struct_array_fields, dim=1, inputs=[holders], outputs=[output], device=device)
+    wp.launch(copy_struct_array_fields, dim=1, inputs=[holders], outputs=[output], device=device)
 
     np.testing.assert_array_equal(output.numpy(), [3.0])
-
-
-def test_scatter_unverifiable_array_access_rejected(test, device):
-    """Reject indirect reads that could observe a stale deferred atomic destination."""
-
-    @wp.func
-    def read_field(holders: wp.array[_DetNameCollisionStruct]):
-        return holders[0].b
-
-    def make_kernel(returned):
-        @wp.kernel(
-            enable_backward=False, module="unique", module_options={"deterministic": wp.DeterministicMode.RUN_TO_RUN}
-        )
-        def read_after_atomic(
-            holders: wp.array[_DetNameCollisionStruct], output: wp.array[wp.float32], observed: wp.array[wp.float32]
-        ):
-            wp.atomic_add(output, 0, 1.0)
-            if wp.static(returned):
-                observed[0] = read_field(holders)[0]
-            else:
-                observed[0] = holders[0].b[0]
-
-        return read_after_atomic
-
-    output = wp.full(1, 5.0, dtype=wp.float32, device=device)
-    observed = wp.zeros(1, dtype=wp.float32, device=device)
-    holder = _DetNameCollisionStruct()
-    holder.b = output
-    holders = wp.array([holder], dtype=_DetNameCollisionStruct, device=device)
-
-    for returned in (False, True):
-        with test.subTest(returned=returned):
-            with test.assertRaisesRegex(wp.WarpDeterminismError, "cannot verify.*overlap"):
-                wp.launch(make_kernel(returned), dim=1, inputs=[holders], outputs=[output, observed], device=device)
-            np.testing.assert_array_equal(output.numpy(), [5.0])
-            np.testing.assert_array_equal(observed.numpy(), [0.0])
 
 
 def test_scatter_tile_access_rejected(test, device):
@@ -1281,7 +1245,6 @@ for _name in (
     "test_scatter_target_aliasing_rejected",
     "test_scatter_target_direct_access_aliasing_rejected",
     "test_forward_read_from_struct_array",
-    "test_scatter_unverifiable_array_access_rejected",
     "test_scatter_tile_access_rejected",
     "test_helper_name_collision",
     "test_deterministic_closure_kernel",

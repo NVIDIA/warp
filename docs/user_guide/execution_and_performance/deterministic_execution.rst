@@ -736,12 +736,6 @@ No direct access to atomic targets
     deterministic outputs must not overlap in memory either.  Use separate
     arrays or split the work into separate kernels.
 
-    When a forward launch defers atomic updates, Warp needs to identify the
-    storage of the arrays the kernel accesses directly.  For example, if a
-    kernel selects an array descriptor from a device-resident struct array,
-    pass the referenced array directly as a kernel argument or split the
-    access and deferred update into separate kernels.
-
 Side effects in the counting pass
     Pattern 2 runs the kernel once just to count.  During this pass, Warp
     suppresses side effects such as array writes, non-counter atomics, and
