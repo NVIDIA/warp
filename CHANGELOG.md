@@ -2,6 +2,15 @@
 
 <!-- towncrier release notes start -->
 
+## [1.20.1] - 2026-12-11
+
+### Fixed
+
+- Fix `wp.launch()` raising a `wp.WarpDeterminismError` that reports an internal Warp error when a deterministic CUDA
+  kernel reads an array field from an element of a struct array, such as `items[i].values`. Kernels that also perform
+  deterministic atomic updates in their forward pass still raise this error
+  ([GH-2537](https://github.com/NVIDIA/warp/issues/2537)).
+
 ## [1.20.0] - 2026-11-30
 
 ### Added
@@ -4062,7 +4071,8 @@
 
 - Initial publish for alpha testing
 
-[Unreleased]: https://github.com/NVIDIA/warp/compare/v1.20.0...HEAD
+[Unreleased]: https://github.com/NVIDIA/warp/compare/v1.20.1...HEAD
+[1.20.1]: https://github.com/NVIDIA/warp/releases/tag/v1.20.1
 [1.20.0]: https://github.com/NVIDIA/warp/releases/tag/v1.20.0
 [1.19.0]: https://github.com/NVIDIA/warp/releases/tag/v1.19.0
 [1.18.0]: https://github.com/NVIDIA/warp/releases/tag/v1.18.0
