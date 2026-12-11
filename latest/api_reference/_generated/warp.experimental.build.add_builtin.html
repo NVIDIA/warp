@@ -527,14 +527,18 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">native_name</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">is_differentiable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">adjoint_uses_forward_output</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">module</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">is_global</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">doc</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/external_build.py#L82-L216"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.build.add_builtin" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/external_build.py#L87-L246"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.build.add_builtin" title="Link to this definition">#</a></dt>
 <dd><p>Register an external C++ function for use in Warp kernels.</p>
 <p>Experimental: this API may change without deprecation in future releases.</p>
-<p>The registered function is available in kernels as <code class="docutils literal notranslate"><span class="pre">warp.&lt;name&gt;</span></code> or through
-the returned function handle. Calling it directly from Python is not supported.
+<p>Overloads are grouped by the calling Python module by default. Export or
+import the returned handle as a Python module attribute to call it in kernels.
+Use <code class="docutils literal notranslate"><span class="pre">is_global=True</span></code> to register in the shared Warp kernel namespace.
+Calling a registered function directly from Python is not supported.
 Overloads must differ in their parameter types or the order of those types.
 Changing only parameter names, return types, or reference qualifiers does
 not distinguish overloads. Exact duplicate registrations return the existing handle.</p>
@@ -570,6 +574,12 @@ Warp recomputes this result during backward execution. Requires
 </pre></div>
 </div>
 </p></li>
+<li><p><strong>module</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/types.html#types.ModuleType" title="(in Python v3.15)"><em>ModuleType</em></a><em> | </em><em>None</em>) – Python module object or dotted module name that owns the
+overload set. Defaults to the module that directly calls this
+function. Pass it explicitly when registering on behalf of an addon.</p></li>
+<li><p><strong>is_global</strong> (<a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><em>bool</em></a>) – Register in the shared Warp kernel namespace for use as
+<code class="docutils literal notranslate"><span class="pre">warp.&lt;name&gt;</span></code> or to extend an existing Warp operation. Cannot be
+combined with <code class="docutils literal notranslate"><span class="pre">module</span></code>.</p></li>
 <li><p><strong>doc</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Description of the function.</p></li>
 </ul>
 </dd>

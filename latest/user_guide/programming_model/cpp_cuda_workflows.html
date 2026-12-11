@@ -1282,8 +1282,8 @@ kernels. For example, <code class="docutils literal notranslate"><span class="pr
     <span class="n">fields</span><span class="o">=</span><span class="p">{</span><span class="s2">"r"</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="s2">"g"</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">},</span>
     <span class="n">initializer</span><span class="o">=</span><span class="s2">"aggregate"</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="n">wp</span><span class="o">.</span><span class="n">experimental</span><span class="o">.</span><span class="n">build</span><span class="o">.</span><span class="n">add_builtin</span><span class="p">(</span>
-    <span class="s2">"my_addon_scale_color"</span><span class="p">,</span>
+<span class="n">scale_color</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">experimental</span><span class="o">.</span><span class="n">build</span><span class="o">.</span><span class="n">add_builtin</span><span class="p">(</span>
+    <span class="s2">"scale_color"</span><span class="p">,</span>
     <span class="p">{</span><span class="s2">"value"</span><span class="p">:</span> <span class="n">Color</span><span class="p">,</span> <span class="s2">"factor"</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">},</span>
     <span class="n">Color</span><span class="p">,</span>
     <span class="n">native_name</span><span class="o">=</span><span class="s2">"my_addon::scale_color"</span><span class="p">,</span>
@@ -1318,7 +1318,7 @@ configure each kernel module before its first launch or AOT compilation:</p>
 <span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">scale_colors</span><span class="p">(</span><span class="n">colors</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">my_addon</span><span class="o">.</span><span class="n">Color</span><span class="p">],</span> <span class="n">factor</span><span class="p">:</span> <span class="nb">float</span><span class="p">):</span>
     <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
-    <span class="n">colors</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">my_addon_scale_color</span><span class="p">(</span><span class="n">colors</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">factor</span><span class="p">)</span>
+    <span class="n">colors</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">my_addon</span><span class="o">.</span><span class="n">scale_color</span><span class="p">(</span><span class="n">colors</span><span class="p">[</span><span class="n">tid</span><span class="p">],</span> <span class="n">factor</span><span class="p">)</span>
 
 
 <span class="n">my_addon</span><span class="o">.</span><span class="n">configure_module</span><span class="p">(</span><span class="n">scale_colors</span><span class="o">.</span><span class="n">module</span><span class="p">)</span>
@@ -1332,11 +1332,34 @@ configure each kernel module before its first launch or AOT compilation:</p>
 <span class="p">)</span>
 </pre></div>
 </div>
-<p>Registered built-in names share Warp’s global kernel namespace. Addons should
-use a package-specific prefix unless they intentionally add an overload to an
-existing Warp operation. Registrations are process-global and equivalent
-registrations are idempotent. Recreating a ctypes class on module reload does
-not make instances of the old and new Python classes interchangeable.</p>
+<p>Function overloads are grouped by the Python module that calls <code class="docutils literal notranslate"><span class="pre">add_builtin</span></code>.
+Another addon can register its own <code class="docutils literal notranslate"><span class="pre">scale_color</span></code> with the same input types.
+The assignment makes the returned handle available as <code class="docutils literal notranslate"><span class="pre">my_addon.scale_color</span></code>.
+To register on behalf of an addon from a shared helper, forward the addon’s
+<code class="docutils literal notranslate"><span class="pre">__name__</span></code> as <code class="docutils literal notranslate"><span class="pre">module=</span></code>. The argument also accepts a Python module object.</p>
+<p>For handwritten bindings, <a class="reference internal" href="../../api_reference/_generated/warp.experimental.build.native_func.html#warp.experimental.build.native_func" title="warp.experimental.build.native_func"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.experimental.build.native_func()</span></code></a> uses
+the stub’s name, module, annotations, and docstring to register the same
+kind of function. The stub body is ignored. Repeating the name in the same
+module with different parameter types adds an overload.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">warp.experimental.build</span><span class="w"> </span><span class="kn">import</span> <span class="n">native_func</span>
+
+<span class="nd">@native_func</span><span class="p">(</span><span class="n">native_name</span><span class="o">=</span><span class="s2">"my_addon::scale_color"</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">scale_color</span><span class="p">(</span><span class="n">color</span><span class="p">:</span> <span class="n">Color</span><span class="p">,</span> <span class="n">factor</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Color</span><span class="p">:</span> <span class="o">...</span>
+</pre></div>
+</div>
+<p>Kernels call the decorated function as <code class="docutils literal notranslate"><span class="pre">my_addon.scale_color(...)</span></code>, just
+as they would with the handle returned by <code class="docutils literal notranslate"><span class="pre">add_builtin()</span></code>.</p>
+<p>The owning Python module, C++ <code class="docutils literal notranslate"><span class="pre">native_name</span></code>, and consuming kernel module are
+independent. Ownership does not change the C++ symbol or apply build options.
+Two addons still cannot register incompatible layouts for the same C++ type.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">is_global=True</span></code> for an overload of a shared Warp operation, such as
+<code class="docutils literal notranslate"><span class="pre">add</span></code> for a custom type. Pass it on existing registrations that kernels
+access as <code class="docutils literal notranslate"><span class="pre">wp.&lt;name&gt;</span></code>. For addon functions, export the returned handle and
+call it through the addon module instead.</p>
+<p>Register addon operations before declaring kernels that call them.</p>
+<p>Registrations are process-global and equivalent registrations are idempotent.
+Recreating a ctypes class on module reload does not make instances of the old
+and new Python classes interchangeable.</p>
 </section>
 <section id="ahead-of-time-c-cuda-workflows">
 <h2>Ahead-of-Time C++/CUDA Workflows<a class="headerlink" href="#ahead-of-time-c-cuda-workflows" title="Link to this heading">#</a></h2>

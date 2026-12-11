@@ -63,7 +63,7 @@
 
     <link rel="index" title="Index" href="../../genindex.html" />
     <link rel="search" title="Search" href="../../search.html" />
-    <link rel="next" title="warp.experimental.cutile" href="../warp_experimental_cutile.html" />
+    <link rel="next" title="warp.experimental.build.native_func" href="warp.experimental.build.native_func.html" />
     <link rel="prev" title="warp.experimental.build.add_builtin" href="warp.experimental.build.add_builtin.html" />
 
 
@@ -517,7 +517,7 @@
 <h1>warp.experimental.build.add_native_type<a class="headerlink" href="#warp-experimental-build-add-native-type" title="Link to this heading">#</a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="warp.experimental.build.add_native_type">
-<span class="sig-prename descclassname"><span class="pre">warp.experimental.build.</span></span><span class="sig-name descname"><span class="pre">add_native_type</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ctype</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">native_name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">fields</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">initializer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/external_build.py#L219-L344"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.build.add_native_type" title="Link to this definition">#</a></dt>
+<span class="sig-prename descclassname"><span class="pre">warp.experimental.build.</span></span><span class="sig-name descname"><span class="pre">add_native_type</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ctype</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">native_name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">fields</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">initializer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/external_build.py#L304-L429"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.experimental.build.add_native_type" title="Link to this definition">#</a></dt>
 <dd><p>Register an external C++ value type for use in Warp kernels.</p>
 <p>Experimental: this API may change without deprecation in future releases.</p>
 <p>The Python type must be a <a class="reference external" href="https://docs.python.org/3/library/ctypes.html#ctypes.Structure" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">ctypes.Structure</span></code></a> with the same size,
@@ -570,11 +570,11 @@ allowed.</p></li>
       </div>
     </a>
     <a class="right-next"
-       href="../warp_experimental_cutile.html"
+       href="warp.experimental.build.native_func.html"
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">warp.experimental.cutile</p>
+        <p class="prev-next-title">warp.experimental.build.native_func</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
