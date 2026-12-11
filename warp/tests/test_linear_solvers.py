@@ -37,6 +37,30 @@ from warp.sparse import bsr_from_triplets, bsr_identity, bsr_mv, bsr_set_from_tr
 from warp.tests.unittest_utils import *
 
 
+def test_strided_vector_diagonal(test, device):
+    rows = np.arange(1, 13, dtype=np.float32).reshape(4, 3)
+    diag = wp.array(rows, dtype=wp.vec3, device=device)[::2]
+    op = aslinearoperator(diag)
+
+    for dtype, data in ((wp.vec3, rows), (wp.float32, rows.ravel()), (wp.vec2, rows.reshape(-1, 2))):
+        with test.subTest(dtype=dtype):
+            x = wp.array(data, dtype=dtype, device=device)[::2]
+            storage = wp.full(4, wp.vec3(-1.0), dtype=wp.vec3, device=device)
+            z = storage[::2]
+            op.matvec(x, z, z, alpha=2.0, beta=3.0)
+
+            expected = np.full_like(rows, -1.0)
+            expected[::2] = 2.0 * rows[::2] * data[::2].reshape(2, 3) - 3.0
+            np.testing.assert_array_equal(storage.numpy(), expected)
+
+    z = wp.zeros(4, dtype=wp.vec3, device=device)[::2]
+    short = wp.zeros(4, dtype=wp.float32, device=device)[::2]
+    matrix = wp.zeros((2, 3), dtype=wp.float32, device=device)[:, ::2]
+    for x in (short, matrix):
+        with test.subTest(shape=x.shape), test.assertRaises(ValueError):
+            op.matvec(x, z, z, alpha=1.0, beta=0.0)
+
+
 def _dense_matrix(A):
     """Return ``A`` as a dense NumPy array, whether it is a dense Warp array or a BSR matrix."""
     if not hasattr(A, "offsets"):
@@ -2042,6 +2066,7 @@ add_function_test(
     devices=devices_with_graph_capture_allocation,
 )
 
+add_function_test(TestLinearSolvers, "test_strided_vector_diagonal", test_strided_vector_diagonal, devices=devices)
 add_function_test(TestLinearSolvers, "test_cg", test_cg, devices=devices_with_graph_capture_allocation)
 add_function_test(TestLinearSolvers, "test_conjugate_solver_restart", test_conjugate_solver_restart, devices=devices)
 add_function_test(
