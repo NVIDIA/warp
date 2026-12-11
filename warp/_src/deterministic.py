@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from warp._src.types import (
     array_t,
+    fixedarray,
     float_types,
     indexedarray,
     int32,
@@ -70,6 +71,16 @@ def _direct_access_error(target_label: str, operation: str) -> WarpDeterminismEr
         f"Deterministic mode cannot compile this kernel. Cause: array {target_label!r} receives deterministic atomic "
         f"updates and is also {operation}. Warp would change the operation order. Fix: use separate input and output "
         "arrays, or split the direct access and atomic update into separate kernel launches."
+    )
+
+
+def _unresolved_access_error(kernel_key: str, operation: str, target_label: str | None = None) -> WarpDeterminismError:
+    array_label = f"array {target_label!r}" if target_label is not None else "an array selected inside the kernel"
+    return WarpDeterminismError(
+        f"Deterministic mode cannot run kernel {kernel_key!r}. Cause: Warp cannot verify whether {array_label}, "
+        f"which is {operation} by the kernel, overlaps a deferred atomic destination. "
+        "Fix: pass the accessed array as a kernel argument, or split the direct access and atomic update "
+        "into separate kernel launches.",
     )
 
 
@@ -663,7 +674,7 @@ class DeterministicCodegen:
             return
 
         target_root_label, target_attr_path, target_type, target_is_adjoint = target_info
-        if not is_array(target_type):
+        if not is_array(target_type) or isinstance(target_type, fixedarray):
             return
 
         load_target = ArrayLoadTarget(target_root_label, tuple(target_attr_path), bool(target_is_adjoint))
@@ -677,7 +688,9 @@ class DeterministicCodegen:
         target_info = _deterministic_target_info(array_var)
         if target_info is None:
             return
-        root_label, attr_path, _, is_adjoint = target_info
+        root_label, attr_path, target_type, is_adjoint = target_info
+        if isinstance(target_type, fixedarray):
+            return
         target = SideEffectAtomicTarget(root_label, tuple(attr_path), bool(is_adjoint))
         _reject_side_effect_atomic_target(self.adj.det_meta, target)
         self.adj.det_meta.side_effect_atomic_targets.add(target)
@@ -1017,18 +1030,12 @@ class DeterministicCodegen:
         if self.adj.det_meta is None:
             return
 
-        # Mutation checks must follow all view aliases, including slices whose
-        # offsets cannot be represented by the reduction mapping.
-        store_target_var = target
-        while getattr(store_target_var, "deterministic_view_alias_source", None) is not None:
-            store_target_var = store_target_var.deterministic_view_alias_source
-
-        store_target_info = _deterministic_target_info(store_target_var)
+        store_target_info = _deterministic_target_info(_deterministic_view_source(target))
         if store_target_info is None:
             return
 
         target_root_label, target_attr_path, target_type, target_is_adjoint = store_target_info
-        if not is_array(target_type):
+        if not is_array(target_type) or isinstance(target_type, fixedarray):
             return
 
         store_target = ArrayStoreTarget(target_root_label, tuple(target_attr_path), bool(target_is_adjoint))
@@ -1090,10 +1097,7 @@ class DeterministicCodegen:
 
         from warp._src.codegen import strip_reference  # noqa: PLC0415
 
-        while getattr(target, "deterministic_view_alias_source", None) is not None:
-            target = target.deterministic_view_alias_source
-
-        target_info = _deterministic_target_info(target)
+        target_info = _deterministic_target_info(_deterministic_view_source(target))
         if target_info is None:
             return
 
@@ -1723,6 +1727,13 @@ def emit_deterministic_atomic(adj, func, bound_args, return_type, output, output
     return output
 
 
+def _deterministic_view_source(var):
+    """Find the backing array through all views, including slices."""
+    while (source := getattr(var, "deterministic_view_alias_source", None)) is not None:
+        var = source
+    return var
+
+
 def _deterministic_reference_origin(var):
     """Return the root argument and field path for a tracked array reference."""
     root_label = getattr(var, "deterministic_ref_root_label", None)
@@ -1956,26 +1967,43 @@ def _include_deterministic_call_meta(adj, meta, bound_args, *, include_replay_ta
 
     adj.det_meta.needs_context |= meta.needs_context
 
-    def map_access(target_type, target):
-        mapped_label, mapped_attr_path = _deterministic_map_target(target, bound_args)
-        return target_type(mapped_label, tuple(mapped_attr_path), bool(getattr(target, "adjoint", False)))
+    def map_access(target):
+        from warp._src.codegen import strip_reference  # noqa: PLC0415
+
+        actual = bound_args.get(target.array_var_label)
+        if actual is None:
+            return target
+
+        actual = _deterministic_view_source(actual)
+        # A fixed array's elements live in thread-local storage. Fields
+        # obtained from its elements can still hold external array descriptors.
+        if not target.attr_path and isinstance(strip_reference(actual.type), fixedarray):
+            return None
+
+        origin = _deterministic_reference_origin(actual)
+        root_label, attr_path = origin if origin is not None else (actual.label, ())
+        return type(target)(root_label, attr_path + target.attr_path, target.adjoint)
 
     if not backward_only:
         if meta.consumed_side_effect_return and adj.det_meta.consumed_side_effect_return is None:
             adj.det_meta.consumed_side_effect_return = meta.consumed_side_effect_return
             adj.det_meta.consumed_side_effect_lineno = adj.lineno  # The helper call site.
         for target in meta.load_targets_seen:
-            mapped_target = map_access(ArrayLoadTarget, target)
-            _reject_deterministic_target_access(adj.det_meta, mapped_target, "read directly")
-            adj.det_meta.load_targets_seen.add(mapped_target)
+            mapped_target = map_access(target)
+            if mapped_target is not None:
+                _reject_deterministic_target_access(adj.det_meta, mapped_target, "read directly")
+                adj.det_meta.load_targets_seen.add(mapped_target)
 
         for target in meta.store_targets_seen:
-            mapped_target = map_access(ArrayStoreTarget, target)
-            _reject_deterministic_target_access(adj.det_meta, mapped_target, "written directly")
-            adj.det_meta.store_targets_seen.add(mapped_target)
+            mapped_target = map_access(target)
+            if mapped_target is not None:
+                _reject_deterministic_target_access(adj.det_meta, mapped_target, "written directly")
+                adj.det_meta.store_targets_seen.add(mapped_target)
 
     backward_stores = meta.backward_store_targets if backward_only else meta.backward_store_targets_seen
-    adj.det_meta.backward_store_targets_seen.update(map_access(ArrayStoreTarget, target) for target in backward_stores)
+    adj.det_meta.backward_store_targets_seen.update(
+        mapped_target for target in backward_stores if (mapped_target := map_access(target)) is not None
+    )
 
     for target, count in meta.scatter_records_per_thread.items():
         mapped_label, mapped_attr_path = _deterministic_map_target(target, bound_args)
@@ -2020,12 +2048,10 @@ def _include_deterministic_call_meta(adj, meta, bound_args, *, include_replay_ta
         return
 
     for target in meta.side_effect_atomic_targets:
-        mapped_label, mapped_attr_path = _deterministic_map_target(target, bound_args)
-        mapped_target = SideEffectAtomicTarget(
-            mapped_label, tuple(mapped_attr_path), bool(getattr(target, "adjoint", False))
-        )
-        _reject_side_effect_atomic_target(adj.det_meta, mapped_target)
-        adj.det_meta.side_effect_atomic_targets.add(mapped_target)
+        mapped_target = map_access(target)
+        if mapped_target is not None:
+            _reject_side_effect_atomic_target(adj.det_meta, mapped_target)
+            adj.det_meta.side_effect_atomic_targets.add(mapped_target)
 
 
 def _cinit_expr(dtype):
@@ -2605,61 +2631,53 @@ def launch_deterministic(
         )
 
     adj_args = [] if adj_args is None else list(adj_args)
+    arg_indices = None
+    unresolved_array = object()
+
+    def get_arg_index(label):
+        nonlocal arg_indices
+        if arg_indices is None:
+            arg_indices = {arg.label: i for i, arg in enumerate(kernel.adj.args)}
+        return arg_indices.get(label)
+
+    def resolve_forward_array(target):
+        index = get_arg_index(target.array_var_label)
+        if index is None:
+            return unresolved_array
+        array = fwd_args[index]
+        for attr in target.attr_path:
+            if array is None or array is unresolved_array:
+                break
+            array = getattr(array, attr, unresolved_array)
+        return array
 
     def resolve_det_target_array(target):
-        resolved = None
-        for j, arg in enumerate(kernel.adj.args):
-            if arg.label == target.array_var_label:
-                if getattr(target, "adjoint", False):
-                    resolved = adj_args[j] if j < len(adj_args) else None
-                else:
-                    resolved = fwd_args[j]
-                break
-
-        if resolved is None:
-            if not getattr(target, "adjoint", False):
-                return None
-
-            # Manual adjoint launches may rely on the forward array's embedded
-            # grad pointer instead of passing an explicit adjoint array. The
-            # deterministic post-pass needs the Python array object, so recover
-            # the same fallback here when possible.
-            primal = None
-            for j, arg in enumerate(kernel.adj.args):
-                if arg.label == target.array_var_label:
-                    primal = fwd_args[j]
-                    break
-            for attr in getattr(target, "attr_path", ()):
-                if primal is None or not hasattr(primal, attr):
-                    primal = None
-                    break
-                primal = getattr(primal, attr)
-            return getattr(primal, "grad", None)
-
-        for attr in getattr(target, "attr_path", ()):
-            if resolved is None:
-                return None
-            if not hasattr(resolved, attr):
+        index = get_arg_index(target.array_var_label)
+        if index is None:
+            return None
+        if not target.adjoint:
+            array = resolve_forward_array(target)
+            if array is unresolved_array:
                 raise _internal_error(
                     f"launching deterministic kernel {kernel.key!r}",
-                    f"array {target.target_label!r} could not be read from {type(resolved).__name__}",
+                    f"array {target.target_label!r} could not be resolved from its kernel argument",
                 )
-            resolved = getattr(resolved, attr)
+            return array
 
-        if getattr(target, "adjoint", False) and resolved is None:
-            primal = None
-            for j, arg in enumerate(kernel.adj.args):
-                if arg.label == target.array_var_label:
-                    primal = fwd_args[j]
-                    break
-            for attr in getattr(target, "attr_path", ()):
-                if primal is None or not hasattr(primal, attr):
-                    primal = None
-                    break
-                primal = getattr(primal, attr)
-            resolved = getattr(primal, "grad", None)
+        array = adj_args[index] if index < len(adj_args) else None
+        if array is not None:
+            for attr in target.attr_path:
+                if array is None:
+                    return None
+                if not hasattr(array, attr):
+                    raise _internal_error(
+                        f"launching deterministic kernel {kernel.key!r}",
+                        f"array {target.target_label!r} could not be read from {type(array).__name__}",
+                    )
+                array = getattr(array, attr)
 
-        return resolved
+        # Manual adjoint launches can use the forward array's embedded gradient.
+        return array if array is not None else getattr(resolve_forward_array(target), "grad", None)
 
     def target_has_resolvable_destination(target):
         array = resolve_det_target_array(target)
@@ -2757,10 +2775,10 @@ def launch_deterministic(
         capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
         capture_graph = runtime.captures.get(capture_id)
 
-    if not adjoint:
-        # Backward reductions are ordered against stores above. Gradient-only
-        # aliases, e.g. ``kernel(x, x)``, are safe because their reduction passes
-        # execute in a fixed order.
+    # A launch may need deterministic context for backward reductions or
+    # phase guards alone. Only resolve forward accesses when there are deferred
+    # forward updates they could overlap. Backward reductions are ordered above.
+    if not adjoint and (active_scatter_targets or active_counter_targets):
         target_arrays = [
             (target, resolve_det_target_array(target)) for target in (*active_scatter_targets, *active_counter_targets)
         ]
@@ -2775,7 +2793,12 @@ def launch_deterministic(
             (det_meta.side_effect_atomic_targets, "updated by another atomic operation"),
         ):
             for access_target in access_targets:
-                access_array = None if access_target.adjoint else resolve_det_target_array(access_target)
+                if access_target.adjoint:
+                    continue
+                access_array = resolve_forward_array(access_target)
+                if access_array is unresolved_array:
+                    label = access_target.target_label if access_target.array_var_label in arg_indices else None
+                    raise _unresolved_access_error(kernel.key, operation, label)
                 if access_array is not None:
                     access_arrays.append((access_target, access_array, operation))
         _validate_deterministic_target_access_aliases(kernel.key, target_arrays, access_arrays)
