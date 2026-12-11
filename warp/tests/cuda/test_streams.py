@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import threading
 import unittest
 
 import numpy as np
@@ -746,6 +747,54 @@ def test_sort_cache_release_during_other_capture(test, device):
     np.testing.assert_array_equal(counts.numpy(), [2.0, 2.0, 2.0, 2.0])
 
 
+def test_numpy_from_threads(test, device):
+    """Read CUDA arrays with numpy() from several threads at once.
+
+    The reads must leave the device's current stream and the default device unchanged, so a graph
+    capture on the current stream still works afterward.
+    """
+    stream = device.stream
+    n = 16
+    base = wp.full(n, 7.0, dtype=float, device=device)
+    indices = wp.array(np.arange(n - 1, -1, -1, dtype=np.int32), device=device)
+    arrays = [
+        wp.full(n, 1.0, dtype=float, device=device),
+        wp.full(n, 2.0, dtype=float, device=device),
+        wp.indexedarray(base, [indices]),
+        wp.indexedarray(base, [indices]),
+    ]
+    results = [None] * len(arrays)
+    barrier = threading.Barrier(len(arrays))
+
+    def read(i):
+        barrier.wait()
+        for _ in range(500):
+            results[i] = arrays[i].numpy()
+
+    try:
+        with wp.ScopedDevice("cpu"):
+            threads = [threading.Thread(target=read, args=(i,)) for i in range(len(arrays))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+            test.assertIs(device.stream, stream, "numpy() changed the device's current stream")
+            test.assertTrue(wp.get_device().is_cpu, "numpy() changed the default device")
+
+        for src, result in zip(arrays, results, strict=True):
+            assert_np_equal(result, src.numpy())
+
+        a = arrays[0]
+        with wp.ScopedCapture(device) as capture:
+            wp.launch(inc, dim=n, inputs=[a], device=device)
+        wp.capture_launch(capture.graph)
+        assert_np_equal(a.numpy(), np.full(n, 2.0, dtype=np.float32))
+    finally:
+        # don't leave the device on another stream for later tests
+        wp.set_stream(stream, device)
+
+
 add_function_test(TestStreams, "test_stream_set", test_stream_set, devices=devices)
 add_function_test(TestStreams, "test_stream_arg_explicit_sync", test_stream_arg_explicit_sync, devices=devices)
 add_function_test(TestStreams, "test_stream_scope_implicit_sync", test_stream_scope_implicit_sync, devices=devices)
@@ -780,6 +829,7 @@ add_function_test(
     test_sort_cache_release_during_other_capture,
     devices=devices,
 )
+add_function_test(TestStreams, "test_numpy_from_threads", test_numpy_from_threads, devices=devices)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

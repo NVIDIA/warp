@@ -5512,9 +5512,12 @@ class array(Array[DType, NDim]):
                 )
 
         if self.ptr:
-            # use the CUDA default stream for synchronous behaviour with other streams
-            with warp.ScopedStream(self.device.null_stream):
-                a = self.to("cpu", requires_grad=False)
+            if self.device.is_cuda:
+                # use the CUDA default stream for synchronous behaviour with other streams
+                a = warp.empty_like(self, device="cpu", requires_grad=False)
+                _copy_on_null_stream(a, self)
+            else:
+                a = self
             # convert through __array_interface__
             # Note: this handles arrays of structs using `descr`, so the result will be a structured NumPy array
             result = np.asarray(a)
@@ -6137,6 +6140,25 @@ class fixedarray(array):
         }
 
 
+def _copy_on_null_stream(dest, src):
+    """Copy ``src`` to ``dest`` on the CUDA default stream of ``src.device``.
+
+    The copy waits for the work already issued on the device's current stream and, through the
+    default stream's implicit synchronization, on the device's other blocking streams. The device's
+    current stream is left unchanged because it is shared by all threads: changing it, even
+    temporarily, races with other threads.
+    """
+    device = src.device
+    # the null stream handle refers to the default stream of the calling thread's current context
+    with device.context_guard:
+        null_stream = device.null_stream
+        current_stream = device.stream
+        # the current stream can be the null stream itself, which has nothing to wait for
+        if current_stream.cuda_stream:
+            null_stream.wait_stream(current_stream)
+        warp.copy(dest, src, stream=null_stream)
+
+
 # A base class for non-contiguous arrays, providing the implementation of common methods like
 # contiguous(), to(), numpy(), list(), assign(), zero_(), and fill_().
 class noncontiguous_array_base(Array[DType, NDim]):
@@ -6150,6 +6172,14 @@ class noncontiguous_array_base(Array[DType, NDim]):
         warp.copy(a, self)
         return a
 
+    # return a contiguous copy, made on the CUDA default stream for synchronous behaviour with other streams
+    def _contiguous_on_null_stream(self):
+        if not self.device.is_cuda:
+            return self.contiguous()
+        a = warp.empty_like(self)
+        _copy_on_null_stream(a, self)
+        return a
+
     # copy data from one device to another, nop if already on device
     def to(self, device):
         device = warp.get_device(device)
@@ -6160,15 +6190,11 @@ class noncontiguous_array_base(Array[DType, NDim]):
 
     # return a contiguous numpy copy
     def numpy(self):
-        # use the CUDA default stream for synchronous behaviour with other streams
-        with warp.ScopedStream(self.device.null_stream):
-            return self.contiguous().numpy()
+        return self._contiguous_on_null_stream().numpy()
 
     # returns a flattened list of items in the array as a Python list
     def list(self):
-        # use the CUDA default stream for synchronous behaviour with other streams
-        with warp.ScopedStream(self.device.null_stream):
-            return self.contiguous().list()
+        return self._contiguous_on_null_stream().list()
 
     # equivalent to wrapping src data in an array and copying to self
     def assign(self, src):
