@@ -3731,12 +3731,12 @@ class Adjoint:
         elif len(var) == 1:
             adj.add_forward(f"return {var[0].emit()};", f"goto label{adj.label_count};")
             if not adj.type_contains_native_value(var[0].type):
-                adj.add_reverse("adj_" + str(var[0]) + " += adj_ret;")
+                adj.add_reverse("adj_" + str(var[0]) + " += wp_adj_ret;")
         else:
             for i, v in enumerate(var):
                 adj.add_forward(f"ret_{i} = {v.emit()};")
                 if not adj.type_contains_native_value(v.type):
-                    adj.add_reverse(f"adj_{v} += adj_ret_{i};")
+                    adj.add_reverse(f"adj_{v} += wp_adj_ret_{i};")
             adj.add_forward("return;", f"goto label{adj.label_count};")
 
         adj.add_reverse(f"label{adj.label_count}:;")
@@ -8815,9 +8815,9 @@ def codegen_func(
             reverse_args.append(arg.ctype() + " & adj_" + arg.label)
     if has_multiple_outputs:
         for i, arg in enumerate(adj.return_var):
-            reverse_args.append(arg.ctype() + " & adj_ret_" + str(i))
+            reverse_args.append(arg.ctype() + " & wp_adj_ret_" + str(i))
     elif return_type != "void":
-        reverse_args.append(return_type + " & adj_ret")
+        reverse_args.append(return_type + " & wp_adj_ret")
     # custom output reverse args (user-declared)
     if adj.custom_reverse_mode:
         for arg in adj.args[adj.custom_reverse_num_input_args :]:
@@ -8938,7 +8938,9 @@ def codegen_snippet(adj, name, snippet, adj_snippet, replay_snippet, forward_onl
         else:
             reverse_args.append(arg.ctype() + " & adj_" + arg.label)
     if return_type != "void":
-        reverse_args.append(return_type + " & adj_ret")
+        # A custom adjoint snippet can refer to adj_ret by name.
+        return_arg = " & adj_ret" if adj_snippet else " &"
+        reverse_args.append(return_type + return_arg)
 
     # build template prefix for snippets with tile parameters
     template_prefix = ""
