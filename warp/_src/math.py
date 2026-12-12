@@ -44,7 +44,7 @@ def norm_l1(v: Any) -> float:
     Returns:
         float: The L1 norm of the vector.
     """
-    n = float(0.0)
+    n = type(v[0])(0.0)
     for i in range(len(v)):
         n += wp.abs(v[i])
     return n
@@ -66,7 +66,7 @@ def norm_l2(v: Any) -> float:
 
 
 @wp.func
-def norm_huber(v: Any, delta: float = 1.0) -> float:
+def norm_huber(v: Any, delta: Any = 1.0) -> float:
     """Compute the Huber norm of a vector v with a given delta.
 
     .. math::
@@ -83,14 +83,17 @@ def norm_huber(v: Any, delta: float = 1.0) -> float:
         float: The Huber norm of the vector.
     """
     a = wp.dot(v, v)
-    # wp.value() lets the comparison also accept forward-mode jets.
-    if wp.value(a) <= delta * delta:
-        return 0.5 * a
-    return delta * (wp.sqrt(a) - 0.5 * delta)
+    # Compare the primal value so forward-mode jets retain their derivatives.
+    primal = wp.value(a)
+    delta_t = type(primal)(delta)
+    half = type(primal)(0.5)
+    if primal <= delta_t * delta_t:
+        return half * a
+    return delta_t * (wp.sqrt(a) - half * delta_t)
 
 
 @wp.func
-def norm_pseudo_huber(v: Any, delta: float = 1.0) -> float:
+def norm_pseudo_huber(v: Any, delta: Any = 1.0) -> float:
     """Compute the "pseudo" Huber norm of a vector v with a given delta.
 
     .. math::
@@ -106,12 +109,21 @@ def norm_pseudo_huber(v: Any, delta: float = 1.0) -> float:
     Returns:
         float: The Huber norm of the vector.
     """
+    # Use the primal value's type so forward-mode jets can pass a plain threshold.
+    primal = wp.value(v[0])
+    delta_t = type(primal)(delta)
+    one = type(primal)(1.0)
     a = wp.dot(v, v)
-    return delta * wp.sqrt(1.0 + a / (delta * delta))
+    if wp.abs(delta_t) >= one:
+        # Divide twice instead of forming delta * delta, which overflows float16
+        # for large thresholds even when the result is representable.
+        return delta_t * wp.sqrt(one + (a / delta_t) / delta_t)
+    # a / delta * delta would overflow for tiny thresholds, so keep the sum under the root.
+    return (delta_t / wp.abs(delta_t)) * wp.sqrt(a + delta_t * delta_t)
 
 
 @wp.func
-def smooth_normalize(v: Any, delta: float = 1.0) -> Any:
+def smooth_normalize(v: Any, delta: Any = 1.0) -> Any:
     """Normalize a vector using the pseudo-Huber norm.
 
     See :func:`norm_pseudo_huber`.
