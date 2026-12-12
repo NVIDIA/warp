@@ -380,6 +380,45 @@ def test_grad_in_func_grad(test, device):
     assert_np_equal(x.grad.numpy(), expected_grad, tol=1e-5)
 
 
+def test_grad_of_grad_func_errors(test, device):
+    """Differentiating a function that calls wp.grad() without a custom gradient must fail at codegen."""
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def nested_grad_kernel(out: wp.array[float]):
+        out[0] = wp.grad(grad_func)(0.5)
+
+    out = wp.zeros(1, dtype=float, device=device)
+    with test.assertRaisesRegex(wp.WarpCodegenError, r"Cannot compute gradient of 'grad_func'.*wp\.grad\(\)"):
+        wp.launch(nested_grad_kernel, dim=1, outputs=[out], device=device)
+
+
+@wp.func
+def grad_func_with_custom_grad(x: float):
+    return wp.grad(wp.exp)(x) + x
+
+
+@wp.func_grad(grad_func_with_custom_grad)
+def adj_grad_func_with_custom_grad(x: float, adj_ret: float):
+    wp.adjoint[x] += (wp.exp(x) + 1.0) * adj_ret
+
+
+@wp.kernel(enable_backward=False)
+def grad_of_custom_grad_func_kernel(x: wp.array[float], out: wp.array[float]):
+    tid = wp.tid()
+    out[tid] = wp.grad(grad_func_with_custom_grad)(x[tid])
+
+
+def test_grad_of_grad_func_with_custom_grad(test, device):
+    """A function that calls wp.grad() can still be differentiated via wp.grad() when it has @wp.func_grad."""
+
+    x_np = np.array([0.0, 0.5, 1.0], dtype=np.float32)
+    x = wp.array(x_np, dtype=float, device=device)
+    out = wp.zeros_like(x)
+
+    wp.launch(grad_of_custom_grad_func_kernel, dim=len(x_np), inputs=[x], outputs=[out], device=device)
+    assert_np_equal(out.numpy(), np.exp(x_np) + 1.0, tol=1e-5)
+
+
 class TestFunc(unittest.TestCase):
     def test_grad_handle_specialization_cache(self):
         """Recompile a kernel when a saved wp.grad() handle receives a different function argument."""
@@ -951,6 +990,13 @@ add_kernel_test(
 )
 add_function_test(TestFunc, func=test_grad, name="test_grad", devices=devices)
 add_function_test(TestFunc, func=test_grad_in_func_grad, name="test_grad_in_func_grad", devices=devices)
+add_function_test(TestFunc, func=test_grad_of_grad_func_errors, name="test_grad_of_grad_func_errors", devices=devices)
+add_function_test(
+    TestFunc,
+    func=test_grad_of_grad_func_with_custom_grad,
+    name="test_grad_of_grad_func_with_custom_grad",
+    devices=devices,
+)
 
 
 if __name__ == "__main__":

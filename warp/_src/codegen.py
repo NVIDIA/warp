@@ -3602,16 +3602,23 @@ class Adjoint:
 
         # Ensure the function is built so its adjoint code exists.
         if not func.is_builtin():
-            # Force adjoint code generation for the function.
+            # Force adjoint code generation for the function while building so
+            # callees (including LTO-backed builtins) receive adjoint codegen.
+            prev_force_adjoint = func.adj.force_adjoint_codegen
             func.adj.force_adjoint_codegen = True
-            if adj.builder is not None:
-                adj.builder.wp_grad_targets.add(func)
 
             # Build the function if not already built
             if adj.builder is None:
                 func.build(None, adj.builder_options)
             elif func not in adj.builder.functions:
                 adj.builder.build_function(func)
+
+            if func.adj.uses_grad_call and func.custom_grad_func is None:
+                func.adj.force_adjoint_codegen = prev_force_adjoint
+                raise WarpCodegenError(f"Cannot compute gradient of '{func.key}' because it calls wp.grad().")
+
+            if adj.builder is not None:
+                adj.builder.wp_grad_targets.add(func)
 
         # Get return type
         bound_arg_types = {k: get_arg_type(v) for k, v in bound_args.items()}
