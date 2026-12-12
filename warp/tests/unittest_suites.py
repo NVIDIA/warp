@@ -122,6 +122,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.deterministic.test_deterministic_graph_capture import TestDeterministicGraph
     from warp.tests.deterministic.test_deterministic_options import TestDeterministicOptions
     from warp.tests.deterministic.test_deterministic_scatter import TestDeterministicScatter
+    from warp.tests.deterministic.test_deterministic_superaccum import TestDeterministicSuperaccum
     from warp.tests.fem.test_fem_constrained_space import TestFemConstrainedSpace
     from warp.tests.fem.test_fem_dirichlet import TestFemDirichlet
     from warp.tests.fem.test_fem_energy_differentiation import TestFemEnergyDifferentiation
@@ -401,6 +402,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestDeterministicGraph,
         TestDeterministicOptions,
         TestDeterministicScatter,
+        TestDeterministicSuperaccum,
         TestDevices,
         TestDiagnostics,
         TestDLPack,
@@ -645,6 +647,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
     from warp.tests.deterministic.test_deterministic_graph_capture import TestDeterministicGraph
     from warp.tests.deterministic.test_deterministic_options import TestDeterministicOptions
     from warp.tests.deterministic.test_deterministic_scatter import TestDeterministicScatter
+    from warp.tests.deterministic.test_deterministic_superaccum import TestDeterministicSuperaccum
     from warp.tests.fem.test_fem_linalg import TestFemLinalg
     from warp.tests.geometry.test_bvh import TestBvh
     from warp.tests.geometry.test_geometry_obb import TestGeometryOBB
@@ -876,6 +879,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
         TestDeterministicGraph,
         TestDeterministicOptions,
         TestDeterministicScatter,
+        TestDeterministicSuperaccum,
         # Types & operators
         TestArithmetic,
         TestAtomic,

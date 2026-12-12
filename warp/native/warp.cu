@@ -840,6 +840,99 @@ void free_device_on_stream(void* context, void* ptr, void* stream)
     check_cuda(cudaFreeAsync(ptr, cuda_stream));
 }
 
+bool wp_free_device_on_stream(void* context, void* ptr, void* stream)
+{
+    if (!ptr)
+        return true;
+
+    int ordinal = wp_cuda_context_get_device_ordinal(context);
+    if (!wp_cuda_device_is_mempool_supported(ordinal))
+        return false;
+
+    ContextGuard guard(context);
+
+    CUstream cuda_stream = static_cast<CUstream>(stream);
+    bool is_legacy_stream = cuda_stream == NULL || cuda_stream == CU_STREAM_LEGACY;
+
+    // Never issue cudaFreeAsync on a capturing stream or silently fall back to the
+    // legacy default stream (which does not order after non-blocking streams).
+    // Return false so callers preserve ptr and order cleanup via an explicit dependency.
+    if (is_legacy_stream || g_graph_allocs.find(ptr) != g_graph_allocs.end() || wp_cuda_stream_is_capturing(stream))
+        return false;
+
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&mode))) {
+        cudaGetLastError();
+        return false;
+    }
+
+    const bool freed = check_cuda(cudaFreeAsync(ptr, cuda_stream));
+    if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&mode)))
+        cudaGetLastError();
+    if (!freed) {
+        cudaGetLastError();
+        return false;
+    }
+
+    if (g_alloc_tracker.enabled)
+        g_alloc_tracker.record_free(ptr);
+    return true;
+}
+
+bool wp_free_device_after_events(void* context, void* ptr, void** events, int num_events)
+{
+    if (!ptr)
+        return true;
+
+    if (!events || num_events <= 0)
+        return false;
+
+    int ordinal = wp_cuda_context_get_device_ordinal(context);
+    if (!wp_cuda_device_is_mempool_supported(ordinal))
+        return false;
+
+    if (g_graph_allocs.find(ptr) != g_graph_allocs.end())
+        return false;
+
+    ContextGuard guard(context);
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&mode))) {
+        cudaGetLastError();
+        return false;
+    }
+
+    bool freed = false;
+    {
+        std::lock_guard<std::mutex> lock(g_capture_backing_mutex);
+        ContextInfo* info = get_context_info(context);
+        bool ok = info != nullptr;
+        bool waited = false;
+        if (ok && !info->allocation_stream)
+            ok = check_cu(cuStreamCreate_f(&info->allocation_stream, CU_STREAM_NON_BLOCKING));
+        for (int i = 0; ok && i < num_events; ++i) {
+            if (events[i]) {
+                ok = check_cu(
+                    cuStreamWaitEvent_f(info->allocation_stream, static_cast<CUevent>(events[i]), CU_EVENT_WAIT_DEFAULT)
+                );
+                waited = waited || ok;
+            }
+        }
+        if (ok && waited)
+            freed = check_cuda(cudaFreeAsync(ptr, info->allocation_stream));
+    }
+
+    if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&mode)))
+        cudaGetLastError();
+    if (!freed) {
+        cudaGetLastError();
+        return false;
+    }
+
+    if (g_alloc_tracker.enabled)
+        g_alloc_tracker.record_free(ptr);
+    return true;
+}
+
 void* wp_alloc_device_default(void* context, size_t s, const char* tag)
 {
     ContextGuard guard(context);
@@ -3612,17 +3705,17 @@ int wp_cuda_event_query(void* event)
     return res;
 }
 
-void wp_cuda_event_record(void* event, void* stream, bool external)
+bool wp_cuda_event_record(void* event, void* stream, bool external)
 {
     // the external flag can only be used during graph capture
     if (external && !g_captures.empty() && wp_cuda_stream_is_capturing(stream)) {
         // record external event during graph capture (e.g., for timing or when explicitly specified by the user)
-        check_cu(cuEventRecordWithFlags_f(
+        return check_cu(cuEventRecordWithFlags_f(
             static_cast<CUevent>(event), static_cast<CUstream>(stream), CU_EVENT_RECORD_EXTERNAL
         ));
-    } else {
-        check_cu(cuEventRecord_f(static_cast<CUevent>(event), static_cast<CUstream>(stream)));
     }
+
+    return check_cu(cuEventRecord_f(static_cast<CUevent>(event), static_cast<CUstream>(stream)));
 }
 
 bool wp_cuda_event_synchronize(void* event) { return check_cu(cuEventSynchronize_f(static_cast<CUevent>(event))); }

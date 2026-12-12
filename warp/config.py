@@ -68,6 +68,37 @@ class DeterministicMode(_IntEnum):
     GPU_TO_GPU = 2
     """Use a stronger path intended to preserve results across GPU architectures."""
 
+    EXACT_ACCUM = 3
+    """Produce exact single-rounded IEEE 754 results for CUDA ``float32``, ``float16``, and ``bfloat16`` additions.
+
+    Computes the exact sum of all ``wp.atomic_add()`` and ``wp.atomic_sub()`` updates per output scalar on CUDA
+    (including vector, matrix, quaternion, and transform types) and rounds once to IEEE 754 nearest-even, giving
+    bit-identical results across runs and GPU architectures. CPU execution remains sequential as before.
+
+    Temporary device memory scales with the output view span (at most ``2**31 - 1`` scalars per target; 76 bytes per
+    ``float32`` or ``bfloat16`` scalar, i.e., 19x or 38x output size; 20 bytes per ``float16`` scalar, i.e., 10x output
+    size), requires no ``deterministic_max_records`` tuning, and supports ordinary CUDA graph replay and
+    :class:`~warp.Tape` backward passes. Eager scratch buffers are pooled per :class:`~warp.Stream` object up to a
+    256 MiB retention cap counting retained pooled bytes only (buffers larger than 256 MiB are freed immediately after
+    enqueuing finalization; there is no eviction policy or manual release API). External CUDA graph captures (such as
+    ``torch.cuda.graph``) for kernels with active deterministic targets must be wrapped with
+    :func:`~warp.capture_begin` ``(external=True)`` and :func:`~warp.capture_end`. The :class:`~warp.Graph` returned
+    by :func:`~warp.capture_end` owns the temporary memory used by the external graph, so keep it alive until the
+    final replay of that graph has completed on the device. See
+    :doc:`/user_guide/execution_and_performance/deterministic_execution` for the complete procedure.
+
+    Exact as long as each output scalar receives at most ``2**30`` updates of either sign in a single launch; beyond
+    that threshold, ``ACCUM_FLAG_OVERFLOW`` may write canonical ``NaN`` (IEEE ``±Inf``/``NaN`` take precedence), and
+    with mixed signs exceeding ``2**30`` updates per sign the trigger can depend on atomic execution order. Zero updates
+    are skipped, so an element initialized to ``-0.0`` that receives only ``+0.0`` updates remains ``-0.0``. In backward
+    passes with aliased gradient arguments, each alias slot rounds once in order of first use in the kernel body.
+    Transformed fallback operations in the same kernel (such as ``wp.atomic_add()`` on ``float64``,
+    ``wp.atomic_min()``/``wp.atomic_max()``, and consumed-return counters) fall back to :attr:`GPU_TO_GPU` semantics
+    and still require sufficient ``deterministic_max_records`` for dynamic loops; untransformed operations such as
+    ``wp.tile_atomic_add()`` continue using native tile atomics whose rounding is not made reproducible by
+    :attr:`GPU_TO_GPU` or ``deterministic_max_records``.
+    """
+
 
 launch_array_access_mode: LaunchArrayAccessMode = LaunchArrayAccessMode.RELAXED
 """Kernel launch array access verification mode.
@@ -471,6 +502,16 @@ Accepted values are:
 - ``wp.DeterministicMode.RUN_TO_RUN``: Bit-exact repeated results on the same GPU
   architecture.
 - ``wp.DeterministicMode.GPU_TO_GPU``: Stronger cross-GPU reproducibility path.
+- ``wp.DeterministicMode.EXACT_ACCUM``: Exact single-rounded IEEE 754
+  accumulation on CUDA for ``float32``/``float16``/``bfloat16`` additions
+  and subtractions (output-span memory pooled per ``Stream`` object up to
+  256 MiB of retained pooled bytes; no ``deterministic_max_records`` required
+  for supported targets; transformed fallback targets such as
+  ``wp.atomic_add()`` on ``float64`` fall back to ``GPU_TO_GPU`` and still
+  require sufficient ``deterministic_max_records`` for dynamic loops, while
+  untransformed operations such as ``wp.tile_atomic_add()`` continue using
+  native tile atomics whose rounding is not made reproducible by
+  ``GPU_TO_GPU`` or ``deterministic_max_records``).
 
 Set this before module creation/import for it to apply broadly. Existing
 modules can be changed by setting the ``"deterministic"`` module option.

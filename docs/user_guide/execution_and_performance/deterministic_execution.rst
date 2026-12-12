@@ -85,6 +85,19 @@ The accepted modes are:
     Uses a stronger reduction path intended to preserve the same result across
     GPU architectures.  It is more conservative and can be slower.
 
+``wp.DeterministicMode.EXACT_ACCUM``
+    Computes exact sums of CUDA ``float32``, ``float16``, and ``bfloat16``
+    additions and subtractions and rounds once to IEEE 754 nearest-even after
+    the kernel.  Results are bit-exact across runs and GPU architectures within
+    the per-scalar, per-launch bound of ``2**30`` updates per sign (dynamic
+    loops exceeding this bound on a scalar are not guaranteed reproducible
+    because mixed-sign limb overflow can depend on update order).  It uses
+    temporary memory proportional to the output span, requires no
+    ``deterministic_max_records`` cap for supported additions and subtractions,
+    and falls back to ``GPU_TO_GPU`` (which still uses scatter/counter buffers
+    and ``deterministic_max_records``) for other transformed operations.  CPU
+    execution remains sequential as before.
+
 Choosing a Scope
 ----------------
 
@@ -143,8 +156,10 @@ output arrays, and the atomic return value is ignored:
         tid = wp.tid()
         wp.atomic_add(out, bins[tid], values[tid])
 
-With deterministic mode enabled, Warp does not apply the floating-point atomic
-directly.  Instead, each thread writes a temporary record containing:
+In ``wp.DeterministicMode.RUN_TO_RUN`` and ``wp.DeterministicMode.GPU_TO_GPU``
+(and for fallback targets under ``wp.DeterministicMode.EXACT_ACCUM``), Warp does
+not apply the floating-point atomic directly.  Instead, each thread writes a
+temporary record containing:
 
 * the output element that should be updated, and
 * the value to add, subtract, minimize, or maximize.
@@ -157,6 +172,13 @@ primitives from NVIDIA CCCL, including `CUB DeviceRadixSort`_ and
 path.  Composite types and the stronger ``wp.DeterministicMode.GPU_TO_GPU``
 path use a Warp-controlled segmented reduction so the accumulation order is
 explicit.
+
+In ``wp.DeterministicMode.EXACT_ACCUM``, CUDA ``float32``, ``float16``, and
+``bfloat16`` additions and subtractions (including composites) follow a separate
+path: rather than emitting or sorting per-update records, threads accumulate
+exact per-scalar sums directly in temporary output-span storage, and a
+post-kernel finalization pass rounds each touched scalar once to IEEE 754
+nearest-even.
 
 The following operations are handled by this pattern:
 
@@ -393,12 +415,12 @@ Picking the Right Mode
 ----------------------
 
 Start with ``wp.DeterministicMode.RUN_TO_RUN``.  It gives bit-exact repeated
-runs on the same GPU architecture and is the fastest deterministic mode.  For
-scalar accumulation atomics, Warp writes scatter records, sorts them by
-destination and linear thread index, and then uses `CUB DeviceReduce`_
-reduce-by-key to combine records with the same destination.  This is stable for
-repeated runs on the same GPU architecture, but the internal reduction tree may
-vary across architectures.
+runs on the same GPU architecture and is the fastest deterministic mode for
+general scatter-sort-reduce workloads.  For scalar accumulation atomics, Warp
+writes scatter records, sorts them by destination and linear thread index, and
+then uses `CUB DeviceReduce`_ reduce-by-key to combine records with the same
+destination.  This is stable for repeated runs on the same GPU architecture,
+but the internal reduction tree may vary across architectures.
 
 Use ``wp.DeterministicMode.GPU_TO_GPU`` when the same kernel should produce the
 same result across GPU architectures.  Warp still uses CUB radix sort to group
@@ -408,13 +430,40 @@ segment in thread-index order.  That fixed accumulation order is more
 conservative and can be slower, especially when many threads contribute to the
 same destination.
 
-Composite values such as vectors, matrices, quaternions, transforms, and
-``wp.Struct`` fields already use Warp's segmented reduction path in both modes.
-Pattern 2 slot allocation uses the same count-scan-write algorithm in both
-enabled modes.
+Use ``wp.DeterministicMode.EXACT_ACCUM`` when you need cross-architecture
+bit-exactness on CUDA for ``float32``, ``float16``, or ``bfloat16`` additions
+and subtractions (including vector, matrix, quaternion, and transform
+composites), when kernels perform data-dependent loops with unpredictable record
+counts, or when many threads accumulate into a compact output array.  Instead of
+buffering and sorting per-update records, CUDA kernels accumulate exact sums per
+output scalar and a post-kernel finalization pass rounds once to IEEE 754
+nearest-even and clears touched scratch storage in place.  CPU kernels continue
+to execute sequentially without exact accumulation.
 
-The enum values correspond to determinism levels used by NVIDIA CCCL.  Recent
-CCCL releases also expose determinism controls for some CUB reductions; see
+Temporary device storage scales with the output view span rather than the number
+of emitted updates: 76 bytes per ``float32`` or ``bfloat16`` scalar (19x or 38x
+the output size) and 20 bytes per ``float16`` scalar (10x the output size).
+Eager scratch buffers are pooled per :class:`wp.Stream <warp.Stream>` object up
+to a 256 MiB retention cap counting retained pooled bytes only (buffers exceeding
+the cap are freed stream-ordered after enqueuing finalization; there is no
+eviction policy or manual release API).  For supported additions and
+subtractions, ``EXACT_ACCUM`` requires no ``deterministic_max_records`` tuning
+and avoids full-capacity sorting during CUDA graph replay.  Unsupported
+operations in the same kernel (such as ``float64``, ``atomic_min`` /
+``atomic_max``, and Pattern 2 counters) fall back to the ``GPU_TO_GPU`` path so
+mixed kernels preserve cross-architecture determinism; those fallback targets
+still use scatter/counter buffers (including ``deterministic_max_records`` for
+dynamic loops and full-capacity sorting during graph replay).
+
+Composite values such as vectors, matrices, quaternions, transforms, and
+``wp.Struct`` fields use Warp's segmented reduction path in ``RUN_TO_RUN`` and
+``GPU_TO_GPU``, and per-component exact accumulation in ``EXACT_ACCUM`` when
+their scalar type is ``float32``, ``float16``, or ``bfloat16``.  Pattern 2 slot
+allocation uses the same count-scan-write algorithm in all enabled modes.
+
+The ``NOT_GUARANTEED``, ``RUN_TO_RUN``, and ``GPU_TO_GPU`` enum values
+correspond to determinism levels used by NVIDIA CCCL.  Recent CCCL releases
+also expose determinism controls for some CUB reductions; see
 `Controlling Floating-Point Determinism in NVIDIA CCCL`_ for background.  Warp's
 feature is different in scope: it targets Warp kernel atomics and automatically
 rewrites the supported atomic patterns described above.
@@ -422,19 +471,24 @@ rewrites the supported atomic patterns described above.
 Capacity and Dynamic Loops
 --------------------------
 
-For Pattern 1, Warp allocates temporary scatter buffers.  The default capacity
+For Pattern 1 scatter targets (``RUN_TO_RUN``, ``GPU_TO_GPU``, and transformed
+fallback targets in mixed ``EXACT_ACCUM`` kernels) and Pattern 2 counter
+targets, Warp allocates temporary fixed-capacity buffers.  The default capacity
 comes from a static estimate of how many deterministic atomic records each
-thread can emit.
+thread can emit.  CUDA kernels that use only supported ``EXACT_ACCUM``
+additions and subtractions allocate output-span storage instead and do not use
+``deterministic_max_records`` for scratch sizing.
 
 Warp keeps a small floor of 1024 records per scatter target.  Very small
 launches can therefore allocate more scatter storage than their exact record
 count would require.  This keeps the common path simple and gives repeated
 launches enough room without adding another tuning parameter.
 
-If a thread can revisit the same atomic site inside a dynamic loop, Warp may
-not be able to prove the maximum number of records.  In that case, provide a
-per-target, per-thread upper bound.  For one module or kernel, use the module
-option directly:
+If a thread can revisit the same scatter or counter atomic site inside a
+dynamic loop (including transformed fallback targets in a mixed
+``EXACT_ACCUM`` kernel), Warp may not be able to prove the maximum number of
+records.  In that case, provide a per-target, per-thread upper bound.  For one
+module or kernel, use the module option directly:
 
 .. code:: python
 
@@ -491,24 +545,49 @@ CUDA graphs:
 There are a few details to know:
 
 * During graph capture, Warp cannot read the scatter record count back to the
-  host without synchronizing.  Captured Pattern 1 launches therefore sort the
-  full fixed-capacity buffer, including unused sentinel records.  This is
-  correct but can be slower than ordinary non-captured launches, which sort
-  only the emitted record prefix.
+  host without synchronizing.  Captured Pattern 1 launches in ``RUN_TO_RUN``
+  and ``GPU_TO_GPU`` modes therefore sort the full fixed-capacity buffer,
+  including unused sentinel records.  This is correct but can be slower than
+  ordinary non-captured launches, which sort only the emitted record prefix.
+* In ``EXACT_ACCUM`` mode, captured launches allocate dedicated pre-zeroed
+  scratch buffers once at capture time and retain them on the captured graph
+  object.  Because finalization clears touched storage in place, graph replay
+  needs neither full-capacity sorting nor per-replay memsets for supported
+  ``EXACT_ACCUM`` targets and does not interfere with eager stream-pool
+  launches on the same stream (fallback targets in mixed kernels still use
+  ``GPU_TO_GPU`` scatter/counter capture semantics).
+* External CUDA graph captures (such as ``torch.cuda.graph``) for kernels with
+  active deterministic targets must be wrapped with
+  :func:`wp.capture_begin() <warp.capture_begin>` ``(external=True)`` and
+  :func:`wp.capture_end() <warp.capture_end>`, or with
+  :class:`wp.ScopedCapture <warp.ScopedCapture>` ``(external=True)``, and the
+  caller must keep the returned :class:`wp.Graph <warp.Graph>` handle alive
+  until the final replay of the external executable graph has completed on the
+  device so captured deterministic scratch buffers remain valid.  If a launch is
+  interrupted before post-kernel finalization is recorded during an
+  ``external=True`` capture, ``wp.capture_end()`` raises
+  :class:`wp.WarpDeterminismError <warp.WarpDeterminismError>` without ending or
+  destroying the external capture; the owning framework must end and discard
+  that capture and must not replay it.  Launching a deterministic CUDA kernel
+  with active deterministic targets on a stream with an untracked external
+  capture raises :class:`wp.WarpDeterminismError <warp.WarpDeterminismError>`
+  rather than silently capturing eager scratch buffers.
 * Graph replay is asynchronous, so overflows and slot-assignment mismatches
   cannot raise an exception.  Validate kernels with direct launches before
-  capturing them, and size buffers conservatively with
+  capturing them, and size scatter/counter buffers conservatively with
   ``deterministic_max_records``.  ``wp.config.deterministic_debug`` prints
   device-side diagnostics during replay.
 * Counter/slot-allocation kernels use sort and prefix-scan workspaces.  CUDA
   graph replay requires all temporary CUB storage used by captured work to
   remain valid for the lifetime of the graph.  Warp keeps these buffers alive
   on the captured graph object for ordinary CUDA graph capture.
-* Deterministic kernels are not supported inside CUDA conditional body graphs,
-  such as :func:`wp.capture_while() <warp.capture_while>` or
-  :func:`wp.capture_if() <warp.capture_if>`, when the deterministic launch
-  would need to allocate temporary buffers while capturing the conditional
-  body.
+* CUDA conditional body graphs, such as
+  :func:`wp.capture_while() <warp.capture_while>` and
+  :func:`wp.capture_if() <warp.capture_if>`, forbid CUDA memory-allocation
+  nodes inside the conditional body.  Warp redirects deterministic buffer
+  allocations to a separate non-capturing stream during Warp-tracked capture,
+  but conditional body capture is not supported for untracked external captures
+  and is not yet supported or tested for ``EXACT_ACCUM``.
 * API Capture (APIC) serialization (``apic=True`` with :func:`wp.capture_save()
   <warp.capture_save>`) is not currently supported for deterministic CUDA
   kernels.  Use ordinary CUDA graph capture or disable deterministic mode for
@@ -765,9 +844,14 @@ Side effects in the counting pass
                 out[slot] = scratch[tid]
 
 Fixed scatter capacity
-    Pattern 1 uses fixed-capacity scatter buffers.  Dynamic loops that emit
-    more records than the static estimate or ``deterministic_max_records`` can
-    overflow.
+    Pattern 1 uses fixed-capacity scatter buffers in ``RUN_TO_RUN`` and
+    ``GPU_TO_GPU`` modes.  Dynamic loops that emit more records than the static
+    estimate or ``deterministic_max_records`` can overflow.  For supported
+    ``float32``, ``float16``, and ``bfloat16`` additions and subtractions,
+    ``wp.DeterministicMode.EXACT_ACCUM`` avoids per-record scatter buffers and
+    does not require ``deterministic_max_records`` (fallback targets such as
+    ``float64`` or ``atomic_min`` / ``atomic_max`` in the same kernel still
+    require sufficient ``deterministic_max_records``).
 
     .. code:: python
 
@@ -803,6 +887,47 @@ Large launches
     Deterministic scatter and counter launches are limited to at most
     ``2**31 - 1`` records.  Scatter buffers use signed 32-bit record slots, and
     counter prefix buffers store per-record contributions as ``int32`` values.
+    ``EXACT_ACCUM`` targets are limited to an output span of ``2**31 - 1``
+    scalar elements.
+
+``EXACT_ACCUM`` behavior and limits
+    * **CUDA-only exactness**: exact single-rounded accumulation applies on
+      CUDA devices.  CPU kernels continue to execute sequentially as before, so
+      CPU and CUDA results can differ by floating-point rounding.
+    * **Per-scalar overflow detection**: exact as long as each output scalar
+      receives at most ``2**30`` updates of either sign in a single launch;
+      beyond that threshold, ``ACCUM_FLAG_OVERFLOW`` may write canonical ``NaN``
+      instead of silently wrapping (IEEE ``±Inf``/``NaN`` take precedence), and
+      with mixed signs exceeding ``2**30`` updates per sign the trigger can
+      depend on atomic execution order.
+    * **Memory footprint and strided views**: temporary storage requires 76
+      bytes per ``float32`` or ``bfloat16`` scalar (19x or 38x output size) and
+      20 bytes per ``float16`` scalar (10x output size).  Eager scratch buffers
+      are pooled per :class:`wp.Stream <warp.Stream>` object up to a 256 MiB
+      retention cap counting retained pooled bytes only (buffers exceeding the
+      cap are freed stream-ordered after enqueuing finalization; there is no
+      eviction policy or manual release API).  For strided views, allocation is
+      sized in scalar units by the reachable byte span from the view's base
+      pointer rather than the logical element count (every output stride must
+      be non-negative, at most ``2**31 - 1`` bytes, and a multiple of the
+      scalar size), so sparse views with
+      large strides allocate proportionally to their span while padded
+      composite views leave padding slots untouched.
+    * **Signed zero**: zero updates (``+0.0`` and ``-0.0``) are skipped, so an
+      element initialized to ``-0.0`` that receives only ``+0.0`` updates
+      remains ``-0.0`` rather than becoming ``+0.0`` (exact cancellation of
+      non-zero updates produces ``+0.0``).
+    * **Aliased gradient arguments**: forward launches reject overlapping
+      deterministic outputs, while backward passes permit aliased gradient
+      arguments (such as passing the same array to two parameters).  Each alias
+      slot finalizes and rounds once in order of first use in the kernel body
+      rather than combining all aliases before rounding.
+    * **Fallback operations**: transformed fallback targets such as
+      ``float64`` additions, ``atomic_min`` / ``atomic_max``, and Pattern 2
+      counters in an ``EXACT_ACCUM`` kernel fall back to ``GPU_TO_GPU``
+      semantics (and still require sufficient ``deterministic_max_records`` for
+      dynamic loops); untransformed operations such as ``wp.tile_atomic_add()``
+      continue using native tile atomics.
 
 Checklist
 ---------
@@ -814,8 +939,11 @@ When enabling deterministic mode in a new kernel:
    targeted kernel.
 2. Run the kernel several times and compare outputs with
    ``np.testing.assert_array_equal()`` for bit-exact tests.
-3. If the kernel has dynamic loops around deterministic atomics, set
-   ``deterministic_max_records`` to a real upper bound.
+3. If the kernel has dynamic loops around scatter or counter deterministic
+   atomics (including transformed fallback targets in mixed ``EXACT_ACCUM``
+   kernels), set ``deterministic_max_records`` to a real upper bound.  CUDA
+   kernels using only supported ``EXACT_ACCUM`` additions and subtractions do
+   not use ``deterministic_max_records`` for scratch sizing.
 4. If the kernel uses ``slot = wp.atomic_add(counter, index, value)``, check
    that the counter is an ``int32`` array initialized for that launch.
 5. For differentiable kernels, run ``Tape.backward()`` several times and compare
