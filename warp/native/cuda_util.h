@@ -8,6 +8,7 @@
 #if WP_ENABLE_CUDA
 
 #include <atomic>
+#include <thread>
 #include <vector>
 
 #include <cudaTypedefs.h>
@@ -397,6 +398,7 @@ struct CaptureInfo {
     bool external = false;  // whether this is an external capture
     std::atomic<bool> conditional_alloc_failed { false };
     cudaStreamCaptureMode mode = cudaStreamCaptureModeThreadLocal;  // mode used to open the capture (for pause/resume)
+    std::thread::id owner_thread {};  // thread that started the capture (for thread-local release deferral)
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)
 };
 
