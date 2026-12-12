@@ -1326,6 +1326,36 @@ def test_builtin_keyword_arguments(test, device):
     test.assertTrue(np.all(keyword[[2, 3, 5, 6, 7]] != 0.0), "the derivatives should be nonzero")
 
 
+J2H_2ND = wp.JetSpace2(2, dtype=wp.float16)
+
+
+@wp.kernel(enable_backward=False)
+def jet2_float16_scaled_atan2(
+    scales: wp.array[wp.float16],
+    gradients: wp.array[J2H_2ND.grad_type_scalar],
+    hessians: wp.array[J2H_2ND.hess_type_scalar],
+):
+    i = wp.tid()
+    x, y = J2H_2ND.seed(wp.float16(2.0), wp.float16(1.0))
+    angle = wp.atan2(scales[i] * y, scales[i] * x)
+    gradients[i] = angle.grad
+    hessians[i] = angle.hess
+
+
+def test_jet2_float16_scaled_atan2_range(test, device):
+    """Keep derivatives in the original coordinates when scaled inputs square outside the float16 range."""
+    scales = wp.array([2.0**-14, 2.0**9], dtype=wp.float16, device=device)
+    gradients = wp.empty(2, dtype=J2H_2ND.grad_type_scalar, device=device)
+    hessians = wp.empty(2, dtype=J2H_2ND.hess_type_scalar, device=device)
+    wp.launch(jet2_float16_scaled_atan2, dim=2, inputs=[scales], outputs=[gradients, hessians], device=device)
+
+    # Positive scaling leaves atan2 and its derivatives at (2, 1) invariant.
+    expected_gradient = np.broadcast_to([-0.2, 0.4], (2, 2))
+    expected_hessian = np.broadcast_to([[0.16, -0.12], [-0.12, -0.16]], (2, 2, 2))
+    np.testing.assert_allclose(gradients.numpy(), expected_gradient, rtol=2e-3, atol=1e-4)
+    np.testing.assert_allclose(hessians.numpy(), expected_hessian, rtol=2e-3, atol=1e-4)
+
+
 devices = get_test_devices()
 
 
@@ -1343,6 +1373,9 @@ add_function_test(TestJet, "test_jet_component_and_geometry", test_jet_component
 add_function_test(TestJet, "test_jet_multiple_widths", test_jet_multiple_widths, devices=devices)
 add_function_test(TestJet, "test_jet_float64", test_jet_float64, devices=devices)
 add_function_test(TestJet, "test_jet2_value_grad_hessian", test_jet2_value_grad_hessian, devices=devices)
+add_function_test(
+    TestJet, "test_jet2_float16_scaled_atan2_range", test_jet2_float16_scaled_atan2_range, devices=devices
+)
 add_function_test(TestJet, "test_jet2_hessian_symmetric", test_jet2_hessian_symmetric, devices=devices)
 add_function_test(TestJet, "test_jet2_div_log_sqrt", test_jet2_div_log_sqrt, devices=devices)
 add_function_test(TestJet, "test_jet_seed_mixed_slots", test_jet_seed_mixed_slots, devices=devices)
