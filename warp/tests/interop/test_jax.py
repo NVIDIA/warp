@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+from collections import Counter
 from functools import cache, partial
 from typing import Any
 from unittest import mock
@@ -1529,17 +1530,17 @@ def test_ffi_jax_callable_staged_allocation_changes(test, device):
         d for d in jax_cuda_candidate_devices if d.is_mempool_supported and _jax_device_error(d.alias) is None
     ]
 
-    capture_count = 0
+    core = wp._src.context.runtime.core
+    captures = Counter()
 
     def counted_double(a: wp.array[float], b: wp.array[float]):
-        nonlocal capture_count
-        capture_count += 1
+        captures[a.device.ordinal] += 1
         double_func(a, b)
 
     for graph_mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
         with test.subTest(graph_mode=graph_mode):
             # (a) Alternating ordinary, stream-ordered pooled, and managed allocations
-            capture_count = 0
+            captures.clear()
             callback = wp.jax_callable(counted_double, graph_mode=graph_mode)
             run = jax.jit(lambda value, callback=callback: callback(value)[0])
             retained = []
@@ -1559,7 +1560,7 @@ def test_ffi_jax_callable_staged_allocation_changes(test, device):
                 assert_np_equal(np.asarray(result), expected * 2.0)
             test.assertEqual(len(set(in_ptrs)), len(in_ptrs))
             test.assertEqual(len(set(out_ptrs)), len(out_ptrs))
-            test.assertEqual(capture_count, 1)
+            test.assertEqual(captures, {device.ordinal: 1})
 
             # (b) Input-output (`in_out_argnames`) copy-node updates across allocation types and XLA donation
             in_out_cb = wp.jax_callable(in_out_func, num_outputs=2, in_out_argnames=["b"], graph_mode=graph_mode)
@@ -1657,34 +1658,37 @@ def test_ffi_jax_callable_staged_allocation_changes(test, device):
                 empty_cb = wp.jax_callable(counted_double, graph_mode=graph_mode, has_side_effect=True)
                 run_empty = jax.jit(empty_cb)
                 empty_input = jnp.empty((0,), dtype=jnp.float32)
-                capture_count = 0
-                core = wp._src.context.runtime.core
+                captures.clear()
                 with mock.patch.object(core, "wp_cuda_graph_launch", wraps=core.wp_cuda_graph_launch) as launch:
                     for expected_launches in range(1, 4):
                         (empty_out,) = run_empty(empty_input)
                         jax.block_until_ready(empty_out)
                         test.assertEqual(empty_out.shape, (0,))
                         test.assertEqual(empty_out.dtype, np.float32)
-                        test.assertEqual(capture_count, 1)
+                        test.assertEqual(captures, {device.ordinal: 1})
                         test.assertEqual(launch.call_count, expected_launches)
 
             # (e) Multi-GPU staged replay across >= 2 validated CUDA devices
             if len(multi_gpu_devices) >= 2 and device == multi_gpu_devices[0]:
                 dev0, dev1 = multi_gpu_devices[0], multi_gpu_devices[1]
-                multi_gpu_cb = wp.jax_callable(double_func, graph_mode=graph_mode)
+                captures.clear()
+                multi_gpu_cb = wp.jax_callable(counted_double, graph_mode=graph_mode)
                 run_multi_gpu = jax.jit(lambda value, multi_gpu_cb=multi_gpu_cb: multi_gpu_cb(value)[0])
                 multi_out_ptrs = {dev0.ordinal: [], dev1.ordinal: []}
                 multi_schedule = ((dev0, False), (dev1, True), (dev0, True), (dev1, False))
-                for step, (target_wp_device, use_mempool) in enumerate(multi_schedule):
-                    expected = np.arange(8, dtype=np.float32) + step * 10.0
-                    with wp.ScopedMempool(target_wp_device, use_mempool):
-                        wp_val = wp.array(expected, device=target_wp_device)
-                    jax_val = jax.dlpack.from_dlpack(wp_val, copy=False)
-                    test.assertEqual(jax_val.unsafe_buffer_pointer(), wp_val.ptr)
-                    result = run_multi_gpu(jax_val)
-                    retained.extend((wp_val, jax_val, result))
-                    multi_out_ptrs[target_wp_device.ordinal].append(result.unsafe_buffer_pointer())
-                    assert_np_equal(np.asarray(result), expected * 2.0)
+                with mock.patch.object(core, "wp_cuda_graph_launch", wraps=core.wp_cuda_graph_launch) as launch:
+                    for step, (target_wp_device, use_mempool) in enumerate(multi_schedule):
+                        expected = np.arange(8, dtype=np.float32) + step * 10.0
+                        with wp.ScopedMempool(target_wp_device, use_mempool):
+                            wp_val = wp.array(expected, device=target_wp_device)
+                        jax_val = jax.dlpack.from_dlpack(wp_val, copy=False)
+                        test.assertEqual(jax_val.unsafe_buffer_pointer(), wp_val.ptr)
+                        result = run_multi_gpu(jax_val)
+                        retained.extend((wp_val, jax_val, result))
+                        multi_out_ptrs[target_wp_device.ordinal].append(result.unsafe_buffer_pointer())
+                        assert_np_equal(np.asarray(result), expected * 2.0)
+                        test.assertEqual(captures[target_wp_device.ordinal], 1)
+                        test.assertEqual(launch.call_count, step + 1)
                 test.assertEqual(len(set(multi_out_ptrs[dev0.ordinal])), 2)
                 test.assertEqual(len(set(multi_out_ptrs[dev1.ordinal])), 2)
                 wp.synchronize_device(dev1)

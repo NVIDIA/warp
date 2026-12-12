@@ -4000,57 +4000,53 @@ void* wp_cuda_graph_insert_memcpy(void* context, void* stream, void* dst, void* 
     return node;
 }
 
+template <size_t Width>
+static __device__ void graph_copy_aligned(unsigned char* dst, const unsigned char* src, size_t size)
+{
+    const size_t index = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    const size_t stride = size_t(gridDim.x) * blockDim.x;
+    const size_t count = size / Width;
+
+    for (size_t i = index; i < count; i += stride) {
+        const size_t offset = i * Width;
+        memcpy(__builtin_assume_aligned(dst + offset, Width), __builtin_assume_aligned(src + offset, Width), Width);
+    }
+    for (size_t i = count * Width + index; i < size; i += stride)
+        dst[i] = src[i];
+}
+
+static __host__ __device__ size_t graph_copy_width(const void* dst, const void* src)
+{
+    uintptr_t alignment_bits = uintptr_t(dst) | uintptr_t(src);
+    if ((alignment_bits & 15) == 0)
+        return 16;
+    if ((alignment_bits & 7) == 0)
+        return 8;
+    if ((alignment_bits & 3) == 0)
+        return 4;
+    return 1;
+}
+
 // CUDA memcpy nodes cannot be updated between ordinary and stream-ordered allocations.
 // JAX can supply either allocation type when replaying the same staged call.
-static __global__ void graph_copy_device_kernel(void* dst, const void* src, size_t size)
+static __global__ void graph_copy_device_kernel(unsigned char* dst, const unsigned char* src, size_t size)
 {
-    size_t index = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    size_t stride = size_t(gridDim.x) * blockDim.x;
-    size_t tail = 0;
-    uintptr_t alignment_bits = uintptr_t(dst) | uintptr_t(src);
-
-    if ((alignment_bits & (alignof(uint4) - 1)) == 0) {
-        const uint4* source = static_cast<const uint4*>(src);
-        uint4* destination = static_cast<uint4*>(dst);
-        size_t vectors = size / sizeof(uint4);
-        for (size_t i = index; i < vectors; i += stride)
-            destination[i] = source[i];
-        tail = vectors * sizeof(uint4);
-    } else if ((alignment_bits & (alignof(uint64_t) - 1)) == 0) {
-        const uint64_t* source = static_cast<const uint64_t*>(src);
-        uint64_t* destination = static_cast<uint64_t*>(dst);
-        size_t words = size / sizeof(uint64_t);
-        for (size_t i = index; i < words; i += stride)
-            destination[i] = source[i];
-        tail = words * sizeof(uint64_t);
-    } else if ((alignment_bits & (alignof(uint32_t) - 1)) == 0) {
-        const uint32_t* source = static_cast<const uint32_t*>(src);
-        uint32_t* destination = static_cast<uint32_t*>(dst);
-        size_t words = size / sizeof(uint32_t);
-        for (size_t i = index; i < words; i += stride)
-            destination[i] = source[i];
-        tail = words * sizeof(uint32_t);
+    switch (graph_copy_width(dst, src)) {
+    case 16:
+        return graph_copy_aligned<16>(dst, src, size);
+    case 8:
+        return graph_copy_aligned<8>(dst, src, size);
+    case 4:
+        return graph_copy_aligned<4>(dst, src, size);
+    default:
+        return graph_copy_aligned<1>(dst, src, size);
     }
-
-    const unsigned char* source = static_cast<const unsigned char*>(src);
-    unsigned char* destination = static_cast<unsigned char*>(dst);
-    for (size_t i = tail + index; i < size; i += stride)
-        destination[i] = source[i];
 }
 
 static cudaKernelNodeParams graph_copy_device_params(void** arguments, const void* dst, const void* src, size_t size)
 {
     constexpr unsigned int block_size = 256;
-    uintptr_t alignment_bits = uintptr_t(dst) | uintptr_t(src);
-    size_t bytes_per_thread = 1;
-    if ((alignment_bits & (alignof(uint4) - 1)) == 0)
-        bytes_per_thread = sizeof(uint4);
-    else if ((alignment_bits & (alignof(uint64_t) - 1)) == 0)
-        bytes_per_thread = sizeof(uint64_t);
-    else if ((alignment_bits & (alignof(uint32_t) - 1)) == 0)
-        bytes_per_thread = sizeof(uint32_t);
-
-    const size_t bytes_per_block = size_t(block_size) * bytes_per_thread;
+    const size_t bytes_per_block = size_t(block_size) * graph_copy_width(dst, src);
     const size_t blocks = (size == 0) ? 1 : std::min((size - 1) / bytes_per_block + 1, size_t(65535));
     cudaKernelNodeParams params = {};
     params.func = reinterpret_cast<void*>(graph_copy_device_kernel);
