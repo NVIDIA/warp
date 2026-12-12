@@ -4789,7 +4789,8 @@ class array(Array[DType, NDim]):
             strides = tuple(strides)
             is_contiguous = strides == contiguous_strides
             if capacity is None:
-                capacity = shape[0] * strides[0]
+                # an empty view addresses no memory, whatever its strides
+                capacity = 0 if size == 0 else shape[0] * strides[0]
 
         self.dtype = dtype
         self.ndim = ndim
@@ -5127,7 +5128,9 @@ class array(Array[DType, NDim]):
                 if stop < 0:
                     stop = self.shape[idx] + stop
 
-                if start < 0 or start >= self.shape[idx]:
+                # start == shape is allowed for an empty slice (stop == start is enforced below), e.g. the
+                # implicit full slice over a zero-sized dimension when iterating rows of a (2, 0) array
+                if start < 0 or start > self.shape[idx]:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
                 if stop < 0 or stop > self.shape[idx]:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
@@ -5154,11 +5157,17 @@ class array(Array[DType, NDim]):
                 if start < 0:
                     start = self.shape[idx] + start
                 if start < 0 or start >= self.shape[idx]:
-                    raise RuntimeError(f"Invalid indexing in slice: {k}")
+                    # IndexError, not RuntimeError: Python's fallback iteration protocol stops on it,
+                    # so `for row in arr` and `list(arr)` end after the last row instead of raising.
+                    raise IndexError(f"Index {k} is out of bounds for dimension {idx} with size {self.shape[idx]}")
                 new_dim -= 1
 
                 # cast stride to int to avoid Numpy int32 overflow when adding to large pointer addresses
                 ptr_offset += int(self.strides[idx]) * start
+
+        # An empty view (e.g. the end-of-dimension slice `arr[:, n:]`) addresses no memory, so it must not report a
+        # capacity that would reach past the parent's buffer from its advanced pointer.
+        empty_view_capacity = 0 if 0 in new_shape else None
 
         # handle grad
         if self.grad is not None:
@@ -5167,6 +5176,7 @@ class array(Array[DType, NDim]):
                 dtype=self.grad.dtype,
                 shape=tuple(new_shape),
                 strides=tuple(new_strides),
+                capacity=empty_view_capacity,
                 device=self.grad.device,
                 pinned=self.grad.pinned,
             )
@@ -5180,6 +5190,7 @@ class array(Array[DType, NDim]):
             dtype=self.dtype,
             shape=tuple(new_shape),
             strides=tuple(new_strides),
+            capacity=empty_view_capacity,
             device=self.device,
             pinned=self.pinned,
             grad=new_grad,
