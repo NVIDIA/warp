@@ -48,6 +48,10 @@ class APICapture:
         # None for a CPU capture.
         self.capture_cuda_stream = None
 
+        # Capture stream handles of the captures enclosing the conditional bodies being recorded,
+        # innermost last. Work on these streams can't be recorded while a body is.
+        self._enclosing_capture_streams: list[int] = []
+
         # Set once after CUDA capture begins. Conditional callbacks temporarily
         # replace Graph.capture_id while recording their own body graphs.
         self._cuda_capture_id: int | None = None

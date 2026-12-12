@@ -424,6 +424,31 @@ CaptureInfo* find_capture_info(uint64_t capture_id)
         if (capture && (capture->id == capture_id || get_capture_id(capture->stream) == capture_id))
             return capture;
     }
+    // Bodies captured on a separate body stream (see wp_cuda_graph_begin_body_capture()).
+    for (const auto& capture_iter : g_captures) {
+        CaptureInfo* capture = capture_iter.second;
+        if (!capture)
+            continue;
+        for (CUstream body_stream : capture->body_streams) {
+            if (wp_cuda_stream_is_capturing(body_stream) && get_capture_id(body_stream) == capture_id)
+                return capture;
+        }
+    }
+    return NULL;
+}
+
+// Find the capture that owns a conditional body being captured on the given body stream.
+static CaptureInfo* find_body_stream_owner(CUstream body_stream)
+{
+    for (const auto& capture_iter : g_captures) {
+        CaptureInfo* capture = capture_iter.second;
+        if (!capture)
+            continue;
+        for (CUstream stream : capture->body_streams) {
+            if (stream == body_stream)
+                return capture;
+        }
+    }
     return NULL;
 }
 
@@ -1052,9 +1077,12 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
         // here; fall through and let the graph retain the allocation instead.
         // Note: the capture id is stable across pause/resume of the same graph, so this
         // path is taken again for frees that occur after the conditional completes.
+        // A body captured on a separate body stream leaves the parent stream capturing, so
+        // also check that no body capture is in progress.
         auto capture_iter = g_captures.find(capture_id);
         if (!alloc_info.side_allocation && capture_iter != g_captures.end()
-            && capture_id == get_capture_id(capture_iter->second->stream)) {
+            && capture_id == get_capture_id(capture_iter->second->stream)
+            && capture_iter->second->body_streams.empty()) {
             CaptureInfo* capture = capture_iter->second;
             cudaGraph_t graph = get_capture_graph(capture->stream);
             if (!graph) {
@@ -4357,6 +4385,16 @@ bool wp_cuda_graph_pause_capture(void* context, void* stream, void** graph_ret)
     CUstream cuda_stream = static_cast<CUstream>(stream);
     if (!check_cuda(cudaStreamEndCapture(cuda_stream, (cudaGraph_t*)graph_ret)))
         return false;
+
+    // Pausing a conditional body leaves the parent capture open on this thread, which would reject
+    // allocations and copies made during the pause unless the thread is relaxed until the resume.
+    CaptureInfo* body_owner = find_body_stream_owner(cuda_stream);
+    if (body_owner) {
+        cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+        if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&mode)))
+            return false;
+        body_owner->paused_body_modes.push_back(mode);
+    }
     return true;
 }
 
@@ -4384,15 +4422,93 @@ bool wp_cuda_graph_resume_capture(void* context, void* stream, void* graph)
         return false;
     }
     CaptureInfo* capture = stream_info->capture;
+    if (!capture)
+        capture = find_body_stream_owner(cuda_stream);
     if (!capture) {
         wp::set_error_string("Warp error: resume_capture called on stream with no active capture");
         return false;
     }
     cudaStreamCaptureMode resume_mode = capture->mode;
 
+    if (!stream_info->capture && !capture->paused_body_modes.empty()) {
+        // Work queued on the body stream during the pause ran outside the graph, and graph launches on the
+        // parent stream are not ordered after it, so finish it before the body capture continues.
+        if (!check_cuda(cudaStreamSynchronize(cuda_stream)))
+            return false;
+        cudaStreamCaptureMode thread_mode = capture->paused_body_modes.back();
+        capture->paused_body_modes.pop_back();
+        if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&thread_mode)))
+            return false;
+    }
+
     if (!check_cuda(cudaStreamBeginCaptureToGraph(
             cuda_stream, cuda_graph, leaf_nodes.data(), nullptr, leaf_nodes.size(), resume_mode
         )))
+        return false;
+
+    return true;
+}
+
+// Capture a conditional body graph on body_stream while parent_stream keeps capturing the parent graph.
+// Ending the parent capture to record the body fails when other streams have unjoined work in it, and
+// resuming it from all graph leaves would add false dependencies to the stream's next node.
+bool wp_cuda_graph_begin_body_capture(void* context, void* parent_stream, void* body_stream, void* body_graph)
+{
+    ContextGuard guard(context);
+
+    CUstream cuda_parent_stream = static_cast<CUstream>(parent_stream);
+    CUstream cuda_body_stream = static_cast<CUstream>(body_stream);
+
+    CaptureInfo* capture = NULL;
+    if (wp_cuda_stream_is_capturing(cuda_parent_stream))
+        capture = find_capture_info(get_capture_id(cuda_parent_stream));
+    if (!capture) {
+        wp::set_error_string("Warp error: begin_body_capture called on a stream without an active Warp capture");
+        return false;
+    }
+
+    if (!check_cuda(cudaStreamBeginCaptureToGraph(
+            cuda_body_stream, static_cast<cudaGraph_t>(body_graph), nullptr, nullptr, 0, capture->mode
+        )))
+        return false;
+
+    capture->body_streams.push_back(cuda_body_stream);
+    capture->body_parent_capture_ids.push_back(get_capture_id(cuda_parent_stream));
+
+    return true;
+}
+
+bool wp_cuda_graph_end_body_capture(void* context, void* body_stream)
+{
+    ContextGuard guard(context);
+
+    CUstream cuda_body_stream = static_cast<CUstream>(body_stream);
+
+    CaptureInfo* capture = find_body_stream_owner(cuda_body_stream);
+    if (capture) {
+        auto& body_streams = capture->body_streams;
+        auto body_iter = std::find(body_streams.begin(), body_streams.end(), cuda_body_stream);
+        if (body_iter != body_streams.end()) {
+            capture->body_parent_capture_ids.erase(
+                capture->body_parent_capture_ids.begin() + (body_iter - body_streams.begin())
+            );
+            body_streams.erase(body_iter);
+        }
+    }
+
+    if (!wp_cuda_stream_is_capturing(cuda_body_stream)) {
+        // The body paused its capture and never resumed it; undo the relaxed thread mode.
+        if (capture && !capture->paused_body_modes.empty()) {
+            cudaStreamCaptureMode thread_mode = capture->paused_body_modes.back();
+            capture->paused_body_modes.pop_back();
+            check_cuda(cudaThreadExchangeStreamCaptureMode(&thread_mode));
+        }
+        wp::set_error_string("Warp error: a conditional body ended while its graph capture was paused");
+        return false;
+    }
+
+    cudaGraph_t body_graph = NULL;
+    if (!check_cuda(cudaStreamEndCapture(cuda_body_stream, &body_graph)))
         return false;
 
     return true;
@@ -4820,6 +4936,18 @@ bool wp_cuda_graph_pause_capture(void* context, void* stream, void** graph_ret)
 }
 
 bool wp_cuda_graph_resume_capture(void* context, void* stream, void* graph)
+{
+    wp::set_error_string("Warp error: Warp must be built with CUDA Toolkit 12.4+ to enable conditional graph nodes");
+    return false;
+}
+
+bool wp_cuda_graph_begin_body_capture(void* context, void* parent_stream, void* body_stream, void* body_graph)
+{
+    wp::set_error_string("Warp error: Warp must be built with CUDA Toolkit 12.4+ to enable conditional graph nodes");
+    return false;
+}
+
+bool wp_cuda_graph_end_body_capture(void* context, void* body_stream)
 {
     wp::set_error_string("Warp error: Warp must be built with CUDA Toolkit 12.4+ to enable conditional graph nodes");
     return false;
