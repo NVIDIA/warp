@@ -5,6 +5,7 @@ import contextlib
 import importlib
 import importlib.util
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -916,6 +917,34 @@ def test_aot_cache_skip(test, device):
         wp.set_module_options({"cuda_output": None, "strip_hash": False}, warp.tests.aot.aux_test_hash_reload)
 
 
+def test_aot_compile_time_trace_existing_dir(test, device):
+    """Test that compile-time trace JSON files survive AOT export into an existing nonempty directory."""
+    if wp_context.runtime.toolkit_version < (12, 8):
+        test.skipTest("compile_time_trace requires CUDA Toolkit >= 12.8")
+
+    module = warp.tests.aot.aux_test_hash_reload
+    try:
+        wp.set_module_options({"compile_time_trace": True, "block_dim": 256}, module)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            export_dir = Path(tmp_dir) / "export"
+            export_dir.mkdir()
+            keep_file = export_dir / "keep.txt"
+            keep_file.write_text("preserve\n", encoding="utf-8")
+
+            artifacts = wp.compile_aot_module(module, arch=device.arch, module_dir=export_dir, use_ptx=True)
+            test.assertGreater(len(artifacts), 0)
+            test.assertTrue(Path(artifacts[0]).is_file())
+            test.assertTrue(keep_file.is_file())
+
+            traces = [p for p in export_dir.iterdir() if "_compile-time-trace" in p.name and p.name.endswith(".json")]
+            test.assertGreater(len(traces), 0, f"Expected compile-time trace JSON in {list(export_dir.iterdir())}")
+            for trace_path in traces:
+                data = json.loads(trace_path.read_text(encoding="utf-8"))
+                test.assertIsInstance(data, dict)
+    finally:
+        wp.set_module_options({"compile_time_trace": False}, module)
+
+
 devices = get_test_devices()
 add_function_test(TestModuleAOT, "test_aot_cache_skip", test_aot_cache_skip, devices=devices)
 add_function_test(TestModuleAOT, "test_disable_hashing", test_disable_hashing, devices=devices)
@@ -935,6 +964,12 @@ add_function_test(
 add_function_test(TestModuleAOT, "test_module_load_resolution", test_module_load_resolution, devices=devices)
 add_function_test(
     TestModuleAOT, "test_ptx_artifact_has_no_nul", test_ptx_artifact_has_no_nul, devices=get_cuda_test_devices()
+)
+add_function_test(
+    TestModuleAOT,
+    "test_aot_compile_time_trace_existing_dir",
+    test_aot_compile_time_trace_existing_dir,
+    devices=get_cuda_test_devices(),
 )
 add_function_test(TestModuleAOT, "test_generic_kernel_no_overloads", test_generic_kernel_no_overloads, devices=devices)
 add_function_test(

@@ -5324,6 +5324,21 @@ class Module:
                 # We don't need source_code_path to be copied successfully to proceed, so warn and keep running
                 log_warning(f"Exception when renaming {source_code_path}: {e}")
 
+            if options["compile_time_trace"] and os.path.isdir(build_dir):
+                for entry in os.listdir(build_dir):
+                    if "_compile-time-trace" not in entry or not entry.endswith(".json"):
+                        continue
+                    trace_src = os.path.join(build_dir, entry)
+                    trace_dst = os.path.join(output_dir, entry)
+                    if not os.path.exists(trace_dst) or self.options["strip_hash"]:
+                        try:
+                            os.replace(trace_src, trace_dst)
+                        except FileNotFoundError as e:
+                            if not os.path.exists(trace_dst):
+                                log_warning(f"Exception when renaming {trace_src}: {e}")
+                        except OSError as e:
+                            log_warning(f"Exception when renaming {trace_src}: {e}")
+
             # clean up build_dir used for this process regardless
             shutil.rmtree(build_dir, ignore_errors=True)
 
