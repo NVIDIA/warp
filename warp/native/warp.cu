@@ -203,21 +203,29 @@ static std::map<CUdevice, DeviceInfo*> g_device_map;
 
 // cached info for all known contexts
 static std::map<CUcontext, ContextInfo> g_contexts;
+static std::mutex g_contexts_mutex;
 
 // cached info for all known streams (including registered external streams)
 static std::unordered_map<CUstream, StreamInfo> g_streams;
+static std::mutex g_streams_mutex;
 
 // Ongoing graph captures registered using wp.capture_begin().
 // This maps the capture id to the stream where capture was started.
+// Protected by g_deferred_releases_mutex; g_capture_count mirrors g_captures.size()
+// for lock-free fast-path checks.
 // See wp_cuda_graph_begin_capture(), wp_cuda_graph_end_capture(), and wp_free_device_async().
 static std::unordered_map<uint64_t, CaptureInfo*> g_captures;
+static std::atomic<size_t> g_capture_count { 0 };
 
 // Memory allocated during graph capture requires special handling.
+// Protected by g_graph_allocs_mutex (leaf lock; never held across CUDA calls or other locks).
 // See wp_alloc_device_async() and wp_free_device_async().
 static std::unordered_map<void*, GraphAllocInfo> g_graph_allocs;
 
 // Allocations of captures Warp doesn't track, e.g. conditional bodies; their graph may never run.
+// Protected by g_graph_allocs_mutex.
 static std::unordered_set<void*> g_untracked_graph_allocs;
+static std::mutex g_graph_allocs_mutex;
 
 // Releases that would invalidate a graph capture, queued until all captures end.
 struct ReleaseInfo {
@@ -329,10 +337,6 @@ int cuda_init()
         return -1;
     }
 
-    // initialize default timing state
-    static CudaTimingState default_timing_state(0, NULL);
-    g_cuda_timing_state = &default_timing_state;
-
     return 0;
 }
 
@@ -359,31 +363,35 @@ static ContextInfo* get_context_info(CUcontext ctx)
             return NULL;
     }
 
-    auto it = g_contexts.find(ctx);
-    if (it != g_contexts.end()) {
-        return &it->second;
-    } else {
-        // previously unseen context, add the info
-        ContextGuard guard(ctx, true);
-
-        CUdevice device;
-        if (check_cu(cuCtxGetDevice_f(&device))) {
-            DeviceInfo* device_info = g_device_map[device];
-
-            // Work around a CUDA driver bug observed with Linux driver 535.54.03: cudaFreeAsync() could crash when
-            // directly freeing a graph allocation on an uninitialized default stream. Prime the stream's allocator
-            // bookkeeping with an ordinary asynchronous allocation and free.
-            if (device_info->is_mempool_supported) {
-                void* dummy = NULL;
-                check_cuda(cudaMallocAsync(&dummy, 1, NULL));
-                check_cuda(cudaFreeAsync(dummy, NULL));
-            }
-
-            ContextInfo context_info;
-            context_info.device_info = device_info;
-            auto result = g_contexts.insert(std::make_pair(ctx, context_info));
-            return &result.first->second;
+    {
+        std::lock_guard<std::mutex> lock(g_contexts_mutex);
+        auto it = g_contexts.find(ctx);
+        if (it != g_contexts.end()) {
+            return &it->second;
         }
+    }
+
+    // previously unseen context, add the info outside g_contexts_mutex
+    ContextGuard guard(ctx, true);
+
+    CUdevice device;
+    if (check_cu(cuCtxGetDevice_f(&device))) {
+        DeviceInfo* device_info = g_device_map[device];
+
+        // Work around a CUDA driver bug observed with Linux driver 535.54.03: cudaFreeAsync() could crash when
+        // directly freeing a graph allocation on an uninitialized default stream. Prime the stream's allocator
+        // bookkeeping with an ordinary asynchronous allocation and free.
+        if (device_info->is_mempool_supported) {
+            void* dummy = NULL;
+            check_cuda(cudaMallocAsync(&dummy, 1, NULL));
+            check_cuda(cudaFreeAsync(dummy, NULL));
+        }
+
+        ContextInfo context_info;
+        context_info.device_info = device_info;
+        std::lock_guard<std::mutex> lock(g_contexts_mutex);
+        auto result = g_contexts.emplace(ctx, context_info);
+        return &result.first->second;
     }
 
     return NULL;
@@ -393,6 +401,7 @@ static inline ContextInfo* get_context_info(void* context) { return get_context_
 
 StreamInfo* get_stream_info(CUstream stream)
 {
+    std::lock_guard<std::mutex> lock(g_streams_mutex);
     auto it = g_streams.find(stream);
     if (it != g_streams.end())
         return &it->second;
@@ -402,8 +411,9 @@ StreamInfo* get_stream_info(CUstream stream)
 
 CaptureInfo* get_capture_info(CUstream stream)
 {
-    if (!g_captures.empty() && wp_cuda_stream_is_capturing(stream)) {
+    if (g_capture_count.load(std::memory_order_acquire) != 0 && wp_cuda_stream_is_capturing(stream)) {
         uint64_t capture_id = get_capture_id(stream);
+        std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
         auto capture_iter = g_captures.find(capture_id);
         if (capture_iter != g_captures.end())
             return capture_iter->second;
@@ -419,6 +429,7 @@ CaptureInfo* find_capture_info(uint64_t capture_id)
     // stream also reports the child's capture id (capture ids are stable across
     // pause/resume), which identifies the parent from any participating stream,
     // including forked streams that carry no capture info of their own.
+    std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
     for (const auto& capture_iter : g_captures) {
         CaptureInfo* capture = capture_iter.second;
         if (capture && (capture->id == capture_id || get_capture_id(capture->stream) == capture_id))
@@ -427,9 +438,9 @@ CaptureInfo* find_capture_info(uint64_t capture_id)
     return NULL;
 }
 
-static bool has_detached_external_capture(CUcontext context = nullptr)
+// Caller must hold g_deferred_releases_mutex.
+static bool has_detached_external_capture_locked(CUcontext context = nullptr)
 {
-    std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
     for (auto it = g_detached_external_captures.begin(); it != g_detached_external_captures.end(); /*noop*/) {
         if (context && it->second != context) {
             ++it;
@@ -448,15 +459,39 @@ static bool has_detached_external_capture(CUcontext context = nullptr)
     return false;
 }
 
+static bool has_detached_external_capture(CUcontext context = nullptr)
+{
+    std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+    return has_detached_external_capture_locked(context);
+}
+
+// Caller must hold g_deferred_releases_mutex.
+// A non-external thread-local or relaxed capture only restricts its own thread, so peer
+// device threads can release their own resources without deferring them onto another device's
+// capture end.
+static bool should_defer_release_locked(std::thread::id caller_thread)
+{
+    for (const auto& capture_iter : g_captures) {
+        const CaptureInfo* capture = capture_iter.second;
+        if (capture
+            && (capture->external || capture->mode == cudaStreamCaptureModeGlobal
+                || capture->owner_thread == caller_thread)) {
+            return true;
+        }
+    }
+    return has_detached_external_capture_locked();
+}
+
 static inline bool is_context_capturing(CUcontext context)
 {
+    std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
     for (const auto& capture_iter : g_captures) {
         CaptureInfo* capture = capture_iter.second;
         if (capture && capture->context == context)
             return true;
     }
 
-    return has_detached_external_capture(context);
+    return has_detached_external_capture_locked(context);
 }
 
 // helper function to copy a value to device memory in a graph-friendly way
@@ -615,10 +650,16 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
     if (!handle)
         return true;
 
-    // Conservative: the release may only be unsafe for some captures, depending on device and mode.
-    if (!g_captures.empty() || has_detached_external_capture()) {
-        defer_release(kind, context, handle);
-        return true;
+    {
+        std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+        if (should_defer_release_locked(std::this_thread::get_id())) {
+            if (kind == ReleaseKind::PinnedFree || kind == ReleaseKind::Graph)
+                context = NULL;
+            else if (!context)
+                context = get_current_context();
+            g_deferred_releases.push_back({ kind, context, handle });
+            return true;
+        }
     }
 
     ContextGuard guard(context);
@@ -627,13 +668,13 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
 
 static int release_deferred(void* context = NULL)
 {
-    if (!g_captures.empty() || has_detached_external_capture())
-        return 0;
-
     // release outside the lock, since frees can block on device synchronization
     std::vector<ReleaseInfo> pending;
     {
         std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+        if (!g_captures.empty() || has_detached_external_capture_locked())
+            return 0;
+
         std::vector<ReleaseInfo> kept;
         for (const ReleaseInfo& info : g_deferred_releases) {
             if (!context || !info.context || info.context == context)
@@ -680,15 +721,27 @@ static void discard_deferred_releases(void* context, void* device_context)
 
 static int process_deferred_graph_destroy_callbacks(void* context = NULL)
 {
-    int num_freed = 0;
+    std::vector<GraphDestroyCallbackInfo*> pending;
+    {
+        std::lock_guard<std::mutex> lock(g_graph_destroy_mutex);
+        for (auto it = g_deferred_graph_destroy_list.begin(); it != g_deferred_graph_destroy_list.end(); /*noop*/) {
+            GraphDestroyCallbackInfo* graph_info = *it;
+            if (graph_info->context == context || !context) {
+                pending.push_back(graph_info);
+                it = g_deferred_graph_destroy_list.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 
-    std::lock_guard<std::mutex> lock(g_graph_destroy_mutex);
-
-    for (auto it = g_deferred_graph_destroy_list.begin(); it != g_deferred_graph_destroy_list.end(); /*noop*/) {
-        GraphDestroyCallbackInfo* graph_info = *it;
-        if (graph_info->context == context || !context) {
-            // handle unfreed graph allocations (may have outstanding user references)
-            for (void* ptr : graph_info->unfreed_allocs) {
+    for (GraphDestroyCallbackInfo* graph_info : pending) {
+        // handle unfreed graph allocations (may have outstanding user references)
+        for (void* ptr : graph_info->unfreed_allocs) {
+            bool should_free = false;
+            void* free_context = NULL;
+            {
+                std::lock_guard<std::mutex> alloc_lock(g_graph_allocs_mutex);
                 auto alloc_iter = g_graph_allocs.find(ptr);
                 if (alloc_iter != g_graph_allocs.end()) {
                     // unlink this allocation from the destroyed graph
@@ -696,39 +749,42 @@ static int process_deferred_graph_destroy_callbacks(void* context = NULL)
                     GraphAllocInfo& alloc_info = alloc_iter->second;
                     alloc_info.graph_destroyed = true;
                     if (!alloc_info.ref_exists) {
-                        // Multi-GPU graphs own allocations of other contexts than their own.
-                        // Restore, since deferred work must not change the current device.
-                        ContextGuard guard(alloc_info.context, true);
-                        wp_free_device_async(alloc_info.context, ptr);
+                        should_free = true;
+                        free_context = alloc_info.context;
+                        g_graph_allocs.erase(alloc_iter);
                     }
                 }
             }
-
-            // handle temporary allocations owned by the graph (no user references)
-            for (const FreeInfo& tmp_info : graph_info->tmp_allocs) {
-                if (tmp_info.context) {
-                    // GPU alloc; restore the context as above
-                    ContextGuard guard(tmp_info.context, true);
-                    if (tmp_info.is_async) {
-                        wp_free_device_async(tmp_info.context, tmp_info.ptr);
-                    } else {
-                        wp_free_device_default(tmp_info.context, tmp_info.ptr);
-                    }
-                } else {
-                    // CPU alloc
-                    wp_free_host(tmp_info.ptr);
-                }
+            if (should_free) {
+                if (g_alloc_tracker.enabled && ptr)
+                    g_alloc_tracker.record_free(ptr);
+                // Multi-GPU graphs own allocations of other contexts than their own.
+                // Restore, since deferred work must not change the current device.
+                ContextGuard guard(free_context, true);
+                release_or_defer(ReleaseKind::DeviceFreeAsyncUnmapped, free_context, (uint64_t)ptr);
             }
-
-            ++num_freed;
-            delete graph_info;
-            it = g_deferred_graph_destroy_list.erase(it);
-        } else {
-            ++it;
         }
+
+        // handle temporary allocations owned by the graph (no user references)
+        for (const FreeInfo& tmp_info : graph_info->tmp_allocs) {
+            if (tmp_info.context) {
+                // GPU alloc; restore the context as above
+                ContextGuard guard(tmp_info.context, true);
+                if (tmp_info.is_async) {
+                    wp_free_device_async(tmp_info.context, tmp_info.ptr);
+                } else {
+                    wp_free_device_default(tmp_info.context, tmp_info.ptr);
+                }
+            } else {
+                // CPU alloc
+                wp_free_host(tmp_info.ptr);
+            }
+        }
+
+        delete graph_info;
     }
 
-    return num_freed;
+    return int(pending.size());
 }
 
 static int run_deferred_actions(void* context = NULL)
@@ -828,8 +884,13 @@ void free_device_on_stream(void* context, void* ptr, void* stream)
 
     // Preserve graph-aware cleanup. Check the legacy stream first: querying its capture
     // status during a blocking-stream capture is invalid.
-    if ((is_legacy_stream && (!g_captures.empty() || has_detached_external_capture()))
-        || g_graph_allocs.find(ptr) != g_graph_allocs.end() || wp_cuda_stream_is_capturing(stream)) {
+    bool is_graph_alloc = false;
+    {
+        std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+        is_graph_alloc = g_graph_allocs.find(ptr) != g_graph_allocs.end();
+    }
+    if ((is_legacy_stream && (g_capture_count.load(std::memory_order_acquire) != 0 || has_detached_external_capture()))
+        || is_graph_alloc || wp_cuda_stream_is_capturing(stream)) {
         wp_free_device_async(context, ptr);
         return;
     }
@@ -934,7 +995,10 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
             alloc_info.context = context ? context : get_current_context();
             alloc_info.ref_exists = true;
             alloc_info.side_allocation = true;
-            g_graph_allocs[ptr] = alloc_info;
+            {
+                std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                g_graph_allocs[ptr] = alloc_info;
+            }
         }
         return ptr;
     }
@@ -947,8 +1011,12 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
         if (wp_cuda_stream_is_capturing(stream)) {
             // check if this is a known capture
             uint64_t capture_id = get_capture_id(stream);
-            auto capture_iter = g_captures.find(capture_id);
-            if (capture_iter != g_captures.end()) {
+            bool known_capture = false;
+            {
+                std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+                known_capture = g_captures.find(capture_id) != g_captures.end();
+            }
+            if (known_capture) {
                 // remember graph allocation details
                 GraphAllocInfo alloc_info;
                 alloc_info.capture_id = capture_id;
@@ -981,8 +1049,12 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
                     fprintf(stderr, "Warp warning: %s: failed to find memory allocation node\n", __FUNCTION__);
                 }
 
-                g_graph_allocs[ptr] = alloc_info;
+                {
+                    std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                    g_graph_allocs[ptr] = alloc_info;
+                }
             } else {
+                std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
                 g_untracked_graph_allocs.insert(ptr);
             }
         }
@@ -1034,14 +1106,24 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
     // and allocations made during graph capture.  See below for details.
 
     // check if this allocation was made during graph capture
-    auto alloc_iter = g_graph_allocs.find(ptr);
-    if (alloc_iter == g_graph_allocs.end()) {
-        ReleaseKind kind
-            = g_untracked_graph_allocs.erase(ptr) ? ReleaseKind::DeviceFreeAsyncUnmapped : ReleaseKind::DeviceFreeAsync;
+    GraphAllocInfo alloc_info;
+    bool found_graph_alloc = false;
+    bool was_untracked = false;
+    {
+        std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+        auto alloc_iter = g_graph_allocs.find(ptr);
+        if (alloc_iter != g_graph_allocs.end()) {
+            alloc_info = alloc_iter->second;
+            found_graph_alloc = true;
+        } else {
+            was_untracked = g_untracked_graph_allocs.erase(ptr) > 0;
+        }
+    }
+
+    if (!found_graph_alloc) {
+        ReleaseKind kind = was_untracked ? ReleaseKind::DeviceFreeAsyncUnmapped : ReleaseKind::DeviceFreeAsync;
         release_or_defer(kind, context, (uint64_t)ptr);
     } else {
-        // get the graph allocation details
-        GraphAllocInfo& alloc_info = alloc_iter->second;
         uint64_t capture_id = alloc_info.capture_id;
 
         // Check if the capture is still active on its stream. The second condition guards
@@ -1052,14 +1134,19 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
         // here; fall through and let the graph retain the allocation instead.
         // Note: the capture id is stable across pause/resume of the same graph, so this
         // path is taken again for frees that occur after the conditional completes.
-        auto capture_iter = g_captures.find(capture_id);
-        if (!alloc_info.side_allocation && capture_iter != g_captures.end()
-            && capture_id == get_capture_id(capture_iter->second->stream)) {
-            CaptureInfo* capture = capture_iter->second;
+        CaptureInfo* capture = NULL;
+        {
+            std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+            auto capture_iter = g_captures.find(capture_id);
+            if (capture_iter != g_captures.end())
+                capture = capture_iter->second;
+        }
+        if (!alloc_info.side_allocation && capture != NULL && capture_id == get_capture_id(capture->stream)) {
             cudaGraph_t graph = get_capture_graph(capture->stream);
             if (!graph) {
                 fprintf(stderr, "Warp warning: %s: failed to get capture graph\n", __FUNCTION__);
-                g_graph_allocs.erase(alloc_iter);
+                std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                g_graph_allocs.erase(ptr);
                 return;
             }
 
@@ -1070,7 +1157,8 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
                 std::vector<cudaGraphNode_t> alloc_leaf_nodes;
                 if (!get_dependent_leaf_nodes(alloc_info.node, alloc_leaf_nodes)) {
                     fprintf(stderr, "Warp warning: %s: failed to get allocation-dependent nodes\n", __FUNCTION__);
-                    g_graph_allocs.erase(alloc_iter);
+                    std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                    g_graph_allocs.erase(ptr);
                     return;
                 }
 
@@ -1082,7 +1170,8 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
                         &free_node, graph, alloc_leaf_nodes.data(), alloc_leaf_nodes.size(), ptr
                     ))) {
                     fprintf(stderr, "Warp warning: %s: failed to add a memory free node\n", __FUNCTION__);
-                    g_graph_allocs.erase(alloc_iter);
+                    std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                    g_graph_allocs.erase(ptr);
                     return;
                 }
 
@@ -1098,8 +1187,14 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
                 //   - The free node already depends on these nodes
                 //     (get_dependent_leaf_nodes() + cudaGraphAddMemFreeNode() above).
                 //   - We replace all alloc-dependent deps with the new free node. Other deps remain unchanged.
-                for (const auto& kv : g_streams) {
-                    cudaStream_t other_stream = kv.first;
+                std::vector<CUstream> known_streams;
+                {
+                    std::lock_guard<std::mutex> lock(g_streams_mutex);
+                    known_streams.reserve(g_streams.size());
+                    for (const auto& kv : g_streams)
+                        known_streams.push_back(kv.first);
+                }
+                for (CUstream other_stream : known_streams) {
                     CUstreamCaptureStatus other_capture_status = CU_STREAM_CAPTURE_STATUS_NONE;
                     uint64_t other_capture_id = 0;
                     const cudaGraphNode_t* other_capture_deps = NULL;
@@ -1154,23 +1249,34 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
                 *dbg_node_ret = free_node;
 
             // we're done with this allocation, it's owned by the graph
-            g_graph_allocs.erase(alloc_iter);
+            {
+                std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                g_graph_allocs.erase(ptr);
+            }
         } else {
             // The capture has ended, or it is paused while a conditional body graph is
-            // being captured. If the owning graph was already destroyed, we can free the
-            // pointer now.
-            if (alloc_info.graph_destroyed) {
+            // being captured. Atomically check whether the owning graph was already
+            // destroyed, or mark the user reference gone so graph destruction frees it.
+            bool should_free = false;
+            {
+                std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                auto alloc_iter = g_graph_allocs.find(ptr);
+                if (alloc_iter != g_graph_allocs.end()) {
+                    if (alloc_iter->second.graph_destroyed) {
+                        g_graph_allocs.erase(alloc_iter);
+                        should_free = true;
+                    } else {
+                        // The graph still exists (or is still being captured).
+                        // Unreference the pointer so it will be deallocated once the graph instance
+                        // is destroyed. This keeps the memory alive for the lifetime of the graph,
+                        // which is required when the free occurs during conditional body capture:
+                        // the body may reference the allocation on any launch of the graph.
+                        alloc_iter->second.ref_exists = false;
+                    }
+                }
+            }
+            if (should_free) {
                 release_or_defer(ReleaseKind::DeviceFreeAsyncUnmapped, context, (uint64_t)ptr);
-
-                // we're done with this allocation
-                g_graph_allocs.erase(alloc_iter);
-            } else {
-                // The graph still exists (or is still being captured).
-                // Unreference the pointer so it will be deallocated once the graph instance
-                // is destroyed. This keeps the memory alive for the lifetime of the graph,
-                // which is required when the free occurs during conditional body capture:
-                // the body may reference the allocation on any launch of the graph.
-                alloc_info.ref_exists = false;
             }
         }
     }
@@ -1318,10 +1424,13 @@ bool wp_memcpy_p2p(void* dst_context, void* dst, void* src_context, void* src, s
                 cuPointerGetAttribute_f(&dst_mempool, CU_POINTER_ATTRIBUTE_MEMPOOL_HANDLE, (CUdeviceptr)dst);
                 cudaGetLastError();  // clear any errors
                 // check if either of the pointers was allocated during graph capture
-                auto src_alloc = g_graph_allocs.find(src);
-                auto dst_alloc = g_graph_allocs.find(dst);
-                if (src_mempool != NULL || src_alloc != g_graph_allocs.end() || dst_mempool != NULL
-                    || dst_alloc != g_graph_allocs.end()) {
+                bool is_graph_alloc = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                    is_graph_alloc = g_graph_allocs.find(src) != g_graph_allocs.end()
+                        || g_graph_allocs.find(dst) != g_graph_allocs.end();
+                }
+                if (src_mempool != NULL || dst_mempool != NULL || is_graph_alloc) {
                     wp::append_error_string(
                         "*** CUDA mempool allocations were used in a peer-to-peer copy during graph capture."
                     );
@@ -3048,25 +3157,34 @@ void wp_cuda_context_destroy(void* context)
             wp_cuda_context_set_current(NULL);
 
         // release the cached info about this context
-        ContextInfo* info = get_context_info(ctx);
+        ContextInfo* info_ptr = get_context_info(ctx);
+        ContextInfo info;
+        bool has_info = false;
+        if (info_ptr) {
+            std::lock_guard<std::mutex> lock(g_contexts_mutex);
+            auto it = g_contexts.find(ctx);
+            if (it != g_contexts.end()) {
+                info = it->second;
+                g_contexts.erase(it);
+                has_info = true;
+            }
+        }
         void* device_context = NULL;
-        if (info) {
-            if (info->device_info)
-                device_context = wp_cuda_device_get_primary_context(info->device_info->ordinal);
+        if (has_info) {
+            if (info.device_info)
+                device_context = wp_cuda_device_get_primary_context(info.device_info->ordinal);
 
-            if (info->stream)
-                check_cu(cuStreamDestroy_f(info->stream));
+            if (info.stream)
+                check_cu(cuStreamDestroy_f(info.stream));
 
             {
                 std::lock_guard<std::mutex> lock(g_capture_backing_mutex);
-                if (info->allocation_stream)
-                    check_cu(cuStreamDestroy_f(info->allocation_stream));
+                if (info.allocation_stream)
+                    check_cu(cuStreamDestroy_f(info.allocation_stream));
             }
 
-            if (info->conditional_module)
-                check_cu(cuModuleUnload_f(info->conditional_module));
-
-            g_contexts.erase(ctx);
+            if (info.conditional_module)
+                check_cu(cuModuleUnload_f(info.conditional_module));
         }
 
         discard_deferred_releases(context, device_context);
@@ -3482,9 +3600,20 @@ void wp_cuda_stream_register(void* context, void* stream)
 
     ContextGuard guard(context);
 
+    CUevent cached_event = NULL;
+    check_cu(cuEventCreate_f(&cached_event, CU_EVENT_DISABLE_TIMING));
+
     // populate stream info
-    StreamInfo& stream_info = g_streams[static_cast<CUstream>(stream)];
-    check_cu(cuEventCreate_f(&stream_info.cached_event, CU_EVENT_DISABLE_TIMING));
+    CUevent prev_event = NULL;
+    {
+        std::lock_guard<std::mutex> lock(g_streams_mutex);
+        StreamInfo& stream_info = g_streams[static_cast<CUstream>(stream)];
+        prev_event = stream_info.cached_event;
+        stream_info.cached_event = cached_event;
+    }
+
+    if (prev_event)
+        check_cu(cuEventDestroy_f(prev_event));
 }
 
 void wp_cuda_stream_unregister(void* context, void* stream)
@@ -3494,11 +3623,18 @@ void wp_cuda_stream_unregister(void* context, void* stream)
 
     CUstream cuda_stream = static_cast<CUstream>(stream);
 
-    StreamInfo* stream_info = get_stream_info(cuda_stream);
-    if (stream_info) {
+    CUevent cached_event = NULL;
+    {
+        std::lock_guard<std::mutex> lock(g_streams_mutex);
+        auto it = g_streams.find(cuda_stream);
+        if (it != g_streams.end()) {
+            cached_event = it->second.cached_event;
+            g_streams.erase(it);
+        }
+    }
+    if (cached_event) {
         // release stream info
-        check_cu(cuEventDestroy_f(stream_info->cached_event));
-        g_streams.erase(cuda_stream);
+        check_cu(cuEventDestroy_f(cached_event));
     }
 
     // make sure we don't leave dangling references to this stream
@@ -3519,7 +3655,7 @@ bool wp_cuda_stream_synchronize(void* stream) { return check_cu(cuStreamSynchron
 void wp_cuda_stream_wait_event(void* stream, void* event, bool external)
 {
     // the external flag can only be used during graph capture
-    if (external && !g_captures.empty() && wp_cuda_stream_is_capturing(stream)) {
+    if (external && g_capture_count.load(std::memory_order_acquire) != 0 && wp_cuda_stream_is_capturing(stream)) {
         // wait for an external event during graph capture
         check_cu(
             cuStreamWaitEvent_f(static_cast<CUstream>(stream), static_cast<CUevent>(event), CU_EVENT_WAIT_EXTERNAL)
@@ -3537,7 +3673,7 @@ void wp_cuda_stream_wait_stream(void* stream, void* other_stream, void* event, b
     unsigned wait_flags = CU_EVENT_WAIT_DEFAULT;
 
     // the external flag can only be used during graph capture
-    if (external && !g_captures.empty()) {
+    if (external && g_capture_count.load(std::memory_order_acquire) != 0) {
         if (wp_cuda_stream_is_capturing(other_stream))
             record_flags = CU_EVENT_RECORD_EXTERNAL;
         if (wp_cuda_stream_is_capturing(stream))
@@ -3615,7 +3751,7 @@ int wp_cuda_event_query(void* event)
 void wp_cuda_event_record(void* event, void* stream, bool external)
 {
     // the external flag can only be used during graph capture
-    if (external && !g_captures.empty() && wp_cuda_stream_is_capturing(stream)) {
+    if (external && g_capture_count.load(std::memory_order_acquire) != 0 && wp_cuda_stream_is_capturing(stream)) {
         // record external event during graph capture (e.g., for timing or when explicitly specified by the user)
         check_cu(cuEventRecordWithFlags_f(
             static_cast<CUevent>(event), static_cast<CUstream>(stream), CU_EVENT_RECORD_EXTERNAL
@@ -3691,12 +3827,17 @@ bool wp_cuda_graph_begin_capture(void* context, void* stream, int external, int 
     capture->id = capture_id;
     capture->external = bool(external);
     capture->mode = capture_mode;
+    capture->owner_thread = std::this_thread::get_id();
 
     // update stream info
     stream_info->capture = capture;
 
     // add to known captures
-    g_captures[capture_id] = capture;
+    {
+        std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+        g_captures[capture_id] = capture;
+        g_capture_count.store(g_captures.size(), std::memory_order_release);
+    }
 
     return true;
 }
@@ -3772,15 +3913,17 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
     uint64_t capture_id = capture->id;
     std::vector<FreeInfo> tmp_allocs = capture->tmp_allocs;
 
-    if (external) {
-        // Only the external owner may end the underlying CUDA capture.
-        std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
-        g_detached_external_captures[cuda_stream] = capture->context;
-    }
-
     // clear capture info
     stream_info->capture = NULL;
-    g_captures.erase(capture_id);
+    {
+        std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
+        if (external) {
+            // Only the external owner may end the underlying CUDA capture.
+            g_detached_external_captures[cuda_stream] = capture->context;
+        }
+        g_captures.erase(capture_id);
+        g_capture_count.store(g_captures.size(), std::memory_order_release);
+    }
     delete capture;
 
     bool graph_resources_owned = false;
@@ -3790,17 +3933,24 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
                      &tmp_allocs](cudaGraph_t unpublished_graph = NULL, bool capture_ended = false) {
         // After attaching a user object, its callback alone may retire these pointers.
         if (!graph_resources_owned) {
-            for (auto it = g_graph_allocs.begin(); it != g_graph_allocs.end(); /*noop*/) {
-                GraphAllocInfo& alloc_info = it->second;
-                if (alloc_info.capture_id == capture_id) {
-                    if (!alloc_info.ref_exists) {
-                        defer_release(ReleaseKind::DeviceFreeAsyncUnmapped, alloc_info.context, (uint64_t)it->first);
-                        it = g_graph_allocs.erase(it);
-                        continue;
+            std::vector<std::pair<void*, void*>> to_defer;
+            {
+                std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+                for (auto it = g_graph_allocs.begin(); it != g_graph_allocs.end(); /*noop*/) {
+                    GraphAllocInfo& alloc_info = it->second;
+                    if (alloc_info.capture_id == capture_id) {
+                        if (!alloc_info.ref_exists) {
+                            to_defer.push_back({ alloc_info.context, it->first });
+                            it = g_graph_allocs.erase(it);
+                            continue;
+                        }
+                        alloc_info.graph_destroyed = true;
                     }
-                    alloc_info.graph_destroyed = true;
+                    ++it;
                 }
-                ++it;
+            }
+            for (const auto& entry : to_defer) {
+                defer_release(ReleaseKind::DeviceFreeAsyncUnmapped, entry.first, (uint64_t)entry.second);
             }
         }
 
@@ -3825,7 +3975,7 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
             }
         }
         // An external owner must end its failed capture before queued releases can run.
-        if (g_captures.empty() && !external)
+        if (g_capture_count.load(std::memory_order_acquire) == 0 && !external)
             run_deferred_actions();
     };
 
@@ -3870,10 +4020,13 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
 
     // check if this graph has unfreed allocations, which require special handling
     std::vector<void*> unfreed_allocs;
-    for (auto it = g_graph_allocs.begin(); it != g_graph_allocs.end(); ++it) {
-        GraphAllocInfo& alloc_info = it->second;
-        if (alloc_info.capture_id == capture_id)
-            unfreed_allocs.push_back(it->first);
+    {
+        std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
+        for (auto it = g_graph_allocs.begin(); it != g_graph_allocs.end(); ++it) {
+            GraphAllocInfo& alloc_info = it->second;
+            if (alloc_info.capture_id == capture_id)
+                unfreed_allocs.push_back(it->first);
+        }
     }
 
     if (!unfreed_allocs.empty() || !tmp_allocs.empty()) {
@@ -3921,7 +4074,7 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
     graph = completed_graph;
 
     // process deferred free list if no more captures are ongoing
-    if (g_captures.empty()) {
+    if (g_capture_count.load(std::memory_order_acquire) == 0) {
         run_deferred_actions();
     }
 
@@ -3957,8 +4110,10 @@ bool wp_cuda_graph_create_exec(void* context, void* stream, void* graph, void** 
     // then the upload is required because otherwise the graph nodes that get updated might not yet be uploaded, which
     // results in undefined behavior.
     CUstream cuda_stream = static_cast<CUstream>(stream);
-    if (!check_cuda(cudaGraphUpload(graph_exec, cuda_stream)))
+    if (!check_cuda(cudaGraphUpload(graph_exec, cuda_stream))) {
+        cudaGraphExecDestroy(graph_exec);
         return false;
+    }
 
     if (graph_exec_ret)
         *graph_exec_ret = graph_exec;
@@ -4106,6 +4261,7 @@ void* wp_cuda_graph_insert_alloc_node(void* context, size_t size)
 
     // get the resulting alloc node
     if (ptr) {
+        std::lock_guard<std::mutex> lock(g_graph_allocs_mutex);
         auto alloc_iter = g_graph_allocs.find(ptr);
         if (alloc_iter != g_graph_allocs.end()) {
             // NOTE: Set ``ref_exists`` to false for this allocation. This ensures that
@@ -6488,26 +6644,64 @@ void wp_cuda_graphics_unregister_resource(void* context, void* resource)
     delete res;
 }
 
-void wp_cuda_timing_begin(int flags) { g_cuda_timing_state = new CudaTimingState(flags, g_cuda_timing_state); }
+// Only timing bookkeeping is shared. CUDA submissions on independent streams
+// must be able to progress while another submission is blocked in the driver.
+std::atomic<int> g_cuda_timing_flags { 0 };
+static std::mutex g_cuda_timing_mutex;
+static CudaTimingState* g_cuda_timing_state = nullptr;
+
+uint64_t get_cuda_timing_scope(int flag)
+{
+    std::lock_guard<std::mutex> lock(g_cuda_timing_mutex);
+    return g_cuda_timing_state && (g_cuda_timing_state->flags & flag) ? g_cuda_timing_state->id : 0;
+}
+
+void record_cuda_timing_range(uint64_t scope, const CudaTimingRange& range)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_cuda_timing_mutex);
+        for (auto* state = g_cuda_timing_state; state; state = state->parent) {
+            if (state->id == scope) {
+                state->ranges.push_back(range);
+                return;
+            }
+        }
+    }
+    // The scope ended while its CUDA operation was being submitted.
+    check_cu(cuEventDestroy_f(range.start));
+    check_cu(cuEventDestroy_f(range.end));
+}
+
+void wp_cuda_timing_begin(int flags)
+{
+    std::lock_guard<std::mutex> lock(g_cuda_timing_mutex);
+    static uint64_t next_id = 1;
+    g_cuda_timing_state = new CudaTimingState(next_id++, flags, g_cuda_timing_state);
+    g_cuda_timing_flags.store(flags, std::memory_order_relaxed);
+}
 
 int wp_cuda_timing_get_result_count()
 {
-    if (g_cuda_timing_state)
-        return int(g_cuda_timing_state->ranges.size());
-    return 0;
+    std::lock_guard<std::mutex> lock(g_cuda_timing_mutex);
+    return g_cuda_timing_state ? int(g_cuda_timing_state->ranges.size()) : 0;
 }
 
 void wp_cuda_timing_end(timing_result_t* results, int size)
 {
-    if (!g_cuda_timing_state)
-        return;
-
-    // number of results to write to the user buffer
-    int count = std::min(wp_cuda_timing_get_result_count(), size);
+    CudaTimingState* state;
+    {
+        std::lock_guard<std::mutex> lock(g_cuda_timing_mutex);
+        state = g_cuda_timing_state;
+        if (!state)
+            return;
+        g_cuda_timing_state = state->parent;
+        g_cuda_timing_flags.store(state->parent ? state->parent->flags : 0, std::memory_order_relaxed);
+    }
+    int count = std::min(int(state->ranges.size()), size);
 
     // compute timings and write results
     for (int i = 0; i < count; i++) {
-        const CudaTimingRange& range = g_cuda_timing_state->ranges[i];
+        const CudaTimingRange& range = state->ranges[i];
         timing_result_t& result = results[i];
         result.context = range.context;
         result.name = range.name;
@@ -6516,15 +6710,12 @@ void wp_cuda_timing_end(timing_result_t* results, int size)
     }
 
     // release events
-    for (CudaTimingRange& range : g_cuda_timing_state->ranges) {
+    for (CudaTimingRange& range : state->ranges) {
         check_cu(cuEventDestroy_f(range.start));
         check_cu(cuEventDestroy_f(range.end));
     }
 
-    // restore previous state
-    CudaTimingState* parent_state = g_cuda_timing_state->parent;
-    delete g_cuda_timing_state;
-    g_cuda_timing_state = parent_state;
+    delete state;
 }
 
 // #include "spline.inl"
