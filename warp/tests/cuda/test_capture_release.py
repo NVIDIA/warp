@@ -336,6 +336,130 @@ def test_destroyed_context_discards_queued_releases(test, device):
             other.close()
 
 
+def test_cross_thread_release_during_thread_local_capture(test, device):
+    """During a thread-local capture, same-context legacy frees from another thread defer while peer graph teardown proceeds."""
+    driver = _load_cuda_driver()
+    if driver is None:
+        test.skipTest("CUDA driver library not found")
+    driver.cuStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint]
+    driver.cuStreamCreate.restype = ctypes.c_int
+    driver.cuStreamDestroy_v2.argtypes = [ctypes.c_void_p]
+    driver.cuStreamDestroy_v2.restype = ctypes.c_int
+
+    other = _SecondaryContext(device)
+    raw_blocking_stream = ctypes.c_void_p()
+    prev_mempool_enabled = wp.is_mempool_enabled(device)
+    wp.set_mempool_enabled(device, True)
+    try:
+        with wp.ScopedDevice(device):
+            # A blocking stream (CU_STREAM_DEFAULT=0) synchronizes with the legacy default stream,
+            # so a same-context cudaFreeAsync(ptr, NULL) from another thread must be deferred.
+            test.assertEqual(driver.cuStreamCreate(ctypes.byref(raw_blocking_stream), 0), 0)
+            blocking_stream = wp.Stream(device, cuda_stream=raw_blocking_stream.value)
+
+            graph_dst = wp.zeros(4, dtype=float, device=other.device)
+            with wp.ScopedCapture(other.device, force_module_load=False) as other_capture:
+                graph_dst.zero_()
+            _graph_destroyed.clear()
+            _notify_graph_destroyed(test, driver, other_capture.graph.graph)
+
+            pool_bytes = 32 * 1024 * 1024
+            same_ctx_holder = [wp.empty(pool_bytes // 4, dtype=float, device=device)]
+            peer_graph_holder = [other_capture.graph]
+            del other_capture
+            dst = wp.ones(4, dtype=float, device=device)
+            wp.synchronize_device(device)
+            wp.synchronize_device(other.device)
+            baseline_mem = wp.get_mempool_used_mem_current(device)
+
+            worker_errors = []
+
+            def release_from_other_thread():
+                try:
+                    same_ctx_holder.clear()
+                    peer_graph_holder.clear()
+                    gc.collect()
+                except Exception as exc:
+                    worker_errors.append(exc)
+
+            stderr = StdErrCapture()
+            stderr.begin()
+            try:
+                with wp.ScopedCapture(
+                    stream=blocking_stream,
+                    force_module_load=False,
+                    capture_mode=wp.CaptureMode.THREAD_LOCAL,
+                ) as capture:
+                    dst.zero_()
+                    worker = threading.Thread(target=release_from_other_thread)
+                    worker.start()
+                    worker.join(timeout=10.0)
+                    test.assertFalse(worker.is_alive())
+                    test.assertEqual(worker_errors, [])
+                    # Peer-context Graph/GraphExec teardown must not wait for this thread-local capture.
+                    test.assertTrue(_graph_destroyed.wait(timeout=10.0))
+            finally:
+                output = stderr.end()
+
+            test.assertEqual(output, "")
+            wp.capture_launch(capture.graph, stream=blocking_stream)
+            wp.synchronize_device(device)
+            np.testing.assert_array_equal(dst.numpy(), np.zeros(4, dtype=np.float32))
+            test.assertLessEqual(wp.get_mempool_used_mem_current(device), baseline_mem - pool_bytes)
+            del capture, blocking_stream, graph_dst
+            gc.collect()
+    finally:
+        if raw_blocking_stream.value:
+            with wp.ScopedDevice(device):
+                driver.cuStreamDestroy_v2(raw_blocking_stream)
+        wp.set_mempool_enabled(device, prev_mempool_enabled)
+        other.close()
+
+
+def test_peer_device_deferred_release_not_drained_by_other_gpu_capture_end(test, device):
+    """Ending a thread-local capture on GPU 0 must not drain a peer GPU's deferred free."""
+    cuda_devices = [d for d in get_selected_cuda_test_devices_with_mempool() if d.is_cuda]
+    if len(cuda_devices) < 2:
+        test.skipTest("Requires at least two mempool-capable CUDA devices")
+    dev0, dev1 = cuda_devices[0], cuda_devices[1]
+    prev_dev1_mempool = wp.is_mempool_enabled(dev1)
+    wp.set_mempool_enabled(dev1, True)
+    try:
+        pool_bytes = 32 * 1024 * 1024
+        peer_holder = [wp.empty(pool_bytes // 4, dtype=float, device=dev1)]
+        dst0 = wp.ones(4, dtype=float, device=dev0)
+        wp.synchronize_device(dev0)
+        wp.synchronize_device(dev1)
+        baseline_dev1 = wp.get_mempool_used_mem_current(dev1)
+
+        worker_errors = []
+
+        def free_peer_array():
+            try:
+                peer_holder.clear()
+                gc.collect()
+            except Exception as exc:
+                worker_errors.append(exc)
+
+        with wp.ScopedCapture(dev0, force_module_load=False, capture_mode=wp.CaptureMode.THREAD_LOCAL) as capture:
+            dst0.zero_()
+            worker = threading.Thread(target=free_peer_array)
+            worker.start()
+            worker.join(timeout=10.0)
+            test.assertFalse(worker.is_alive())
+            test.assertEqual(worker_errors, [])
+
+        # GPU 0's capture end must not drain GPU 1's deferred release (avoids blocking on a peer GPU).
+        test.assertGreaterEqual(wp.get_mempool_used_mem_current(dev1), baseline_dev1)
+
+        # GPU 1 drains its own deferred release on synchronize.
+        wp.synchronize_device(dev1)
+        test.assertLessEqual(wp.get_mempool_used_mem_current(dev1), baseline_dev1 - pool_bytes)
+        del capture
+    finally:
+        wp.set_mempool_enabled(dev1, prev_dev1_mempool)
+
+
 class TestCaptureRelease(unittest.TestCase):
     pass
 
@@ -379,6 +503,18 @@ add_function_test(
     "test_destroyed_context_discards_queued_releases",
     test_destroyed_context_discards_queued_releases,
     devices=devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_cross_thread_release_during_thread_local_capture",
+    test_cross_thread_release_during_thread_local_capture,
+    devices=mempool_devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_peer_device_deferred_release_not_drained_by_other_gpu_capture_end",
+    test_peer_device_deferred_release_not_drained_by_other_gpu_capture_end,
+    devices=mempool_devices[:1],
 )
 
 

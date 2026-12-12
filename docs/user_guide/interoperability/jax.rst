@@ -742,6 +742,7 @@ just focus on the differences:
   - ``JaxCallableGraphMode.WARP_STAGED`` captures a Warp graph against stable staging buffers.
     Input and output copies are nodes in the captured graph,
     so the graph can be reused when JAX supplies different buffer addresses for a compiled call.
+    Each CUDA stream that executes the call gets its own capture and staging buffers.
   - ``JaxCallableGraphMode.WARP_STAGED_EX`` also captures against stable staging buffers,
     but submits the input and output copies outside the graph.
     Each CUDA stream that executes the call gets its own capture and staging buffers.
@@ -758,8 +759,8 @@ just focus on the differences:
   Benchmark both staged modes for the target workload.
   On CPU, ``JaxCallableGraphMode.JAX`` and ``JaxCallableGraphMode.NONE`` run without graph capture.
   The Warp graph modes require CUDA and raise an error on CPU.
-  ``JaxCallableGraphMode.WARP`` caches captured graphs for reuse.
-  Use ``graph_cache_max`` to limit the number of cached graphs,
+  ``JaxCallableGraphMode.WARP`` caches captured graphs per device for reuse.
+  Use ``graph_cache_max`` to limit the number of cached graphs per device,
   and call :func:`clear_jax_callable_graph_cache() <warp.clear_jax_callable_graph_cache>`
   to release cached graph memory for one callable or all registered JAX callables.
   Staged graphs have no eviction limit. To release the per-stream graphs and staging buffers that ``WARP_STAGED_EX`` retains for each set of input and output shapes, call ``wp.clear_jax_callable_graph_cache(callback, include_staged=True)`` after pending JAX calls finish and before submitting more work. This synchronizes the affected CUDA devices. The next call initializes the staging buffers again, including any inputs omitted from ``stage_in_argnames``.

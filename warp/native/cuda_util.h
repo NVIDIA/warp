@@ -8,6 +8,8 @@
 #if WP_ENABLE_CUDA
 
 #include <atomic>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #include <cudaTypedefs.h>
@@ -397,16 +399,37 @@ struct CaptureInfo {
     bool external = false;  // whether this is an external capture
     std::atomic<bool> conditional_alloc_failed { false };
     cudaStreamCaptureMode mode = cudaStreamCaptureModeThreadLocal;  // mode used to open the capture (for pause/resume)
+    std::thread::id owner_thread {};  // thread that started the capture (for thread-local release deferral)
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)
 };
 
+struct CachedEvent {
+    CUevent handle = NULL;
+    // Set when explicitly retired by unregister or a registration race so static
+    // destruction of g_streams at process exit never calls into an unloaded driver.
+    std::atomic<bool> destroy_on_release { false };
+
+    explicit CachedEvent(CUevent event)
+        : handle(event)
+    {
+    }
+    ~CachedEvent()
+    {
+        if (destroy_on_release.load(std::memory_order_acquire) && handle)
+            check_cu(cuEventDestroy_f(handle));
+    }
+
+    CachedEvent(const CachedEvent&) = delete;
+    CachedEvent& operator=(const CachedEvent&) = delete;
+};
+
 struct StreamInfo {
-    CUevent cached_event = NULL;  // event used for stream synchronization (cached to avoid creating temporary events)
+    // Event used for stream synchronization (ref-counted so concurrent stream switches stay valid).
+    std::shared_ptr<CachedEvent> cached_event;
     CaptureInfo* capture = NULL;  // capture info (only if started on this stream)
 };
 
 CaptureInfo* get_capture_info(CUstream stream);
-StreamInfo* get_stream_info(CUstream stream);
 
 // Find the registered capture that owns the given capture id, either directly
 // (top-level capture) or as the parent of a child graph capture currently being
