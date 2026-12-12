@@ -5456,6 +5456,33 @@ class array(Array[DType, NDim]):
         cvalue_ptr = ctypes.pointer(cvalue)
         cvalue_size = ctypes.sizeof(cvalue)
 
+        apic_capture = warp._src.context._get_apic_capture_for_device(self.device)
+        if (
+            self.is_contiguous
+            and apic_capture is not None
+            and apic_capture.apic_savable
+            and any(any(bytes(cvalue)[offset : offset + 8]) for offset in apic_capture._find_handle_offsets(self.dtype))
+        ):
+            # A memtile record would save process-local handles (e.g. mesh IDs) as raw
+            # bytes. A kernel launch relocates them like any other handle argument.
+            # Null handles need no relocation and keep the memtile path, which avoids
+            # loading a kernel mid-capture (unsupported on CUDA drivers < 12.3).
+            from warp._src.utils import _array_fill_kernel  # noqa: PLC0415
+
+            if isinstance(self.dtype, warp._src.codegen.Struct):
+                value = value if isinstance(value, self.dtype.cls) else self.dtype()
+            else:
+                value = cvalue.value
+            warp._src.context.launch(
+                warp._src.context.overload(_array_fill_kernel, [array[self.dtype], self.dtype]),
+                dim=self.size,
+                inputs=[self.flatten(), value],
+                device=self.device,
+                record_tape=False,
+            )
+            self.mark_init()
+            return
+
         if self.is_contiguous:
             _check_fill_capturable(self.device, cvalue_size)
         else:
