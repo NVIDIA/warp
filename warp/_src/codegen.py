@@ -3159,18 +3159,18 @@ class Adjoint:
             adj.add_forward(f"{output.emit()} = static_cast<wp::int64>(_idx);")
             return return_value(output)
 
-        # Constant precision preservation: when calling a 64-bit scalar type
-        # constructor with a single compile-time constant argument, emit
-        # a variable of the target type initialized directly from the
-        # literal value.  This avoids precision loss from the intermediate
-        # variable being narrowed to int32/float32.
+        # Constant precision preservation: when calling a wide or unsigned 32-bit
+        # scalar type constructor with a single compile-time constant argument,
+        # emit a variable of the target type initialized directly from the
+        # literal value.  This avoids precision loss and narrowing warnings from
+        # the intermediate variable being typed as int32/float32.
         # The variable is NOT marked as a constant (via add_var's constant=
         # parameter) because emit_Assign maps symbols directly to the Var
         # returned here, and a const-qualified C++ variable cannot be passed
         # by non-const reference to functions that write through it.
         if (
             func_is_builtin
-            and func.value_type in (float64, int64, uint64)
+            and func.value_type in (uint32, float64, int64, uint64)
             and func.native_func == func.value_type.__name__
             and len(bound_args) == 1
         ):
@@ -3180,10 +3180,15 @@ class Adjoint:
                 # Unwrap Warp scalar type instances to their raw Python value
                 if type(raw) in warp._src.types.scalar_types:
                     raw = raw.value
-                if isinstance(raw, builtins.int) or (isinstance(raw, builtins.float) and not math.isnan(raw)):
+                can_emit_direct = (
+                    isinstance(raw, builtins.int) and not isinstance(raw, builtins.bool) and 0 <= raw < (1 << 32)
+                    if func.value_type is uint32
+                    else isinstance(raw, builtins.int) or (isinstance(raw, builtins.float) and not math.isnan(raw))
+                )
+                if can_emit_direct:
                     # A literal argument's Var belongs to this call alone, so
-                    # repurpose it as the 64-bit output: it then never emits a
-                    # narrowing constant initializer. Any other constant Var
+                    # repurpose it as the target-typed output: it then never emits
+                    # a narrowing constant initializer. Any other constant Var
                     # (a named or global constant, an unrolled loop index) is
                     # shared through the symbol table, and retyping it would
                     # change every other use, e.g. `BINS - 1` after
