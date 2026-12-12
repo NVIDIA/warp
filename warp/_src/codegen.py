@@ -2450,6 +2450,8 @@ class Adjoint:
 
         adj.symbols = {}  # map from symbols to adjoint variables
         adj.variables = []  # list of local variables (in order)
+        # external constants already emitted, by name; shared by all branches (see emit_Name)
+        adj.external_constants = {}
         adj.deferred_static_expressions = []
         # A constant range above max_unroll can justify a linear/contiguous
         # CPU source specialization. LLVM's loop vectorizer runs independently
@@ -4151,8 +4153,12 @@ class Adjoint:
             raise WarpCodegenKeyError("Referencing undefined symbol: " + str(node.id))
 
         if warp._src.types.is_value(obj):
-            # evaluate constant
-            out = adj.add_constant(obj)
+            # Constants are declared at function scope: reuse the same Var in every branch,
+            # so emit_If sees no conflicting definitions and does not merge it with a select.
+            out = adj.external_constants.get(node.id)
+            if out is None:
+                out = adj.add_constant(obj)
+                adj.external_constants[node.id] = out
             adj.symbols[node.id] = out
             return out
 
