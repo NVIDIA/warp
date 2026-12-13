@@ -1693,6 +1693,8 @@ def test_cuda_external_capture_retains_modules_until_graph_destroy(test, device)
             test.assertEqual(cuda_driver.cuGraphLaunch(graph_exec2, stream_ptr), 0)
             wp.synchronize_device(device)
             assert_np_equal(out2.numpy(), np.arange(16, dtype=np.float32) * 6.0)
+            test.assertIsNotNone(exec2_ref())
+            test.assertIsNotNone(exec2b_ref())
 
             # Destroying the surviving executable releases both executables retained in graph 2.
             test.assertEqual(cuda_driver.cuGraphExecDestroy(graph_exec2), 0)
