@@ -762,7 +762,7 @@ just focus on the differences:
   Use ``graph_cache_max`` to limit the number of cached graphs,
   and call :func:`clear_jax_callable_graph_cache() <warp.clear_jax_callable_graph_cache>`
   to release cached graph memory for one callable or all registered JAX callables.
-  These cache controls do not apply to the staged modes.
+  Staged graphs have no eviction limit. To release the per-stream graphs and staging buffers that ``WARP_STAGED_EX`` retains for each set of input and output shapes, call ``wp.clear_jax_callable_graph_cache(callback, include_staged=True)`` after pending JAX calls finish and before submitting more work. This synchronizes the affected CUDA devices. The next call initializes the staging buffers again, including any inputs omitted from ``stage_in_argnames``.
 - :func:`jax_kernel() <warp.jax_kernel>` and :func:`jax_callable() <warp.jax_callable>` take an optional
   ``module_preload_mode`` argument. The default, ``JaxModulePreloadMode.CURRENT_DEVICE``, preloads the module on the
   current JAX device. ``JaxModulePreloadMode.ALL_DEVICES`` preloads it on the host CPU and every supported local CUDA

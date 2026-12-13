@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+import weakref
 from functools import cache, partial
 from typing import Any
 from unittest import mock
@@ -1287,7 +1288,36 @@ def test_ffi_jax_callable_cache_stage_argnames(test, device):
         test.assertIsNot(ordered, permuted)
 
 
-@unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_clear_staged_cache(test, device):
+    """Clearing per-stream staging releases the buffers and refreshes setup-time inputs."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    buffers = []
+
+    def copy_inputs(a: wp.array[float], b: wp.array[float], c: wp.array[float], d: wp.array[float]):
+        buffers.append(weakref.ref(b))
+        cache_key_staging_func(a, b, c, d)
+
+    callback = wp.jax_callable(
+        copy_inputs, num_outputs=2, stage_in_argnames=["a"], graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX
+    )
+    run = jax.jit(callback)
+    values = jax.device_put(np.arange(8, dtype=np.float32), jax_device)
+    np.testing.assert_array_equal(run(values, values + 1)[1], values + 1)
+    wp.clear_jax_callable_graph_cache(callback)
+    np.testing.assert_array_equal(run(values, values + 2)[1], values + 1)
+    test.assertEqual(len(buffers), 1)
+
+    wp.clear_jax_callable_graph_cache(callback, include_staged=True)
+    test.assertIsNone(buffers[0]())
+    np.testing.assert_array_equal(run(values, values + 3)[1], values + 3)
+    test.assertEqual(len(buffers), 2)
+    wp.clear_jax_callable_graph_cache(include_staged=True)
+    test.assertIsNone(buffers[1]())
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
 def test_ffi_jax_callable_graph_cache(test, device):
     """Test FFI callable graph-cache limits."""
     jax = _import_jax()
@@ -3565,6 +3595,7 @@ else:
     if jax_cuda_candidate_devices and jax.__version_info__ >= (0, 5, 0):
         cuda_only_jax_tests = (
             test_ffi_jax_callable_graph_cache,
+            test_ffi_jax_callable_clear_staged_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
             test_ffi_jax_callable_selective_staged_inputs,
             test_ffi_jax_callable_staged_setup_retry,

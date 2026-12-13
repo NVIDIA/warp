@@ -1938,8 +1938,26 @@ def jax_callable(
     return callable
 
 
-def clear_jax_callable_graph_cache(callable: FfiCallable | None = None):
-    """Clear the graph cache of the given callable or all callables if ``None``."""
+def clear_jax_callable_graph_cache(callable: FfiCallable | None = None, *, include_staged: bool = False):
+    """Release cached Warp graphs for one or all JAX callables.
+
+    Args:
+        callable: The callable to clear, or ``None`` for all registered callables.
+        include_staged: Also release the per-stream graphs and staging buffers used by
+            ``WARP_STAGED_EX``. Finish pending JAX calls and stop submitting work to the
+            affected callables before using this option. Warp synchronizes the devices
+            holding staging buffers. The next call captures again and initializes any
+            inputs omitted from ``stage_in_argnames`` with fresh values.
+    """
+    if include_staged:
+        with _FFI_REGISTRY_LOCK:
+            targets = [callable] if callable is not None else list(_FFI_CALLABLE_REGISTRY.values())
+        calls = [desc for target in targets for desc in target.call_descriptors.values() if desc.staged_streams]
+        # A failed setup can leave copies in flight, and XLA may have retired the stream.
+        for ordinal in {key[0] for desc in calls for key in desc.staged_streams}:
+            wp.synchronize_device(wp.get_cuda_device(ordinal))
+        for desc in calls:
+            desc.staged_streams.clear()
 
     if callable is not None:
         callable.captures.clear()
