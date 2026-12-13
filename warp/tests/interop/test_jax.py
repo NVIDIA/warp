@@ -1309,7 +1309,10 @@ def test_ffi_jax_callable_clear_staged_cache(test, device):
     np.testing.assert_array_equal(run(values, values + 2)[1], values + 1)
     test.assertEqual(len(buffers), 1)
 
-    wp.clear_jax_callable_graph_cache(callback, include_staged=True)
+    current = next((other for other in jax_cuda_candidate_devices if other != device), device)
+    with wp.ScopedDevice(current):
+        wp.clear_jax_callable_graph_cache(callback, include_staged=True)
+        test.assertEqual(wp.get_cuda_device(), current)
     test.assertIsNone(buffers[0]())
     np.testing.assert_array_equal(run(values, values + 3)[1], values + 3)
     test.assertEqual(len(buffers), 2)

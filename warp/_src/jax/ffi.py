@@ -1955,7 +1955,9 @@ def clear_jax_callable_graph_cache(callable: FfiCallable | None = None, *, inclu
         calls = [desc for target in targets for desc in target.call_descriptors.values() if desc.staged_streams]
         # A failed setup can leave copies in flight, and XLA may have retired the stream.
         for ordinal in {key[0] for desc in calls for key in desc.staged_streams}:
-            wp.synchronize_device(wp.get_cuda_device(ordinal))
+            device = wp.get_cuda_device(ordinal)
+            with device.context_guard:
+                wp.synchronize_device(device)
         for desc in calls:
             desc.staged_streams.clear()
 
