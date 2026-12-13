@@ -362,6 +362,7 @@ def test_cross_thread_release_during_thread_local_capture(test, device):
                 graph_dst.zero_()
             _graph_destroyed.clear()
             _notify_graph_destroyed(test, driver, other_capture.graph.graph)
+            wp.capture_launch(other_capture.graph)
 
             pool_bytes = 32 * 1024 * 1024
             same_ctx_holder = [wp.empty(pool_bytes // 4, dtype=float, device=device)]
@@ -460,6 +461,25 @@ def test_peer_device_deferred_release_not_drained_by_other_gpu_capture_end(test,
         wp.set_mempool_enabled(dev1, prev_dev1_mempool)
 
 
+def test_other_thread_leaves_captured_allocation_to_graph(test, device):
+    """Releasing a captured allocation off-thread must not edit the graph."""
+    core = wp._src.context.runtime.core
+    free_nodes = []
+    with wp.ScopedDevice(device), wp.ScopedCapture(device, force_module_load=False) as capture:
+        alloc_node = core.wp_cuda_graph_insert_alloc_node(device.context, 4)
+        test.assertIsNotNone(alloc_node)
+
+        def release():
+            free_nodes.append(core.wp_cuda_graph_insert_free_node(device.context, alloc_node))
+
+        worker = threading.Thread(target=release)
+        worker.start()
+        worker.join(timeout=10.0)
+        test.assertFalse(worker.is_alive())
+        test.assertEqual(free_nodes, [None])
+    wp.capture_launch(capture.graph)
+
+
 def test_nested_capture_reclaims_mempool_allocations(test, device):
     """Nested captures must not accumulate a batch of deferred frees per iteration."""
     devices = get_selected_cuda_test_devices_with_mempool()
@@ -480,9 +500,24 @@ def test_nested_capture_reclaims_mempool_allocations(test, device):
                 with wp.ScopedCapture(device, force_module_load=False):
                     inner.zero_()
                     del scratch
-            wp.synchronize_stream(device)
+            wp.synchronize_event(wp.get_stream(device).record_event())
 
         # The last free can still be queued until the next allocation on this device.
+        used = wp.get_mempool_used_mem_current(device) - baseline
+        wp.synchronize_device(device)
+        test.assertLessEqual(used, size)
+
+        # In relaxed mode even the allocation can occur during the outer capture.
+        # Only stream synchronization gives the inner GPU a chance to drain.
+        for _ in range(4):
+            with wp.ScopedCapture(peer, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED):
+                outer.zero_()
+                scratch = wp.empty(size, dtype=wp.uint8, device=device)
+                with wp.ScopedCapture(device, force_module_load=False):
+                    inner.zero_()
+                    del scratch
+            wp.synchronize_stream(device)
+
         used = wp.get_mempool_used_mem_current(device) - baseline
         wp.synchronize_device(device)
         test.assertLessEqual(used, size)
@@ -536,6 +571,12 @@ add_function_test(
     TestCaptureRelease,
     "test_cross_thread_release_during_thread_local_capture",
     test_cross_thread_release_during_thread_local_capture,
+    devices=mempool_devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_other_thread_leaves_captured_allocation_to_graph",
+    test_other_thread_leaves_captured_allocation_to_graph,
     devices=mempool_devices,
 )
 add_function_test(

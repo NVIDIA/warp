@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -398,6 +399,7 @@ struct CaptureInfo {
     uint64_t id = 0;  // unique capture id from CUDA
     bool external = false;  // whether this is an external capture
     std::atomic<bool> conditional_alloc_failed { false };
+    std::mutex free_node_mutex;  // serializes free-node insertion against capture finalization
     cudaStreamCaptureMode mode = cudaStreamCaptureModeThreadLocal;  // mode used to open the capture (for pause/resume)
     std::thread::id owner_thread {};  // thread that started the capture (for thread-local release deferral)
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)

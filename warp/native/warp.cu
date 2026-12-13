@@ -689,6 +689,12 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
     return release_now(kind, handle);
 }
 
+static bool has_releases_outside_capture()
+{
+    return g_deferred_releases_count.load(std::memory_order_acquire) != 0
+        && g_capture_count.load(std::memory_order_acquire) == 0;
+}
+
 static bool is_stream_ordered_free(ReleaseKind kind)
 {
     return kind == ReleaseKind::DeviceFreeAsync || kind == ReleaseKind::DeviceFreeAsyncUnmapped;
@@ -1034,8 +1040,7 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
 
     // A nested capture can miss both drain points while another GPU is capturing.
     // Reclaim this context's pool allocations before requesting more memory.
-    if (!capture_id && g_deferred_releases_count.load(std::memory_order_acquire) != 0
-        && g_capture_count.load(std::memory_order_acquire) == 0) {
+    if (!capture_id && has_releases_outside_capture()) {
         void* alloc_context = context ? context : get_current_context();
         if (alloc_context)
             release_deferred(alloc_context, -1, true);
@@ -1195,13 +1200,19 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
         // Note: the capture id is stable across pause/resume of the same graph, so this
         // path is taken again for frees that occur after the conditional completes.
         CUstream capture_stream = NULL;
-        {
+        std::unique_lock<std::mutex> edit_lock;
+        if (!alloc_info.side_allocation) {
             std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
-            auto capture_iter = g_captures.find(capture_id);
-            if (capture_iter != g_captures.end() && capture_iter->second)
-                capture_stream = capture_iter->second->stream;
+            auto it = g_captures.find(capture_id);
+            if (it != g_captures.end() && it->second->owner_thread == std::this_thread::get_id()) {
+                // A relaxed capture may be ending on another thread. In that
+                // case, leave the allocation for the graph's destroy callback.
+                edit_lock = std::unique_lock<std::mutex>(it->second->free_node_mutex, std::try_to_lock);
+                if (edit_lock.owns_lock())
+                    capture_stream = it->second->stream;
+            }
         }
-        if (!alloc_info.side_allocation && capture_stream != NULL && capture_id == get_capture_id(capture_stream)) {
+        if (capture_stream != NULL && capture_id == get_capture_id(capture_stream)) {
             cudaGraph_t graph = get_capture_graph(capture_stream);
             if (!graph) {
                 fprintf(stderr, "Warp warning: %s: failed to get capture graph\n", __FUNCTION__);
@@ -3726,7 +3737,17 @@ void wp_cuda_stream_unregister(void* context, void* stream)
 
 void* wp_cuda_stream_get_current() { return get_current_stream(); }
 
-bool wp_cuda_stream_synchronize(void* stream) { return check_cu(cuStreamSynchronize_f(static_cast<CUstream>(stream))); }
+bool wp_cuda_stream_synchronize(void* stream)
+{
+    // If allocations also run inside the outer capture, this may be the
+    // first opportunity to submit the owning context's queued pool frees.
+    if (has_releases_outside_capture()) {
+        CUcontext context = stream ? get_stream_context(stream) : get_current_context();
+        if (context)
+            release_deferred(context, -1, true);
+    }
+    return check_cu(cuStreamSynchronize_f(static_cast<CUstream>(stream)));
+}
 
 void wp_cuda_stream_wait_event(void* stream, void* event, bool external)
 {
@@ -4036,6 +4057,10 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
     uint64_t capture_id = capture->id;
     std::vector<FreeInfo> tmp_allocs = capture->tmp_allocs;
 
+    // Finish any free-node edit before collecting graph dependencies. The
+    // lookup path never waits for this mutex while holding the registry lock.
+    std::unique_lock<std::mutex> edit_lock(capture->free_node_mutex);
+
     // keep the capture published in g_captures until cudaStreamEndCapture() finishes
     // (or an external capture detaches) so deferred releases cannot drain while CUDA
     // is still capturing on this stream.
@@ -4053,6 +4078,7 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
             g_captures.erase(capture_id);
             g_capture_count.store(g_captures.size(), std::memory_order_release);
         }
+        edit_lock.unlock();
         delete capture;
         capture = NULL;
     };
