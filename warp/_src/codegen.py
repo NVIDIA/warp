@@ -2481,6 +2481,9 @@ class Adjoint:
         # recorded at call sites for ModuleBuilder's post-build propagation passes
         adj.called_user_functions = {}
 
+        # user functions already built during a standalone (builder=None) build
+        adj._standalone_built_functions = set()
+
         # Exact launch metadata derived from calls reached by this build.
         adj.uses_tid = False
         adj.uses_scalar_tid = False
@@ -3212,7 +3215,9 @@ class Adjoint:
                 func.adj.force_adjoint_codegen = True
 
             if adj.builder is None:
-                func.build(None, adj.builder_options)
+                if func not in adj._standalone_built_functions:
+                    func.build(None, adj.builder_options)
+                    adj._standalone_built_functions.add(func)
 
             elif func not in adj.builder.functions:
                 adj.builder.build_function(func)
@@ -5502,9 +5507,45 @@ class Adjoint:
 
         return None
 
+    @staticmethod
+    def _tile_type_probe_has_approximate_tile(val):
+        if isinstance(val, Var):
+            return Adjoint._tile_type_probe_has_approximate_tile(val.type)
+        if is_reference(val):
+            return Adjoint._tile_type_probe_has_approximate_tile(val.value_type)
+        if is_tile(val):
+            return getattr(val, "_tile_probe_approximate", False)
+        if is_tuple(val):
+            return any(Adjoint._tile_type_probe_has_approximate_tile(t) for t in val.types)
+        if isinstance(val, tuple):
+            return any(Adjoint._tile_type_probe_has_approximate_tile(v) for v in val)
+        return False
+
+    def _tile_probe_const_int(adj, node):
+        if isinstance(node, (ast.Constant, ast.Name, ast.Attribute)) or (
+            isinstance(node, ast.UnaryOp)
+            and isinstance(node.op, (ast.UAdd, ast.USub))
+            and isinstance(node.operand, ast.Constant)
+        ):
+            val = adj._tile_type_probe_value(node)
+            if isinstance(val, Var) and val.constant is not None:
+                raw = val.constant
+                if type(raw) in warp._src.types.scalar_types:
+                    raw = raw.value
+                if isinstance(raw, builtins.int) and not isinstance(raw, builtins.bool):
+                    return int(raw)
+
+        return None
+
     def _tile_resolve_call_for_type_probe(adj, node):
         if hasattr(node.func, "warp_func"):
             return node.func.warp_func, {}
+
+        if isinstance(node.func, ast.Name) and node.func.id in adj.symbols:
+            symbol = adj.symbols[node.func.id]
+            if isinstance(symbol, warp._src.context.Function):
+                return symbol, {}
+            return None, {}
 
         func, path = adj.resolve_static_expression(node.func, eval_types=False)
         if func is None:
@@ -5564,59 +5605,79 @@ class Adjoint:
         if any(x is None for x in kwargs.values()):
             return None
 
+        # Avoid instantiating a generic user overload with an approximate probed
+        # tile shape (e.g. from unresolved slice bounds), which would pollute
+        # user_overloads or build a different specialization than the real call.
+        if (
+            not func.is_builtin()
+            and getattr(func, "user_templates", None)
+            and any(adj._tile_type_probe_has_approximate_tile(v) for v in (*args, *kwargs.values()))
+        ):
+            return None
+
         try:
             func, bound_args, _ = adj.resolve_call(func, args, kwargs, type_args)
         except Exception:
             return None
 
-        if not func.is_builtin() and func.value_func is None:
-            try:
-                probe_adj = Adjoint(
-                    func.func,
-                    overload_annotations=func.input_types,
-                    is_user_function=True,
-                    skip_forward_codegen=func.adj.skip_forward_codegen,
-                    skip_reverse_codegen=func.adj.skip_reverse_codegen,
-                    custom_reverse_mode=func.adj.custom_reverse_mode,
-                    custom_reverse_num_input_args=func.adj.custom_reverse_num_input_args,
-                    transformers=func.adj.transformers,
-                    source=func.adj.source,
-                )
-                probe_adj.used_by_backward_kernel = func.adj.used_by_backward_kernel
-                probe_adj.force_adjoint_codegen = func.adj.force_adjoint_codegen
-                probe_adj.build(None, adj.builder_options)
-            except Exception:
-                return None
+        if not func.is_builtin():
+            already_built = (
+                func in adj.builder.functions if adj.builder is not None else func in adj._standalone_built_functions
+            )
+            needs_build = func.value_func is None or (not already_built and "return" not in func.adj.arg_types)
+            if needs_build:
+                if func.adj is adj or getattr(func.adj, "builder", None) is not None:
+                    return None
+                prev_used_by_backward = func.adj.used_by_backward_kernel
+                prev_force_adjoint = func.adj.force_adjoint_codegen
+                try:
+                    if adj.used_by_backward_kernel:
+                        func.adj.used_by_backward_kernel = True
+                    if adj.force_adjoint_codegen:
+                        func.adj.force_adjoint_codegen = True
 
-            if probe_adj.return_var is None or len(probe_adj.return_var) == 0:
-                return None
-            if len(probe_adj.return_var) == 1:
-                return_type = probe_adj.return_var[0].type
-            else:
-                return_type = [v.type for v in probe_adj.return_var]
-        else:
-            if func.value_func is None:
-                return None
+                    # Build the concrete callee for the current module/build so the
+                    # actual call reuses it instead of rebuilding and re-evaluating
+                    # deferred wp.static() expressions a second time.
+                    if adj.builder is not None:
+                        if func not in adj.builder.functions:
+                            adj.builder.build_function(func)
+                    elif func not in adj._standalone_built_functions:
+                        func.build(None, adj.builder_options)
+                        adj._standalone_built_functions.add(func)
+                except Exception:
+                    func.adj.used_by_backward_kernel = prev_used_by_backward
+                    func.adj.force_adjoint_codegen = prev_force_adjoint
+                    return None
 
-            bound_arg_types = {k: get_arg_type(v) for k, v in bound_args.items()}
-            bound_arg_values = {k: get_arg_value(v) for k, v in bound_args.items()}
+        if func.value_func is None:
+            return None
 
-            try:
-                return_type = func.value_func(
-                    {k: strip_reference(v) for k, v in bound_arg_types.items()},
-                    bound_arg_values,
-                )
-            except Exception:
-                return None
+        bound_arg_types = {k: get_arg_type(v) for k, v in bound_args.items()}
+        bound_arg_values = {k: get_arg_value(v) for k, v in bound_args.items()}
+
+        try:
+            return_type = func.value_func(
+                {k: strip_reference(v) for k, v in bound_arg_types.items()},
+                bound_arg_values,
+            )
+        except Exception:
+            return None
+
+        if isinstance(return_type, Var):
+            return_type = return_type.type
 
         if get_origin(return_type) is tuple:
             types = get_args(return_type)
-            return warp._src.types.tuple_t(types=types, values=(None,) * len(types))
+            return warp._src.types.tuple_t(
+                types=tuple(adj._tile_type_probe_copy_type(t) for t in types),
+                values=(None,) * len(types),
+            )
 
         if isinstance(return_type, Sequence):
             return None
 
-        return strip_reference(return_type)
+        return adj._tile_type_probe_copy_type(strip_reference(return_type))
 
     def _tile_operator_type_probe(adj, op_name, args):
         func = warp._src.context.builtin_functions[op_name]
@@ -5650,31 +5711,81 @@ class Adjoint:
         if not isinstance(target_shape, (tuple, list)):
             return None
 
+        target_strides = (
+            target_type.strides
+            if isinstance(target_type.strides, (tuple, list)) and len(target_type.strides) == len(target_shape)
+            else None
+        )
+
         if isinstance(node.slice, ast.Tuple):
             index_nodes = node.slice.elts
         else:
             index_nodes = [node.slice]
 
         result_shape = []
+        result_strides = [] if target_strides is not None else None
+        has_index_tile = False
+        approximate = getattr(target_type, "_tile_probe_approximate", False)
 
         for dim, index_node in enumerate(index_nodes):
             if dim >= len(target_shape):
                 return None
             if isinstance(index_node, ast.Slice):
-                result_shape.append(1)
+                start = None if index_node.lower is None else adj._tile_probe_const_int(index_node.lower)
+                stop = None if index_node.upper is None else adj._tile_probe_const_int(index_node.upper)
+                step = None if index_node.step is None else adj._tile_probe_const_int(index_node.step)
+                bounds_resolved = (
+                    isinstance(target_shape[dim], builtins.int)
+                    and (index_node.lower is None or start is not None)
+                    and (index_node.upper is None or stop is not None)
+                    and (index_node.step is None or step is not None)
+                )
+                if bounds_resolved:
+                    if step == 0:
+                        return None
+                    s_start, s_stop, s_step = slice(start, stop, step).indices(target_shape[dim])
+                    length = len(range(s_start, s_stop, s_step))
+                    if length == 0:
+                        return None
+                    result_shape.append(length)
+                    if result_strides is not None:
+                        result_strides.append(target_strides[dim] * s_step)
+                else:
+                    result_shape.append(1)
+                    result_strides = None
+                    approximate = True
                 continue
 
             index_type = adj._tile_type_probe(index_node)
             if index_type is not None and is_tile(index_type):
+                has_index_tile = True
+                if getattr(index_type, "_tile_probe_approximate", False):
+                    approximate = True
                 index_shape = index_type.shape if isinstance(index_type.shape, (tuple, list)) else (1,)
                 if len(index_shape) != 1:
                     return None
                 result_shape.append(index_shape[0])
+                result_strides = None
 
         result_shape.extend(target_shape[len(index_nodes) :])
+        if result_strides is not None:
+            result_strides.extend(target_strides[len(index_nodes) :])
 
         if result_shape:
-            return tile(dtype=target_type.dtype, shape=tuple(result_shape), storage=target_type.storage)
+            if has_index_tile:
+                result_tile = tile(dtype=target_type.dtype, shape=tuple(result_shape), storage="register")
+            else:
+                result_tile = tile(
+                    dtype=target_type.dtype,
+                    shape=tuple(result_shape),
+                    strides=tuple(result_strides) if result_strides is not None else None,
+                    layout=target_type.layout,
+                    storage="shared",
+                    owner=False,
+                )
+            if approximate:
+                result_tile._tile_probe_approximate = True
+            return result_tile
         return target_type.dtype
 
     def _tile_type_probe(adj, node):
@@ -5719,10 +5830,10 @@ class Adjoint:
         re-indexes -- a slice or a 1D integer index tile -- rather than collapsing
         the tile to a scalar/element.
 
-        Side-effect-free: type probing uses already-bound symbols, static
-        references, and function overload metadata only. It does not evaluate
-        index nodes or emit code, so the accepted path still evaluates each
-        index expression exactly once.
+        Does not evaluate index nodes or emit code in the caller. Concrete user
+        callees whose return type must be inferred are built once for the
+        current module/build and reused by the actual call, so each index
+        expression and deferred ``wp.static()`` helper runs once.
         """
         for n in group:
             if isinstance(n, ast.Slice):
