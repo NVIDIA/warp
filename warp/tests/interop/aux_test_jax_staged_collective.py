@@ -98,8 +98,16 @@ class StagedCollectiveTest(unittest.TestCase):
         before_evictions = 32
         after_evictions = 32
 
+        first_device = wp.device_from_jax(devices[0])
+        scratch = []
+
+        def capture_increment(values: wp.array1d[wp.float32], output: wp.array1d[wp.float32]):
+            if values.device == first_device:
+                scratch.clear()
+            launch_increment(values, output)
+
         callback = wp.jax_callable(
-            launch_increment,
+            capture_increment,
             num_outputs=1,
             output_dims={"output": (width,)},
             graph_mode=wp.JaxCallableGraphMode.WARP,
@@ -129,6 +137,11 @@ class StagedCollectiveTest(unittest.TestCase):
         first = jnp.zeros((2, width), dtype=jnp.float32)
         second = jnp.zeros((2, width), dtype=jnp.float32)
         for iteration in range(1, 9):
+            # After warmup, GPU 0 can start capture behind the mean before GPU 1
+            # reaches it. The deferred cudaFree must run outside the callback lock.
+            if iteration == 2:
+                with wp.ScopedMempool(first_device, enable=False):
+                    scratch.append(wp.empty(1024, device=first_device))
             faulthandler.dump_traceback_later(60, exit=True)
             try:
                 first, second = run(first, second)
@@ -136,6 +149,7 @@ class StagedCollectiveTest(unittest.TestCase):
                 second.block_until_ready()
             finally:
                 faulthandler.cancel_dump_traceback_later()
+            self.assertFalse(scratch)
             expected = iteration * (before_evictions // 2 + after_evictions)
             np.testing.assert_array_equal(np.asarray(first), expected)
             np.testing.assert_array_equal(np.asarray(second), expected)

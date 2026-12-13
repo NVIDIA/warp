@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import ctypes
 import inspect
 import operator
@@ -92,6 +93,22 @@ def _register_ffi_targets(name, callback):
         callback_funcs[platform] = callback_func
 
     return callback_funcs
+
+
+@contextlib.contextmanager
+def _locked_graph_setup(ordinal):
+    # Capture cleanup can call cudaFree and wait for a peer that needs the same lock.
+    core = wp._src.context.runtime.core
+    context = None
+    try:
+        with _FFI_CALLBACK_LOCK:
+            device = wp.get_cuda_device(ordinal)
+            context = device.context
+            core.wp_cuda_context_set_defer_releases(context, True)
+            yield device
+    finally:
+        if context is not None:
+            core.wp_cuda_context_set_defer_releases(context, False)
 
 
 def _buffer_shape(buffer):
@@ -1120,8 +1137,7 @@ class FfiCallable:
 
             cache_miss = capture is None
             if cache_miss:
-                with _FFI_CALLBACK_LOCK:
-                    device = wp.get_cuda_device(ordinal)
+                with _locked_graph_setup(ordinal) as device:
                     _load_ffi_module(wp.get_module(self.func.__module__), device)
                     arg_list = self._build_arg_list(inputs, outputs, call_desc, device)
                     with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
@@ -1152,8 +1168,7 @@ class FfiCallable:
         del capture
 
     def _prepare_staged_capture(self, ordinal, cuda_stream, call_desc, desc, inputs, outputs):
-        with _FFI_CALLBACK_LOCK:
-            device = wp.get_cuda_device(ordinal)
+        with _locked_graph_setup(ordinal) as device:
             _load_ffi_module(wp.get_module(self.func.__module__), device)
             args = self._build_arg_list(inputs, outputs, call_desc, device)
             with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
@@ -1162,7 +1177,7 @@ class FfiCallable:
                     return self._capture_staged(device, cuda_stream, args, desc)
 
         self._copy_initial_staging(device, cuda_stream, initial_copies)
-        with _FFI_CALLBACK_LOCK:
+        with _locked_graph_setup(ordinal) as device:
             with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
                 return self._capture_staged(device, cuda_stream, args, desc)
 

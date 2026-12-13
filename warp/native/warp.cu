@@ -240,6 +240,8 @@ struct ReleaseInfo {
 };
 static std::vector<ReleaseInfo> g_deferred_releases;
 static std::atomic<size_t> g_deferred_releases_count { 0 };
+// A thread holding a shared callback lock must not wait for a peer to reach a collective.
+static thread_local bool g_defer_releases = false;
 // Garbage collection can release resources from any Python thread.
 static std::mutex g_deferred_releases_mutex;
 // An external capture keeps restricting CUDA releases after Warp detaches from it.
@@ -477,6 +479,9 @@ static bool conflicts_with_context_capture(ReleaseKind kind)
 // any active capture (including legacy-stream or pinned frees) still defer.
 static bool should_defer_release_locked(std::thread::id caller_thread, ReleaseKind kind)
 {
+    if (g_defer_releases)
+        return true;
+
     const bool context_sensitive = conflicts_with_context_capture(kind);
     for (const auto& capture_iter : g_captures) {
         const CaptureInfo* capture = capture_iter.second;
@@ -691,7 +696,8 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
 
 static bool has_releases_outside_capture()
 {
-    return (g_deferred_releases_count.load(std::memory_order_acquire) != 0
+    return !g_defer_releases
+        && (g_deferred_releases_count.load(std::memory_order_acquire) != 0
             || g_deferred_graph_destroy_count.load(std::memory_order_acquire) != 0)
         && g_capture_count.load(std::memory_order_acquire) == 0;
 }
@@ -701,7 +707,9 @@ static bool is_stream_ordered_free(ReleaseKind kind)
     return kind == ReleaseKind::DeviceFreeAsync || kind == ReleaseKind::DeviceFreeAsyncUnmapped;
 }
 
-enum class ReleaseScope { All, PoolFrees, PoolFreesAndGraphExecs };
+// Only synchronous allocations can reclaim cudaFree entries without adding a
+// device-wide wait to a stream synchronization or an asynchronous allocation.
+enum class ReleaseScope { All, PoolFrees, PoolFreesAndGraphExecs, DeviceFrees };
 
 static int release_deferred(void* context, int device_ordinal, ReleaseScope scope)
 {
@@ -717,7 +725,8 @@ static int release_deferred(void* context, int device_ordinal, ReleaseScope scop
             const bool matches_target = !context || !info.context || info.context == context
                 || (device_ordinal >= 0 && info.device_ordinal == device_ordinal);
             const bool matches_scope = scope == ReleaseScope::All || is_stream_ordered_free(info.kind)
-                || (scope == ReleaseScope::PoolFreesAndGraphExecs && info.kind == ReleaseKind::GraphExec);
+                || (scope == ReleaseScope::PoolFreesAndGraphExecs && info.kind == ReleaseKind::GraphExec)
+                || (scope == ReleaseScope::DeviceFrees && info.kind == ReleaseKind::DeviceFree);
             if (matches_target && matches_scope)
                 pending.push_back(info);
             else
@@ -853,16 +862,37 @@ static int process_deferred_graph_destroy_callbacks(void* context, int device_or
 
 static int run_deferred_actions(void* context = NULL, int device_ordinal = -1)
 {
+    if (g_defer_releases)
+        return 0;
+
     int num_actions = 0;
     num_actions += release_deferred(context, device_ordinal, ReleaseScope::All);
     num_actions += process_deferred_graph_destroy_callbacks(context, device_ordinal, false);
     return num_actions;
 }
 
+void wp_cuda_context_set_defer_releases(void* context, bool defer)
+{
+    g_defer_releases = defer;
+    if (!defer && has_releases_outside_capture()) {
+        if (!context)
+            context = get_current_context();
+        if (context)
+            run_deferred_actions(context, wp_cuda_context_get_device_ordinal(context));
+    }
+}
+
 // A graph can own both peer allocations and synchronous frees. Queue its
 // resources first so the same context and release filters apply to all of them.
-static void reclaim_pool_allocations(void* context, ReleaseScope scope)
+static void reclaim_allocations(void* context, ReleaseScope scope)
 {
+    if (!has_releases_outside_capture())
+        return;
+    if (!context)
+        context = get_current_context();
+    if (!context)
+        return;
+
     if (g_deferred_graph_destroy_count.load(std::memory_order_acquire) != 0)
         process_deferred_graph_destroy_callbacks(context, -1, true);
     release_deferred(context, -1, scope);
@@ -978,6 +1008,7 @@ void free_device_on_stream(void* context, void* ptr, void* stream)
 void* wp_alloc_device_default(void* context, size_t s, const char* tag)
 {
     ContextGuard guard(context);
+    reclaim_allocations(context, ReleaseScope::DeviceFrees);
 
     void* ptr = NULL;
     if (!check_cuda(cudaMalloc(&ptr, s)))
@@ -1058,11 +1089,8 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
 
     // A nested capture can miss both drain points while another GPU is capturing.
     // Reclaim this context's pool allocations before requesting more memory.
-    if (!capture_id && has_releases_outside_capture()) {
-        void* alloc_context = context ? context : get_current_context();
-        if (alloc_context)
-            reclaim_pool_allocations(alloc_context, ReleaseScope::PoolFrees);
-    }
+    if (!capture_id)
+        reclaim_allocations(context, ReleaseScope::PoolFrees);
 
     CaptureInfo* capture = capture_id ? find_capture_info(capture_id) : NULL;
     bool conditional_body = capture && capture->id != capture_id;
@@ -1161,6 +1189,7 @@ void* wp_alloc_device_managed(void* context, size_t s, const char* tag)
     if (!device_info->managed_memory)
         return NULL;
 
+    reclaim_allocations(context, ReleaseScope::DeviceFrees);
     void* ptr = NULL;
 
     if (!check_cuda(cudaMallocManaged(&ptr, s, cudaMemAttachGlobal))) {
@@ -3762,7 +3791,7 @@ bool wp_cuda_stream_synchronize(void* stream)
     if (has_releases_outside_capture()) {
         CUcontext context = stream ? get_stream_context(stream) : get_current_context();
         if (context)
-            reclaim_pool_allocations(context, ReleaseScope::PoolFreesAndGraphExecs);
+            reclaim_allocations(context, ReleaseScope::PoolFreesAndGraphExecs);
     }
     return check_cu(cuStreamSynchronize_f(static_cast<CUstream>(stream)));
 }

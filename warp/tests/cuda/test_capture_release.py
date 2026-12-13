@@ -450,7 +450,12 @@ def test_peer_device_deferred_release_not_drained_by_other_gpu_capture_end(test,
             test.assertFalse(worker.is_alive())
             test.assertEqual(worker_errors, [])
 
-        # GPU 0's capture end must not drain GPU 1's deferred release (avoids blocking on a peer GPU).
+        # Wait for any submitted frees without draining Warp's queue on GPU 1.
+        driver = _load_cuda_driver()
+        if driver is None:
+            test.skipTest("CUDA driver library not found")
+        with wp.ScopedDevice(dev1):
+            test.assertEqual(driver.cuCtxSynchronize(), 0)
         test.assertGreaterEqual(wp.get_mempool_used_mem_current(dev1), baseline_dev1)
 
         # GPU 1 drains its own deferred release on synchronize.
@@ -459,6 +464,28 @@ def test_peer_device_deferred_release_not_drained_by_other_gpu_capture_end(test,
         del capture
     finally:
         wp.set_mempool_enabled(dev1, prev_dev1_mempool)
+
+
+def test_peer_capture_reclaims_device_free_on_allocation(test, device):
+    """A peer capture can defer a non-pool free until the next allocation on its owner."""
+    devices = get_selected_cuda_test_devices()
+    if len(devices) < 2:
+        test.skipTest("Requires two CUDA devices")
+    peer = devices[1]
+    memory_kind = wp._src.context.runtime.core.wp_cuda_pointer_get_memory_kind
+    dst = wp.ones(4, device=peer)
+    with wp.ScopedMempool(device, enable=False):
+        scratch = wp.empty(4 * 1024 * 1024, dtype=wp.uint8, device=device)
+        ptr = scratch.ptr
+        with wp.ScopedCapture(peer, force_module_load=False):
+            dst.zero_()
+            del scratch
+
+        test.assertEqual(memory_kind(device.context, ptr), wp.MemoryKind.CUDA_DEVICE)
+        replacement = wp.empty(4, dtype=wp.uint8, device=device)
+        # CUDA may immediately reuse the address of the released buffer.
+        if replacement.ptr != ptr:
+            test.assertEqual(memory_kind(device.context, ptr), wp.MemoryKind.UNKNOWN)
 
 
 def test_other_thread_leaves_captured_allocation_to_graph(test, device):
@@ -617,6 +644,12 @@ add_function_test(
     "test_other_thread_leaves_captured_allocation_to_graph",
     test_other_thread_leaves_captured_allocation_to_graph,
     devices=mempool_devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_peer_capture_reclaims_device_free_on_allocation",
+    test_peer_capture_reclaims_device_free_on_allocation,
+    devices=devices[:1],
 )
 add_function_test(
     TestCaptureRelease,

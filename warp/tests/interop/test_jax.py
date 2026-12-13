@@ -3763,6 +3763,7 @@ class TestJax(unittest.TestCase):
                     cb._run_staged_internal(
                         mock.Mock(ordinal=0), call_desc, *make_buffers(0x3000, 0x1500, 0x4000), 0xA0
                     )
+                    self.assertIsNone(getattr(active_context, "ctx", None))
                 except Exception as exc:
                     errors.append(exc)
 
