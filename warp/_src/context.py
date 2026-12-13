@@ -9570,8 +9570,26 @@ class Runtime:
         target_context = device.context
         target_ordinal = device.ordinal
 
-        if not device.is_primary and device.captures:
-            raise RuntimeError(f"Cannot unmap device {device} while graph capture is active")
+        if not device.is_primary:
+            if device.captures:
+                raise RuntimeError(f"Cannot unmap device {device} while graph capture is active")
+
+            # A custom deleter can require the original CUDA context. Warp
+            # cannot transfer its allocations to the primary device.
+            with self._external_captures_lock:
+                live = (buffer for _, buffers in self._external_captures.values() for buffer in buffers)
+                retired = self._retired_external_resources.get(target_context, ())
+                if any(
+                    isinstance(buffer, warp.array)
+                    and buffer.device is device
+                    and buffer.deleter is not None
+                    and type(getattr(buffer, "_allocator", None)) not in (CudaDefaultAllocator, CudaMempoolAllocator)
+                    for buffer in itertools.chain(live, retired)
+                ):
+                    raise RuntimeError(
+                        f"Cannot unmap device {device} while external captures retain custom allocator buffers. "
+                        "Destroy the external graphs and their executables, then synchronize the device before unmapping."
+                    )
 
         self._drain_external_captures(target_context, unmapping=True)
         if not device.is_primary:
@@ -9848,6 +9866,10 @@ def unmap_cuda_device(alias: str) -> None:
     """Remove a CUDA device with the given alias.
 
     End any active Warp capture on a custom context before unmapping it.
+    If an external graph uses deterministic scratch buffers from a custom
+    allocator, destroy the graph and its executables and synchronize the
+    device first so the allocator can free the buffers on the original context.
+
     Warp releases its stream registrations during unmapping. The owner of
     the context can then destroy it. CUDA reclaims any context-owned handles
     still in use by an external graph when the context is destroyed.
