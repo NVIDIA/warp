@@ -1604,13 +1604,18 @@ def test_ffi_jax_callable_multiple_external_captures_retain_modules(test, device
 
             # Drain the token during another capture. Its module must not end up
             # on a native release queue that a peer's first capture can drain.
-            with wp.ScopedDevice(device):
-                stream = wp.get_stream(device)
+            peer = next((d for d in pmap_warp_devices if d != device and d in jax_cuda_candidate_devices), None)
+            with wp.ScopedDevice(peer or device):
+                stream = wp.get_stream(peer or device)
                 empty_graph = ctypes.c_void_p()
-                test.assertEqual(cuda_driver.cuStreamBeginCapture_v2(stream.cuda_stream, 1), 0)
+                test.assertEqual(cuda_driver.cuStreamBeginCapture_v2(stream.cuda_stream, 2), 0)
                 try:
                     with wp.ScopedCapture(stream=stream, external=True, force_module_load=False):
                         pass
+                    # Warp has detached, but the peer's driver capture still prevents module unloads.
+                    if peer is not None:
+                        retained_arrays.append(jax.block_until_ready(replay(x)))
+                        test.assertIsNotNone(exec1_ref())
                 finally:
                     result = cuda_driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(empty_graph))
                     if empty_graph:
@@ -1619,11 +1624,9 @@ def test_ffi_jax_callable_multiple_external_captures_retain_modules(test, device
             test.assertIsNotNone(exec1_ref())
 
             # Only a callback on the owning GPU can retire the module.
-            for peer in pmap_warp_devices:
-                if peer != device and peer in jax_cuda_candidate_devices:
-                    jax.block_until_ready(replay(jax.device_put(val1, wp.device_to_jax(peer))))
-                    test.assertIsNotNone(exec1_ref())
-                    break
+            if peer is not None:
+                jax.block_until_ready(replay(jax.device_put(val1, wp.device_to_jax(peer))))
+                test.assertIsNotNone(exec1_ref())
 
             jax.block_until_ready(replay(x))
             test.assertIsNone(exec1_ref())

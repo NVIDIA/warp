@@ -96,8 +96,16 @@ def test_external_capture_releases_deterministic_buffers(test, device):
     driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
     driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     driver.cuGraphDestroy.argtypes = [ctypes.c_void_p]
+    _check_external_capture_buffers(test, driver, device, device)
+    peer = next((d for d in cuda_devices if d.ordinal != device.ordinal), None)
+    if peer is not None:
+        _check_external_capture_buffers(test, driver, device, peer)
+
+
+def _check_external_capture_buffers(test, driver, device, root):
     with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
         stream = wp.get_stream(device)
+        root_stream = wp.get_stream(root)
         n = 1 << 16
         data = wp.ones(n, dtype=wp.float32, device=device)
         indices = wp.zeros(n, dtype=wp.int32, device=device)
@@ -113,16 +121,21 @@ def test_external_capture_releases_deterministic_buffers(test, device):
         samples = []
         for _ in range(4):
             graph = ctypes.c_void_p()
-            test.assertEqual(driver.cuStreamBeginCapture_v2(stream.cuda_stream, 1), 0)
-            try:
-                with wp.ScopedCapture(stream=stream, external=True, force_module_load=False):
-                    launch()
-            finally:
-                result = driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(graph))
-                pending = core.wp_cuda_pop_destroyed_external_captures(None, 0)
-                if graph:
-                    test.assertEqual(driver.cuGraphDestroy(graph), 0)
-                test.assertEqual(result, 0)
+            with wp.ScopedDevice(root):
+                test.assertEqual(driver.cuStreamBeginCapture_v2(root_stream.cuda_stream, 1), 0)
+                try:
+                    with wp.ScopedCapture(stream=root_stream, external=True, force_module_load=False):
+                        if root != device:
+                            stream.wait_stream(root_stream)
+                        launch()
+                        if root != device:
+                            root_stream.wait_stream(stream)
+                finally:
+                    result = driver.cuStreamEndCapture(root_stream.cuda_stream, ctypes.byref(graph))
+                    pending = core.wp_cuda_pop_destroyed_external_captures(None, 0)
+                    if graph:
+                        test.assertEqual(driver.cuGraphDestroy(graph), 0)
+                    test.assertEqual(result, 0)
 
             deadline = time.monotonic() + 10.0
             while core.wp_cuda_pop_destroyed_external_captures(None, 0) <= pending:

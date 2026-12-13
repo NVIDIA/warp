@@ -8575,6 +8575,8 @@ class Runtime:
             ]
             self.core.wp_cuda_graph_end_capture.restype = ctypes.c_bool
 
+            self.core.wp_cuda_has_active_capture.argtypes = []
+            self.core.wp_cuda_has_active_capture.restype = ctypes.c_bool
             self.core.wp_cuda_graph_retain_external_capture.argtypes = [
                 ctypes.c_void_p,
                 ctypes.c_void_p,
@@ -9296,7 +9298,7 @@ class Runtime:
             # Only private pool buffers can be freed on their allocation stream
             # during another capture. Module unloads can synchronize the GPU.
             queues = [self._retired_external_pool_buffers]
-            if release_modules and not self.captures:
+            if release_modules and self._retired_external_resources and not self.core.wp_cuda_has_active_capture():
                 queues.append(self._retired_external_resources)
             for queue in queues:
                 if context is None:
@@ -14068,7 +14070,10 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
     if graph._is_external:
         # The enclosing CUDA capture is still active. Keep modules and other
         # resources that require a noncapturing context until the next safe drain.
-        runtime._release_destroyed_external_captures(device.context, release_modules=False)
+        contexts = {device.context}
+        contexts.update(buffer.device.context for buffer in graph._deterministic_buffer_refs)
+        for context in contexts:
+            runtime._release_destroyed_external_captures(context, release_modules=False)
 
     _unregister_capture(device, stream, graph)
 

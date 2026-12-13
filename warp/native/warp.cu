@@ -455,6 +455,11 @@ static bool has_detached_external_capture(CUcontext context = nullptr)
     return false;
 }
 
+bool wp_cuda_has_active_capture()
+{
+    return g_capture_count.load(std::memory_order_acquire) != 0 || has_detached_external_capture();
+}
+
 static inline bool is_context_capturing(CUcontext context)
 {
     for (const auto& capture_iter : g_captures) {
@@ -623,7 +628,7 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
         return true;
 
     // Conservative: the release may only be unsafe for some captures, depending on device and mode.
-    if (g_capture_count.load(std::memory_order_acquire) != 0 || has_detached_external_capture()) {
+    if (wp_cuda_has_active_capture()) {
         defer_release(kind, context, handle);
         return true;
     }
@@ -634,8 +639,12 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
 
 static int release_deferred(void* context = NULL)
 {
-    if (g_capture_count.load(std::memory_order_acquire) != 0 || has_detached_external_capture())
+    if (wp_cuda_has_active_capture())
         return 0;
+
+    // Another capture can start between Python dropping its last reference
+    // and the native unload. Never unload a peer module at capture end.
+    void* module_context = context ? context : get_current_context();
 
     // release outside the lock, since frees can block on device synchronization
     std::vector<ReleaseInfo> pending;
@@ -643,7 +652,8 @@ static int release_deferred(void* context = NULL)
         std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
         std::vector<ReleaseInfo> kept;
         for (const ReleaseInfo& info : g_deferred_releases) {
-            if (!context || !info.context || info.context == context)
+            void* target = info.kind == ReleaseKind::Module ? module_context : context;
+            if (!target || !info.context || info.context == target)
                 pending.push_back(info);
             else
                 kept.push_back(info);
@@ -849,8 +859,8 @@ void free_device_on_stream(void* context, void* ptr, void* stream)
 
     // Preserve graph-aware cleanup. Check the legacy stream first: querying its capture
     // status during a blocking-stream capture is invalid.
-    if ((is_legacy_stream && (g_capture_count.load(std::memory_order_acquire) != 0 || has_detached_external_capture()))
-        || g_graph_allocs.find(ptr) != g_graph_allocs.end() || wp_cuda_stream_is_capturing(stream)) {
+    if ((is_legacy_stream && wp_cuda_has_active_capture()) || g_graph_allocs.find(ptr) != g_graph_allocs.end()
+        || wp_cuda_stream_is_capturing(stream)) {
         wp_free_device_async(context, ptr);
         return;
     }
@@ -3712,7 +3722,7 @@ bool wp_cuda_graph_begin_capture(void* context, void* stream, int external, int 
             wp::set_error_string("Warp error: stream is not capturing");
             return false;
         }
-        if (g_captures.find(get_capture_id(cuda_stream)) != g_captures.end()) {
+        if (find_capture_info(get_capture_id(cuda_stream))) {
             wp::set_error_string("Warp error: this CUDA capture is already registered with Warp");
             return false;
         }

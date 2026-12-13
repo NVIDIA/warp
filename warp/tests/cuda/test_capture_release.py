@@ -209,6 +209,24 @@ def test_external_failed_capture_reclaims_callback_backing(test, device):
         test.assertLessEqual(wp.get_mempool_used_mem_current(device), baseline)
 
 
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_duplicate_capture_inside_conditional(test, device):
+    """A conditional body belongs to its parent capture even though it has a different capture ID."""
+    with wp.ScopedDevice(device):
+        condition = wp.ones(1, dtype=wp.int32, device=device)
+        value = wp.ones(1, device=device)
+
+        def body():
+            with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, "already registered with Warp"):
+                wp.capture_begin(device, external=True, force_module_load=False)
+            value.zero_()
+
+        with wp.ScopedCapture(device, force_module_load=False) as capture:
+            wp.capture_if(condition, on_true=body)
+        wp.capture_launch(capture.graph)
+        test.assertEqual(value.numpy()[0], 0.0)
+
+
 def test_release_other_device_during_capture_keeps_current_device(test, device):
     """Releasing another device's resources during capture must not change the current device."""
     other = _SecondaryContext(device)
@@ -355,6 +373,12 @@ add_function_test(
     "test_invalid_free_during_capture_reports_error",
     test_invalid_free_during_capture_reports_error,
     devices=mempool_devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_duplicate_capture_inside_conditional",
+    test_duplicate_capture_inside_conditional,
+    devices=devices,
 )
 add_function_test(
     TestCaptureRelease,
