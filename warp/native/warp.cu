@@ -691,7 +691,8 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
 
 static bool has_releases_outside_capture()
 {
-    return g_deferred_releases_count.load(std::memory_order_acquire) != 0
+    return (g_deferred_releases_count.load(std::memory_order_acquire) != 0
+            || g_deferred_graph_destroy_count.load(std::memory_order_acquire) != 0)
         && g_capture_count.load(std::memory_order_acquire) == 0;
 }
 
@@ -700,7 +701,9 @@ static bool is_stream_ordered_free(ReleaseKind kind)
     return kind == ReleaseKind::DeviceFreeAsync || kind == ReleaseKind::DeviceFreeAsyncUnmapped;
 }
 
-static int release_deferred(void* context = NULL, int device_ordinal = -1, bool mempool_only = false)
+enum class ReleaseScope { All, PoolFrees, PoolFreesAndGraphExecs };
+
+static int release_deferred(void* context, int device_ordinal, ReleaseScope scope)
 {
     // release outside the lock, since frees can block on device synchronization
     std::vector<ReleaseInfo> pending;
@@ -713,7 +716,9 @@ static int release_deferred(void* context = NULL, int device_ordinal = -1, bool 
         for (const ReleaseInfo& info : g_deferred_releases) {
             const bool matches_target = !context || !info.context || info.context == context
                 || (device_ordinal >= 0 && info.device_ordinal == device_ordinal);
-            if (matches_target && (!mempool_only || is_stream_ordered_free(info.kind)))
+            const bool matches_scope = scope == ReleaseScope::All || is_stream_ordered_free(info.kind)
+                || (scope == ReleaseScope::PoolFreesAndGraphExecs && info.kind == ReleaseKind::GraphExec);
+            if (matches_target && matches_scope)
                 pending.push_back(info);
             else
                 kept.push_back(info);
@@ -755,7 +760,7 @@ static void discard_deferred_releases(void* context, void* device_context)
     g_deferred_releases_count.store(g_deferred_releases.size(), std::memory_order_release);
 }
 
-static int process_deferred_graph_destroy_callbacks(void* context = NULL, int device_ordinal = -1)
+static int process_deferred_graph_destroy_callbacks(void* context, int device_ordinal, bool defer_frees)
 {
     std::vector<GraphDestroyCallbackInfo*> pending;
     {
@@ -773,6 +778,13 @@ static int process_deferred_graph_destroy_callbacks(void* context = NULL, int de
         }
         g_deferred_graph_destroy_count.store(g_deferred_graph_destroy_list.size(), std::memory_order_release);
     }
+
+    // Device-scoped drains must leave peer allocations for their owning GPU.
+    const auto should_defer_free = [defer_frees, device_ordinal](void* free_context) {
+        return defer_frees
+            || (device_ordinal >= 0 && free_context
+                && wp_cuda_context_get_device_ordinal(free_context) != device_ordinal);
+    };
 
     for (GraphDestroyCallbackInfo* graph_info : pending) {
         // handle unfreed graph allocations (may have outstanding user references)
@@ -797,10 +809,7 @@ static int process_deferred_graph_destroy_callbacks(void* context = NULL, int de
             if (should_free) {
                 if (g_alloc_tracker.enabled && ptr)
                     g_alloc_tracker.record_free(ptr);
-                // When the drain is device-scoped, keep peer-GPU allocations queued for their
-                // owning device so capture end never submits CUDA work on another GPU.
-                if (device_ordinal >= 0 && free_context
-                    && wp_cuda_context_get_device_ordinal(free_context) != device_ordinal) {
+                if (should_defer_free(free_context)) {
                     defer_release(ReleaseKind::DeviceFreeAsyncUnmapped, free_context, (uint64_t)ptr);
                 } else {
                     // Multi-GPU graphs own allocations of other contexts than their own.
@@ -814,7 +823,7 @@ static int process_deferred_graph_destroy_callbacks(void* context = NULL, int de
         // handle temporary allocations owned by the graph (no user references)
         for (const FreeInfo& tmp_info : graph_info->tmp_allocs) {
             if (tmp_info.context) {
-                if (device_ordinal >= 0 && wp_cuda_context_get_device_ordinal(tmp_info.context) != device_ordinal) {
+                if (should_defer_free(tmp_info.context)) {
                     if (g_alloc_tracker.enabled && tmp_info.ptr)
                         g_alloc_tracker.record_free(tmp_info.ptr);
                     defer_release(
@@ -845,9 +854,18 @@ static int process_deferred_graph_destroy_callbacks(void* context = NULL, int de
 static int run_deferred_actions(void* context = NULL, int device_ordinal = -1)
 {
     int num_actions = 0;
-    num_actions += release_deferred(context, device_ordinal);
-    num_actions += process_deferred_graph_destroy_callbacks(context, device_ordinal);
+    num_actions += release_deferred(context, device_ordinal, ReleaseScope::All);
+    num_actions += process_deferred_graph_destroy_callbacks(context, device_ordinal, false);
     return num_actions;
+}
+
+// A graph can own both peer allocations and synchronous frees. Queue its
+// resources first so the same context and release filters apply to all of them.
+static void reclaim_pool_allocations(void* context, ReleaseScope scope)
+{
+    if (g_deferred_graph_destroy_count.load(std::memory_order_acquire) != 0)
+        process_deferred_graph_destroy_callbacks(context, -1, true);
+    release_deferred(context, -1, scope);
 }
 
 // Callback used when a graph is destroyed.
@@ -1043,7 +1061,7 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
     if (!capture_id && has_releases_outside_capture()) {
         void* alloc_context = context ? context : get_current_context();
         if (alloc_context)
-            release_deferred(alloc_context, -1, true);
+            reclaim_pool_allocations(alloc_context, ReleaseScope::PoolFrees);
     }
 
     CaptureInfo* capture = capture_id ? find_capture_info(capture_id) : NULL;
@@ -3739,12 +3757,12 @@ void* wp_cuda_stream_get_current() { return get_current_stream(); }
 
 bool wp_cuda_stream_synchronize(void* stream)
 {
-    // If allocations also run inside the outer capture, this may be the
-    // first opportunity to submit the owning context's queued pool frees.
+    // Nested captures can defer graph executables and their backing storage.
+    // Destroy executables on their own context, outside the allocation path.
     if (has_releases_outside_capture()) {
         CUcontext context = stream ? get_stream_context(stream) : get_current_context();
         if (context)
-            release_deferred(context, -1, true);
+            reclaim_pool_allocations(context, ReleaseScope::PoolFreesAndGraphExecs);
     }
     return check_cu(cuStreamSynchronize_f(static_cast<CUstream>(stream)));
 }
@@ -3918,9 +3936,7 @@ bool wp_cuda_graph_begin_capture(void* context, void* stream, int external, int 
         }
         // Drain any deferred releases for this device that were skipped while an earlier
         // capture overlapped with another GPU's capture, before opening a new capture.
-        if (g_capture_count.load(std::memory_order_acquire) == 0
-            && (g_deferred_releases_count.load(std::memory_order_acquire) != 0
-                || g_deferred_graph_destroy_count.load(std::memory_order_acquire) != 0)) {
+        if (has_releases_outside_capture()) {
             void* begin_context = context ? context : get_current_context();
             int begin_ordinal = begin_context ? wp_cuda_context_get_device_ordinal(begin_context) : -1;
             run_deferred_actions(begin_context, begin_ordinal);

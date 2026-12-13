@@ -523,6 +523,45 @@ def test_nested_capture_reclaims_mempool_allocations(test, device):
         test.assertLessEqual(used, size)
 
 
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_nested_capture_reclaims_graph_backing(test, device):
+    """Release conditional backing when a nested capture replaces its previous executable."""
+    devices = get_selected_cuda_test_devices_with_mempool()
+    if len(devices) < 2:
+        test.skipTest("Requires two CUDA devices with memory pools")
+
+    peer = devices[1]
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        condition = wp.ones(1, dtype=wp.int32, device=device)
+        outer = wp.zeros(4, device=peer)
+        wp.synchronize_device(device)
+        baseline = wp.get_mempool_used_mem_current(device)
+
+        def allocate():
+            wp.zeros(4 * 1024 * 1024, dtype=wp.uint8, device=device)
+
+        for _ in range(3):
+            with wp.ScopedCapture(peer, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED):
+                outer.zero_()
+                # Rebinding inner releases the previous executable during capture.
+                with wp.ScopedCapture(device, force_module_load=False) as inner:
+                    wp.capture_if(condition, on_true=allocate)
+            wp.capture_launch(inner.graph)
+            wp.synchronize_stream(device)
+        del inner
+
+        # CUDA delivers graph destruction callbacks asynchronously.
+        deadline = time.monotonic() + 10.0
+        while True:
+            wp.synchronize_stream(device)
+            used = wp.get_mempool_used_mem_current(device)
+            if used <= baseline:
+                return
+            if time.monotonic() >= deadline:
+                test.assertLessEqual(used, baseline, "Graph-owned backing was not reclaimed")
+            time.sleep(0.01)
+
+
 class TestCaptureRelease(unittest.TestCase):
     pass
 
@@ -583,6 +622,12 @@ add_function_test(
     TestCaptureRelease,
     "test_nested_capture_reclaims_mempool_allocations",
     test_nested_capture_reclaims_mempool_allocations,
+    devices=mempool_devices[:1],
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_nested_capture_reclaims_graph_backing",
+    test_nested_capture_reclaims_graph_backing,
     devices=mempool_devices[:1],
 )
 add_function_test(
