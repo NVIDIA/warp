@@ -116,11 +116,10 @@ class TestGraph(unittest.TestCase):
             np.testing.assert_array_equal(destinations[0].numpy(), values)
 
             src[0], dst[0] = sources[1].ptr, destinations[1].ptr
-            self.assertTrue(
-                core.wp_cuda_graph_update_memcpy_batch(
-                    dst_device.context, capture.graph.graph_exec, nodes, dst, src, size, kind, 1
+            with dst_device.context_guard:
+                self.assertTrue(
+                    core.wp_cuda_graph_update_memcpy_batch(capture.graph.graph_exec, nodes, dst, src, size, kind, 1)
                 )
-            )
             wp.capture_launch(capture.graph, stream)
             np.testing.assert_array_equal(destinations[1].numpy(), -values)
 
@@ -1689,7 +1688,7 @@ def test_cuda_graph_memcpy_batch_allocation_changes(test, device):
             else:
                 graph_exec = capture.graph.graph_exec
                 with suppress_native_error_output():
-                    updated = core.wp_cuda_graph_update_memcpy_batch(
+                    updated = core.wp_cuda_graph_update_memcpy_batch_with_context(
                         ctx,
                         graph_exec,
                         None,
@@ -1702,7 +1701,7 @@ def test_cuda_graph_memcpy_batch_allocation_changes(test, device):
                 test.assertFalse(updated)
                 test.assertIn("Invalid negative memcpy count", wp._src.context.runtime.get_error_string())
 
-                updated = core.wp_cuda_graph_update_memcpy_batch(
+                updated = core.wp_cuda_graph_update_memcpy_batch_with_context(
                     ctx,
                     graph_exec,
                     None,
@@ -1714,7 +1713,7 @@ def test_cuda_graph_memcpy_batch_allocation_changes(test, device):
                 )
                 test.assertTrue(updated)
 
-                updated = core.wp_cuda_graph_update_memcpy_batch(
+                updated = core.wp_cuda_graph_update_memcpy_batch_with_context(
                     ctx,
                     graph_exec,
                     nodes,

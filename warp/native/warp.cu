@@ -4149,6 +4149,15 @@ bool wp_cuda_graph_update_memcpy(void* graph_exec, void* node, void* dst, void* 
 }
 
 bool wp_cuda_graph_update_memcpy_batch(
+    void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
+)
+{
+    return wp_cuda_graph_update_memcpy_batch_with_context(
+        WP_CURRENT_CONTEXT, graph_exec, nodes, dsts, srcs, sizes, kinds, count
+    );
+}
+
+bool wp_cuda_graph_update_memcpy_batch_with_context(
     void* context, void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
 )
 {

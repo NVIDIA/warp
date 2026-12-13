@@ -1081,7 +1081,7 @@ class FfiCallable:
                                 memcpy_idx += 1
 
                             # update all copy nodes
-                            if not wp._src.context.runtime.core.wp_cuda_graph_update_memcpy_batch(
+                            if not wp._src.context.runtime.core.wp_cuda_graph_update_memcpy_batch_with_context(
                                 context,
                                 graph_exec,
                                 device_desc.memcpy_nodes,
