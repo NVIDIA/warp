@@ -1,0 +1,91 @@
+﻿warp.geometry.closest\_point\_seg\_tri
+======================================
+
+.. currentmodule:: warp.geometry
+
+.. function:: closest_point_seg_tri(p0: vec3f, p1: vec3f, v0: vec3f, v1: vec3f, v2: vec3f)
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: true
+      :differentiable: true
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L248-L319
+
+   Return closest-point coordinates, squared distance and features for a segment and triangle.
+   
+   Overloads accept ``vec3`` or ``vec3d`` points. The query covers segments
+   that pierce the triangle, lie in its plane, or touch its boundary. A
+   degenerate triangle is treated as the union of its edges. When several
+   pairs are equally close, the returned pair depends on the order of the
+   inputs. No geometric tolerance is applied.
+   
+   The closest point on the triangle is
+   ``v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))``. Keep the parentheses
+   when evaluating it: in that grouping it costs the least, less than the
+   ungrouped sum and less than a weighted sum of the three vertices.
+   
+   Next to a triangle vertex, a closest point on an open edge is resolved down
+   to about one unit in the last place of the edge length. Closer to the vertex
+   than that, the query can return the vertex itself. Inputs and intermediate
+   products must be representable in the chosen precision. The query multiplies
+   four input lengths together. In float32, segment or triangle edge lengths
+   below about 1e-10 or above about 1e9 can make those products underflow or
+   overflow, and the returned pair may then not be the closest one; use the
+   ``vec3d`` overload for such inputs.
+   
+   The coordinates and squared distance are differentiable away from feature
+   changes and ties; the integer features are not differentiable. When several
+   pairs are equally close, gradients of the closest-point coordinates and
+   squared distance can depend on which pair the query returns. Gradients of
+   the coordinates are not damped where the segment is nearly parallel to the
+   triangle or to one of its edges, and can be large. Finite forward results do
+   not guarantee finite intermediate products in reverse mode, particularly at
+   extreme scales.
+   
+   :param p0: Segment start.
+   :param p1: Segment end.
+   :param v0: First triangle vertex.
+   :param v1: Second triangle vertex.
+   :param v2: Third triangle vertex.
+   
+   :returns: Tuple ``(t, bary, distance_squared, seg_feature, tri_feature)``. ``t``
+             lies in [0, 1] and gives the closest point on the segment,
+             ``p0 + t * (p1 - p0)``. ``bary`` holds the barycentric weights of
+             ``v1`` and ``v2`` for the closest point on the triangle; they are
+             nonnegative and their sum is at most one up to rounding. The weight of
+             ``v0`` is ``1 - bary[0] - bary[1]``, which need not be exactly zero on
+             the edge opposite ``v0``. ``distance_squared`` is the squared distance
+             between the two points. ``seg_feature`` is the integer
+             :class:`SegmentFeature` of the closest point on the segment:
+             ``VERTEX_0`` where ``t`` is exactly zero, ``VERTEX_1`` where it is
+             exactly one, and ``EDGE`` otherwise. ``tri_feature`` is the integer
+             :class:`TriangleFeature` of the vertex, open edge, or open face that
+             holds the closest point on the triangle.
+   
+   .. rubric:: Example
+   
+   >>> import warp as wp
+   >>> import warp.geometry
+   >>> p0, p1 = wp.vec3(1.0, -1.0, -1.0), wp.vec3(1.0, -1.0, 3.0)
+   >>> v0, v1, v2 = wp.vec3(0.0, 0.0, 0.0), wp.vec3(2.0, 0.0, 0.0), wp.vec3(0.0, 2.0, 0.0)
+   >>> t, bary, distance_squared, seg_feature, tri_feature = wp.geometry.closest_point_seg_tri(p0, p1, v0, v1, v2)
+   >>> t, bary, distance_squared
+   (0.25, vec2f([0.5, 0.0]), 1.0)
+   >>> p0 + t * (p1 - p0)  # closest point on the segment
+   vec3f([1.0, -1.0, 0.0])
+   >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on the triangle
+   vec3f([1.0, 0.0, 0.0])
+   >>> wp.geometry.SegmentFeature(seg_feature), wp.geometry.TriangleFeature(tri_feature)
+   (<SegmentFeature.EDGE: 2>, <TriangleFeature.EDGE_01: 3>)
+   
+
+.. function:: closest_point_seg_tri(p0: vec3d, p1: vec3d, v0: vec3d, v1: vec3d, v2: vec3d)
+   :noindex:
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: true
+      :differentiable: true
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L322-L326
+
+   Double-precision overload of :func:`warp.geometry.closest_point_seg_tri`.

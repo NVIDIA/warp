@@ -1,0 +1,81 @@
+﻿warp.geometry.closest\_point\_point\_tri
+========================================
+
+.. currentmodule:: warp.geometry
+
+.. function:: closest_point_point_tri(p: vec3f, v0: vec3f, v1: vec3f, v2: vec3f)
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: true
+      :differentiable: true
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L455-L526
+
+   Return the closest point on a closed triangle and the triangle feature that holds it.
+   
+   Overloads accept ``vec3`` or ``vec3d`` points. No geometric tolerance is
+   applied. Boundary points select the lower-dimensional feature.
+   Floating-point rounding can change classifications near a boundary.
+   Degenerate triangles are treated as closed edges, with deterministic
+   input-order tie breaking. At a degenerate triangle, different barycentric
+   representations can name different features at the same physical point.
+   
+   The closest point is ``v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))``.
+   Keep the parentheses when evaluating it: in that grouping it costs the
+   least, less than the ungrouped sum and less than a weighted sum of the three
+   vertices.
+   
+   Inputs and intermediate differences and products must be representable in
+   the chosen precision. A query point much farther away than the triangle is
+   large cannot resolve the triangle. Beyond about 1e7 triangle sizes in
+   float32, its offsets to the three vertices agree to within rounding. The
+   returned feature and weights can then name any part of the triangle,
+   including the face, and can differ between devices. The squared distance
+   stays accurate.
+   
+   The coordinates and squared distance are differentiable away from feature
+   changes and ties; the integer feature is not differentiable. Finite forward
+   values do not guarantee finite reverse-mode intermediate values at extreme
+   scales.
+   
+   :param p: Query point.
+   :param v0: First triangle vertex.
+   :param v1: Second triangle vertex.
+   :param v2: Third triangle vertex.
+   
+   :returns: Tuple ``(bary, distance_squared, feature)``. ``bary`` holds the
+             barycentric weights of ``v1`` and ``v2`` for the closest point; they are
+             nonnegative and their sum is at most one up to rounding. The weight of
+             ``v0`` is ``1 - bary[0] - bary[1]``, which need not be exactly zero on
+             the edge opposite ``v0``. ``distance_squared`` is the squared distance
+             from ``p`` to the closest point. ``feature`` is the integer
+             :class:`TriangleFeature` of the vertex, open edge, or open face that
+             holds the closest point. A weight of ``v1`` or ``v2`` is exactly zero
+             where ``feature`` does not involve that vertex; a weight of a vertex
+             that ``feature`` does involve can round to zero.
+   
+   .. rubric:: Example
+   
+   >>> import warp as wp
+   >>> import warp.geometry
+   >>> p = wp.vec3(0.5, 1.0, 2.0)
+   >>> v0, v1, v2 = wp.vec3(0.0, 0.0, 0.0), wp.vec3(2.0, 0.0, 0.0), wp.vec3(0.0, 2.0, 0.0)
+   >>> bary, distance_squared, feature = wp.geometry.closest_point_point_tri(p, v0, v1, v2)
+   >>> bary, distance_squared
+   (vec2f([0.25, 0.5]), 4.0)
+   >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on the triangle
+   vec3f([0.5, 1.0, 0.0])
+   >>> wp.geometry.TriangleFeature(feature)
+   <TriangleFeature.FACE: 6>
+   
+
+.. function:: closest_point_point_tri(p: vec3d, v0: vec3d, v1: vec3d, v2: vec3d)
+   :noindex:
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: true
+      :differentiable: true
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L529-L543
+
+   Double-precision overload of :func:`warp.geometry.closest_point_point_tri`.

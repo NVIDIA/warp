@@ -1,0 +1,24 @@
+﻿warp.geometry.TriangleFeature
+=============================
+
+.. currentmodule:: warp.geometry
+
+.. autoclass:: TriangleFeature
+   
+   
+   
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+   
+      ~TriangleFeature.VERTEX_0
+      ~TriangleFeature.VERTEX_1
+      ~TriangleFeature.VERTEX_2
+      ~TriangleFeature.EDGE_01
+      ~TriangleFeature.EDGE_02
+      ~TriangleFeature.EDGE_12
+      ~TriangleFeature.FACE
+   
+   

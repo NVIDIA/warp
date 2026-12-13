@@ -1,0 +1,76 @@
+﻿warp.geometry.closest\_point\_seg\_seg
+======================================
+
+.. currentmodule:: warp.geometry
+
+.. function:: closest_point_seg_seg(p0: vec3f, p1: vec3f, q0: vec3f, q1: vec3f)
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: true
+      :differentiable: true
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L110-L165
+
+   Return closest-point parameters, squared distance and features between two closed segments.
+   
+   Overloads accept ``vec3`` or ``vec3d`` points. A zero-length segment is
+   treated as a point. When several pairs are equally close, the returned pair
+   depends on the order of the inputs. No distance or length tolerance is
+   applied.
+   
+   Inputs and intermediate products must be representable in the chosen
+   precision. The query multiplies four input lengths together. In float32,
+   segment lengths below about 1e-10 or above about 1e9 can make those
+   products underflow or overflow, and the returned pair may then not be the
+   closest one; use the ``vec3d`` overload for such inputs.
+   
+   The parameters and squared distance are differentiable away from feature
+   changes and ties; the integer features are not differentiable. When several
+   pairs are equally close, gradients of the closest-point parameters and
+   squared distance can depend on which pair the query returns. Gradients of
+   the parameters are not damped for nearly parallel segments, unlike those of
+   :func:`warp.closest_point_edge_edge`, and can be large. Finite forward
+   results do not guarantee finite intermediate products in reverse mode,
+   particularly at extreme scales.
+   
+   :param p0: First segment start.
+   :param p1: First segment end.
+   :param q0: Second segment start.
+   :param q1: Second segment end.
+   
+   :returns: Tuple ``(s, t, distance_squared, p_feature, q_feature)``. ``s`` and
+             ``t`` lie in [0, 1] and give the closest points
+             ``p0 + s * (p1 - p0)`` and ``q0 + t * (q1 - q0)``; a zero-length
+             segment has parameter zero. ``distance_squared`` is the squared
+             distance between the two points. ``p_feature`` and ``q_feature`` are
+             integer :class:`SegmentFeature` values for the closest point on the
+             first and second segment: ``VERTEX_0`` where the parameter is exactly
+             zero, ``VERTEX_1`` where it is exactly one, and ``EDGE`` otherwise.
+   
+   .. rubric:: Example
+   
+   >>> import warp as wp
+   >>> import warp.geometry
+   >>> p0, p1 = wp.vec3(-1.0, 0.0, 1.0), wp.vec3(1.0, 0.0, 1.0)
+   >>> q0, q1 = wp.vec3(0.0, -1.0, 0.0), wp.vec3(0.0, 3.0, 0.0)
+   >>> s, t, distance_squared, p_feature, q_feature = wp.geometry.closest_point_seg_seg(p0, p1, q0, q1)
+   >>> s, t, distance_squared
+   (0.5, 0.25, 1.0)
+   >>> p0 + s * (p1 - p0)  # closest point on the first segment
+   vec3f([0.0, 0.0, 1.0])
+   >>> q0 + t * (q1 - q0)  # closest point on the second segment
+   vec3f([0.0, 0.0, 0.0])
+   >>> wp.geometry.SegmentFeature(p_feature), wp.geometry.SegmentFeature(q_feature)
+   (<SegmentFeature.EDGE: 2>, <SegmentFeature.EDGE: 2>)
+   
+
+.. function:: closest_point_seg_seg(p0: vec3d, p1: vec3d, q0: vec3d, q1: vec3d)
+   :noindex:
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: true
+      :differentiable: true
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L168-L171
+
+   Double-precision overload of :func:`warp.geometry.closest_point_seg_seg`.
