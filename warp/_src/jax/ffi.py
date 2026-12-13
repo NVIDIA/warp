@@ -2013,14 +2013,19 @@ def clear_jax_callable_graph_cache(callable: FfiCallable | None = None, *, inclu
     Args:
         callable: The callable to clear, or ``None`` for all registered callables.
         include_staged: Also release the per-stream graphs and staging buffers used by
-            ``WARP_STAGED_EX``. Finish pending JAX calls and stop submitting work to the
-            affected callables before using this option. Warp synchronizes the devices
-            holding staging buffers. The next call captures again and initializes any
-            inputs omitted from ``stage_in_argnames`` with fresh values.
+            ``WARP_STAGED`` and ``WARP_STAGED_EX``. Finish pending JAX calls and stop
+            submitting work to the affected callables before using this option. Warp
+            synchronizes the devices holding staging buffers. The next call captures
+            again and initializes any inputs omitted from ``stage_in_argnames`` with
+            fresh values.
     """
-    if include_staged:
+    if callable is not None:
+        targets = [callable]
+    else:
         with _FFI_REGISTRY_LOCK:
-            targets = [callable] if callable is not None else list(_FFI_CALLABLE_REGISTRY.values())
+            targets = list(_FFI_CALLABLE_REGISTRY.values())
+
+    if include_staged:
         calls = [desc for target in targets for desc in target.call_descriptors.values() if desc.staged_streams]
         # A failed setup can leave copies in flight, and XLA may have retired the stream.
         for ordinal in {key[0] for desc in calls for key in desc.staged_streams}:
@@ -2030,14 +2035,8 @@ def clear_jax_callable_graph_cache(callable: FfiCallable | None = None, *, inclu
         for desc in calls:
             desc.staged_streams.clear()
 
-    if callable is not None:
-        callable._clear_captures()
-    else:
-        # apply to all callables
-        with _FFI_REGISTRY_LOCK:
-            callables = list(_FFI_CALLABLE_REGISTRY.values())
-        for c in callables:
-            c._clear_captures()
+    for target in targets:
+        target._clear_captures()
 
 
 ###############################################################################

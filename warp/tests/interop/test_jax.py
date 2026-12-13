@@ -1300,25 +1300,26 @@ def test_ffi_jax_callable_clear_staged_cache(test, device):
         buffers.append(weakref.ref(b))
         cache_key_staging_func(a, b, c, d)
 
-    callback = wp.jax_callable(
-        copy_inputs, num_outputs=2, stage_in_argnames=["a"], graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX
-    )
-    run = jax.jit(callback)
-    values = jax.device_put(np.arange(8, dtype=np.float32), jax_device)
-    np.testing.assert_array_equal(run(values, values + 1)[1], values + 1)
-    wp.clear_jax_callable_graph_cache(callback)
-    np.testing.assert_array_equal(run(values, values + 2)[1], values + 1)
-    test.assertEqual(len(buffers), 1)
+    for mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
+        with test.subTest(mode=mode):
+            buffers.clear()
+            callback = wp.jax_callable(copy_inputs, num_outputs=2, stage_in_argnames=["a"], graph_mode=mode)
+            run = jax.jit(callback)
+            values = jax.device_put(np.arange(8, dtype=np.float32), jax_device)
+            np.testing.assert_array_equal(run(values, values + 1)[1], values + 1)
+            wp.clear_jax_callable_graph_cache(callback)
+            np.testing.assert_array_equal(run(values, values + 2)[1], values + 1)
+            test.assertEqual(len(buffers), 1)
 
-    current = next((other for other in jax_cuda_candidate_devices if other != device), device)
-    with wp.ScopedDevice(current):
-        wp.clear_jax_callable_graph_cache(callback, include_staged=True)
-        test.assertEqual(wp.get_cuda_device(), current)
-    test.assertIsNone(buffers[0]())
-    np.testing.assert_array_equal(run(values, values + 3)[1], values + 3)
-    test.assertEqual(len(buffers), 2)
-    wp.clear_jax_callable_graph_cache(include_staged=True)
-    test.assertIsNone(buffers[1]())
+            current = next((other for other in jax_cuda_candidate_devices if other != device), device)
+            with wp.ScopedDevice(current):
+                wp.clear_jax_callable_graph_cache(callback, include_staged=True)
+                test.assertEqual(wp.get_cuda_device(), current)
+            test.assertIsNone(buffers[0]())
+            np.testing.assert_array_equal(run(values, values + 3)[1], values + 3)
+            test.assertEqual(len(buffers), 2)
+            wp.clear_jax_callable_graph_cache(include_staged=True)
+            test.assertIsNone(buffers[1]())
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
