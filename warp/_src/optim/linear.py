@@ -171,7 +171,9 @@ def aslinearoperator(
     Args:
         A: The matrix to wrap.
         batch_offsets: Optional array of shape ``(B+1,)`` partitioning scalar degrees of freedom into
-            ``B`` independent subproblems (see :class:`LinearOperator`).
+            ``B`` independent subproblems (see :class:`LinearOperator`). When ``A`` is a dense
+            two-dimensional array, each active row is restricted to its own diagonal block and
+            inactive rows are left unchanged.
         max_batch_length: Optional upper bound on the number of scalar degrees of freedom in any subproblem.
             Specifying ``max_batch_length`` requires ``batch_offsets`` (see :class:`LinearOperator`).
     """
@@ -188,7 +190,8 @@ def aslinearoperator(
         alpha = A.dtype(alpha)
         beta = A.dtype(beta)
         if A.device.is_cuda:
-            tile_size = 1 << min(10, max(5, math.ceil(math.log2(A.shape[1]))))
+            col_count = A.shape[1] if max_batch_length is None else min(A.shape[1], max_batch_length)
+            tile_size = 1 << min(10, max(5, math.ceil(math.log2(max(1, col_count)))))
         else:
             tile_size = 1
         wp.launch(
@@ -196,7 +199,7 @@ def aslinearoperator(
             dim=(A.shape[0], tile_size),
             block_dim=tile_size,
             device=A.device,
-            inputs=[A, x, y, z, alpha, beta],
+            inputs=[A, x, y, z, alpha, beta, batch_offsets],
         )
 
     def diag_mv_impl(A, x, y, z, alpha, beta):
@@ -3011,13 +3014,25 @@ def _dense_mv_kernel(
     z: wp.array1d[Any],
     alpha: Any,
     beta: Any,
+    batch_offsets: wp.array[int],
 ):
     row, lane = wp.tid()
+
+    n_cols = A.shape[1]
+    if batch_offsets:
+        bid = _find_batch(row, batch_offsets)
+        if bid < 0:
+            return
+        col_start = wp.min(batch_offsets[bid], n_cols)
+        col_end = wp.min(batch_offsets[bid + 1], n_cols)
+    else:
+        col_start = int(0)
+        col_end = n_cols
 
     zero = type(alpha)(0)
     s = zero
     if alpha != zero:
-        for col in range(lane, A.shape[1], wp.block_dim()):
+        for col in range(col_start + lane, col_end, wp.block_dim()):
             s += A[row, col] * x[col]
 
     row_tile = wp.tile_sum(wp.tile(s * alpha))
