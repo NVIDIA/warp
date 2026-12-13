@@ -6975,8 +6975,8 @@ def _defer_external_capture_releases():
         yield
     finally:
         _pending_external_releases.reset(token)
-        for context, release_modules in pending:
-            runtime._release_destroyed_external_captures(context, release_modules)
+        for context in pending:
+            runtime._release_destroyed_external_captures(context, flush_deferred=True)
 
 
 class Runtime:
@@ -8575,8 +8575,8 @@ class Runtime:
             ]
             self.core.wp_cuda_graph_end_capture.restype = ctypes.c_bool
 
-            self.core.wp_cuda_has_active_capture.argtypes = []
-            self.core.wp_cuda_has_active_capture.restype = ctypes.c_bool
+            self.core.wp_cuda_release_deferred_modules.argtypes = [ctypes.c_void_p]
+            self.core.wp_cuda_release_deferred_modules.restype = ctypes.c_bool
             self.core.wp_cuda_graph_retain_external_capture.argtypes = [
                 ctypes.c_void_p,
                 ctypes.c_void_p,
@@ -9273,16 +9273,24 @@ class Runtime:
             else:
                 self._retired_external_resources[buffer.device.context].add(buffer)
 
-    def _release_destroyed_external_captures(self, context=None, release_modules: bool = True) -> None:
+    def _release_destroyed_external_captures(self, context=None, *, flush_deferred=False, unmapping=False) -> None:
         """Release retired resources on the owning context, or all contexts after a full sync."""
-        if not (self._external_captures or self._retired_external_resources or self._retired_external_pool_buffers):
+        if not (
+            flush_deferred
+            or self._external_captures
+            or self._retired_external_resources
+            or self._retired_external_pool_buffers
+        ):
             return
 
         pending = _pending_external_releases.get()
-        if pending is not None:
-            pending.add((context, release_modules))
+        if pending is not None and not unmapping:
+            pending.add(context)
             return
 
+        # A finalizer may have queued an unload during a concurrent capture.
+        # On unmap, hand retired resources to CUDA while the context is valid.
+        release_modules = unmapping or self.core.wp_cuda_release_deferred_modules(context)
         released = []
         with self._external_captures_lock:
             if self._external_captures:
@@ -9298,7 +9306,7 @@ class Runtime:
             # Only private pool buffers can be freed on their allocation stream
             # during another capture. Module unloads can synchronize the GPU.
             queues = [self._retired_external_pool_buffers]
-            if release_modules and self._retired_external_resources and not self.core.wp_cuda_has_active_capture():
+            if release_modules:
                 queues.append(self._retired_external_resources)
             for queue in queues:
                 if context is None:
@@ -9531,6 +9539,7 @@ class Runtime:
         target_context = device.context
         target_ordinal = device.ordinal
 
+        self._release_destroyed_external_captures(target_context, unmapping=True)
         del self.device_map[alias]
         del self.context_map[target_context]
         self.cuda_devices.remove(device)
@@ -14073,7 +14082,7 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
         contexts = {device.context}
         contexts.update(buffer.device.context for buffer in graph._deterministic_buffer_refs)
         for context in contexts:
-            runtime._release_destroyed_external_captures(context, release_modules=False)
+            runtime._release_destroyed_external_captures(context)
 
     _unregister_capture(device, stream, graph)
 
@@ -14104,7 +14113,7 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
                 raise RuntimeError(f"Failed to retain external CUDA graph capture. {runtime.get_error_string()}")
             runtime._retain_external_capture(int(token), graph)
     elif not runtime.captures:
-        runtime._release_destroyed_external_captures(device.context)
+        runtime._release_destroyed_external_captures(device.context, flush_deferred=True)
 
     return graph
 

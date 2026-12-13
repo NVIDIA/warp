@@ -455,7 +455,7 @@ static bool has_detached_external_capture(CUcontext context = nullptr)
     return false;
 }
 
-bool wp_cuda_has_active_capture()
+static bool has_active_capture()
 {
     return g_capture_count.load(std::memory_order_acquire) != 0 || has_detached_external_capture();
 }
@@ -628,7 +628,7 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
         return true;
 
     // Conservative: the release may only be unsafe for some captures, depending on device and mode.
-    if (wp_cuda_has_active_capture()) {
+    if (has_active_capture()) {
         defer_release(kind, context, handle);
         return true;
     }
@@ -637,23 +637,19 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
     return release_now(kind, handle);
 }
 
-static int release_deferred(void* context = NULL)
+// Callers check for active captures before taking work from the queue.
+static int release_deferred(void* context, bool modules_only = false)
 {
-    if (wp_cuda_has_active_capture())
-        return 0;
-
-    // Another capture can start between Python dropping its last reference
-    // and the native unload. Never unload a peer module at capture end.
-    void* module_context = context ? context : get_current_context();
-
     // release outside the lock, since frees can block on device synchronization
     std::vector<ReleaseInfo> pending;
     {
         std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
         std::vector<ReleaseInfo> kept;
         for (const ReleaseInfo& info : g_deferred_releases) {
-            void* target = info.kind == ReleaseKind::Module ? module_context : context;
-            if (!target || !info.context || info.context == target)
+            // Capture end has no context filter and can hold the JAX callback
+            // lock. Leave module unloads for the owner outside that lock.
+            const bool matches_kind = info.kind == ReleaseKind::Module ? context != NULL : !modules_only;
+            if (matches_kind && (!context || !info.context || info.context == context))
                 pending.push_back(info);
             else
                 kept.push_back(info);
@@ -668,6 +664,15 @@ static int release_deferred(void* context = NULL)
     }
 
     return int(pending.size());
+}
+
+bool wp_cuda_release_deferred_modules(void* context)
+{
+    if (has_active_capture())
+        return false;
+    if (context)
+        release_deferred(context, true);
+    return true;
 }
 
 // The driver releases a context's resources with it, except stream-ordered allocations,
@@ -751,7 +756,8 @@ static int process_deferred_graph_destroy_callbacks(void* context = NULL)
 static int run_deferred_actions(void* context = NULL)
 {
     int num_actions = 0;
-    num_actions += release_deferred(context);
+    if (!has_active_capture())
+        num_actions += release_deferred(context);
     num_actions += process_deferred_graph_destroy_callbacks(context);
     return num_actions;
 }
@@ -859,7 +865,7 @@ void free_device_on_stream(void* context, void* ptr, void* stream)
 
     // Preserve graph-aware cleanup. Check the legacy stream first: querying its capture
     // status during a blocking-stream capture is invalid.
-    if ((is_legacy_stream && wp_cuda_has_active_capture()) || g_graph_allocs.find(ptr) != g_graph_allocs.end()
+    if ((is_legacy_stream && has_active_capture()) || g_graph_allocs.find(ptr) != g_graph_allocs.end()
         || wp_cuda_stream_is_capturing(stream)) {
         wp_free_device_async(context, ptr);
         return;

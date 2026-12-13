@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 
 import numpy as np
 
@@ -306,6 +307,87 @@ def _notify_graph_destroyed(test, driver, graph):
     test.assertEqual(driver.cuGraphRetainUserObject(graph, user_object, 1, move), 0)
 
 
+@wp.kernel(module="unique")
+def write_value(values: wp.array[float]):
+    values[wp.tid()] = 1.0
+
+
+def test_unmap_releases_retired_external_module(test, device):
+    """Unmapping a CUDA context must retire its destroyed graphs before the owner destroys the context."""
+    driver = _load_cuda_driver()
+    if driver is None:
+        test.skipTest("CUDA driver library not found")
+    driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    driver.cuGraphDestroy.argtypes = [ctypes.c_void_p]
+
+    core = wp._src.context.runtime.core
+    other = _SecondaryContext(device)
+    try:
+        with wp.ScopedDevice(other.device):
+            stream = wp.get_stream(other.device)
+            values = wp.zeros(4, device=other.device)
+            module = write_value.module
+            wp.load_module(module=module, device=other.device)
+            ref = weakref.ref(module.execs[(other.context, module.options["block_dim"])])
+            graph = ctypes.c_void_p()
+            test.assertEqual(driver.cuStreamBeginCapture_v2(stream.cuda_stream, 2), 0)
+            try:
+                with wp.ScopedCapture(stream=stream, external=True, force_module_load=False):
+                    wp.launch(write_value, dim=4, inputs=[values], stream=stream)
+            finally:
+                result = driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(graph))
+                pending = core.wp_cuda_pop_destroyed_external_captures(None, 0)
+                if graph:
+                    test.assertEqual(driver.cuGraphDestroy(graph), 0)
+                test.assertEqual(result, 0)
+            del stream, values
+            module.unload()
+            test.assertIsNotNone(ref())
+            deadline = time.monotonic() + 10.0
+            while core.wp_cuda_pop_destroyed_external_captures(None, 0) <= pending:
+                if time.monotonic() > deadline:
+                    test.fail("CUDA did not report graph destruction")
+                time.sleep(0.01)
+    finally:
+        other.close(synchronize=False)
+    test.assertIsNone(ref())
+
+
+def test_capture_end_defers_module_unload(test, device):
+    """An unload can wait for GPU work that needs the callback lock to make progress."""
+    driver = _load_cuda_driver()
+    if driver is None:
+        test.skipTest("CUDA driver library not found")
+    driver.cuLaunchHostFunc.argtypes = [ctypes.c_void_p, _CU_HOST_FN, ctypes.c_void_p]
+    capture_ended = threading.Event()
+    timed_out = threading.Event()
+
+    @_CU_HOST_FN
+    def wait_for_capture(_):
+        if not capture_ended.wait(timeout=10.0):
+            timed_out.set()
+
+    with wp.ScopedDevice(device):
+        stream = wp.Stream(device)
+        values = wp.zeros(4, device=device)
+        scratch = wp.zeros(4, device=device)
+        wp.load_module(module=write_value.module, device=device)
+        wp.synchronize_device(device)
+        test.assertEqual(driver.cuLaunchHostFunc(stream.cuda_stream, wait_for_capture, None), 0)
+        try:
+            wp.launch(write_value, dim=4, inputs=[values], stream=stream)
+            with wp._src.context._defer_external_capture_releases():
+                with wp.ScopedCapture(device, force_module_load=False):
+                    scratch.zero_()
+                    write_value.module.unload()
+                capture_ended.set()
+        finally:
+            capture_ended.set()
+            wp.synchronize_stream(stream)
+        test.assertFalse(timed_out.is_set(), "Module unload blocked capture end")
+
+
 def test_destroyed_context_discards_queued_releases(test, device):
     """Releases still queued when their context is destroyed must be dropped, except those the context does not own."""
     driver = _load_cuda_driver()
@@ -397,6 +479,15 @@ add_function_test(
     "test_multi_device_graph_release_keeps_current_device",
     test_multi_device_graph_release_keeps_current_device,
     devices=mempool_devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_unmap_releases_retired_external_module",
+    test_unmap_releases_retired_external_module,
+    devices=devices,
+)
+add_function_test(
+    TestCaptureRelease, "test_capture_end_defers_module_unload", test_capture_end_defers_module_unload, devices=devices
 )
 add_function_test(
     TestCaptureRelease,
