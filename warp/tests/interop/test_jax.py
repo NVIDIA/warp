@@ -1380,7 +1380,11 @@ def test_ffi_jax_callable_staged_setup_retry(test, device):
         cache_key_staging_func(a, b, c, d)
 
     callback = wp.jax_callable(
-        copy_inputs, num_outputs=2, stage_in_argnames=["a"], graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX
+        copy_inputs,
+        num_outputs=2,
+        stage_in_argnames=["a"],
+        graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX,
+        vmap_method="broadcast_all",
     )
     run = jax.jit(callback)
     values = np.arange(8, dtype=np.float32)
@@ -1395,12 +1399,18 @@ def test_ffi_jax_callable_staged_setup_retry(test, device):
     ):
         jax.block_until_ready(run(*inputs(1)))
 
+    # Batching the jitted call preserves the call ID and changes the buffer shapes.
+    batched = jax.device_put(np.stack([values, values + 1]), jax_device)
+    dynamic, initial = jax.vmap(run)(batched, batched + 10)
+    np.testing.assert_array_equal(dynamic, batched)
+    np.testing.assert_array_equal(initial, batched + 10)
+
     for offset in (2, 3):
         dynamic, initial = run(*inputs(offset))
         np.testing.assert_array_equal(dynamic, values + offset)
         np.testing.assert_array_equal(initial, values + 20)
-    test.assertEqual(len(captures), 2)
-    test.assertEqual(captures[0], captures[1])
+    test.assertEqual(len(captures), 3)
+    test.assertEqual(captures[0], captures[2])
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")

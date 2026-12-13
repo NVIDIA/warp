@@ -94,6 +94,10 @@ def _register_ffi_targets(name, callback):
     return callback_funcs
 
 
+def _buffer_shape(buffer):
+    return tuple(buffer.dims[: buffer.rank])
+
+
 def collapse_batch_dims(shape, desired_ndim):
     # roll leading batch dims into one
     while len(shape) > desired_ndim:
@@ -667,7 +671,6 @@ class FfiStagedStreamDesc(FfiDeviceCallDesc):
     def __init__(self):
         super().__init__()
         self.lock = threading.Lock()
-        self.stream = None
 
 
 class FfiCallable:
@@ -1172,16 +1175,25 @@ class FfiCallable:
 
         return None
 
-    def _run_staged_external(self, frame, call_desc, inputs, outputs, cuda_stream):
-        ordinal = get_device_ordinal_from_callframe(frame)
-        key = (ordinal, cuda_stream)
-        # XLA can run the same call concurrently on different streams. Each stream
-        # needs its own buffers until its last output copy has completed.
+    def _get_staged_stream_desc(self, call_desc, ordinal, cuda_stream, inputs, outputs):
+        # vmap can reuse a traced call ID with different buffer shapes. Each stream
+        # needs its own staging buffers until its last output copy completes.
+        key = (
+            ordinal,
+            cuda_stream,
+            *(_buffer_shape(inputs[i].contents) for i in self.array_input_indices),
+            *(_buffer_shape(outputs[i].contents) for i in self.array_output_indices),
+        )
         with call_desc.staged_streams_lock:
             desc = call_desc.staged_streams.get(key)
             if desc is None:
                 desc = FfiStagedStreamDesc()
                 call_desc.staged_streams[key] = desc
+        return desc
+
+    def _run_staged_external(self, frame, call_desc, inputs, outputs, cuda_stream):
+        ordinal = get_device_ordinal_from_callframe(frame)
+        desc = self._get_staged_stream_desc(call_desc, ordinal, cuda_stream, inputs, outputs)
 
         # Keep each input copy, graph launch, and output copy together on this
         # stream. A CUDA enqueue may wait for another GPU to reach a collective.
@@ -1191,11 +1203,8 @@ class FfiCallable:
                 with _FFI_CALLBACK_LOCK:
                     device = wp.get_cuda_device(ordinal)
                     _load_ffi_module(wp.get_module(self.func.__module__), device)
-                    # Clear any prior wrapper before registering so a retry does not unregister the new entry.
-                    desc.stream = None
-                    desc.stream = wp.Stream(device, cuda_stream=cuda_stream)
                     args = self._build_arg_list(inputs, outputs, call_desc, device)
-                    with wp.ScopedStream(desc.stream, sync_enter=False):
+                    with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
                         initial_copies = self._prepare_staging(args, desc)
                         if not initial_copies:
                             with wp.ScopedCapture() as capture:
@@ -1217,10 +1226,7 @@ class FfiCallable:
                         raise RuntimeError(f"Failed to initialize staging buffers: {runtime.get_error_string()}")
 
                     with _FFI_CALLBACK_LOCK:
-                        # Re-register in case another callback unregistered this raw stream while unlocked.
-                        desc.stream = None
-                        desc.stream = wp.Stream(device, cuda_stream=cuda_stream)
-                        with wp.ScopedStream(desc.stream, sync_enter=False):
+                        with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
                             with wp.ScopedCapture() as capture:
                                 self.func(*args)
 
@@ -1238,7 +1244,7 @@ class FfiCallable:
             ):
                 raise RuntimeError(f"Failed to run input memcpy batch: {runtime.get_error_string()}")
 
-            wp.capture_launch(graph, stream=desc.stream)
+            wp._src.context._launch_cuda_graph(graph, cuda_stream)
 
             for i, output_idx in enumerate(desc.output_memcpy_indices):
                 desc.output_memcpy_dsts[i] = outputs[output_idx].contents.data
