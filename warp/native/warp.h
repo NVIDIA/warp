@@ -78,6 +78,7 @@ WP_API void wp_free_host(void* ptr);
 WP_API void wp_free_pinned(void* ptr);
 WP_API void wp_free_device(void* context, void* ptr);  // uses cudaFreeAsync() if supported, cudaFree() otherwise
 WP_API void wp_free_device_default(void* context, void* ptr);  // uses cudaFree()
+WP_API void wp_cuda_free_external_capture_buffer(void* context, void* ptr, void* stream);
 WP_API void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret = nullptr);  // uses cudaFreeAsync()
 
 WP_API bool wp_memcpy_h2h(void* dest, void* src, size_t n);

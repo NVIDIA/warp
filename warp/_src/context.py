@@ -31,6 +31,8 @@ import types
 import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy as shallowcopy
 from pathlib import Path
 from typing import (
@@ -5758,6 +5760,12 @@ class CudaMempoolAllocator:
     def deallocate(self, ptr, size_in_bytes):
         runtime.core.wp_free_device_async(self.device.context, ptr, None)
 
+    def _deallocate_external_capture_buffer(self, ptr, size_in_bytes):
+        from warp._src.deterministic import _det_capture_alloc_stream  # noqa: PLC0415
+
+        stream = _det_capture_alloc_stream(self.device)
+        runtime.core.wp_cuda_free_external_capture_buffer(self.device.context, ptr, stream.cuda_stream)
+
 
 class CudaManagedAllocator:
     """Allocator that creates CUDA managed-memory arrays.
@@ -6775,6 +6783,14 @@ class Graph:
         self._native_graph: ctypes.c_void_p | None = None  # APICGraph*
         self._params: dict = {}  # name -> {"size": int}
 
+    def _retire_external_buffers(self):
+        # CUDA has finished every use of this graph's private scratch. Each
+        # buffer can be freed on its allocation stream during the next capture.
+        for buffer in self._deterministic_buffer_refs:
+            allocator = getattr(buffer, "_allocator", None)
+            if type(allocator) is CudaMempoolAllocator:
+                buffer.deleter = allocator._deallocate_external_capture_buffer
+
     def __del__(self):
         try:
             # Clean up APIC capture state
@@ -6955,6 +6971,22 @@ class Graph:
         return self._native_graph is not None
 
 
+_pending_external_releases = ContextVar("_pending_external_releases", default=None)
+
+
+@contextmanager
+def _defer_external_capture_releases():
+    """Run capture cleanup after leaving a caller's critical section."""
+    pending = set()
+    token = _pending_external_releases.set(pending)
+    try:
+        yield
+    finally:
+        _pending_external_releases.reset(token)
+        for context, flush_native in pending:
+            runtime._release_destroyed_external_captures(context, flush_native)
+
+
 class Runtime:
     def __init__(self):
         if platform.system() == "Darwin" and machine_architecture() == "x86_64":
@@ -7070,6 +7102,7 @@ class Runtime:
         # maps external capture tokens to Graphs retained until CUDA destroys each enclosing graph
         self._external_captures_lock = threading.Lock()
         self._external_captures: dict[int, Graph] = {}
+        self._destroyed_external_capture_tokens: set[int] = set()
         # CUDA contexts with native releases deferred while draining external captures mid-capture
         self._deferred_external_release_contexts: set[int] = set()
 
@@ -7124,6 +7157,12 @@ class Runtime:
             self.core.wp_free_device.restype = None
             self.core.wp_free_device_default.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
             self.core.wp_free_device_default.restype = None
+            self.core.wp_cuda_free_external_capture_buffer.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            ]
+            self.core.wp_cuda_free_external_capture_buffer.restype = None
             self.core.wp_free_device_async.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
             self.core.wp_free_device_async.restype = None
 
@@ -9224,35 +9263,42 @@ class Runtime:
 
     def _release_destroyed_external_captures(self, context=None, flush_native: bool = True) -> int:
         """Drop external capture Graphs whose enclosing CUDA graphs have been destroyed."""
-        if not self.is_cuda_enabled:
+        if not self.is_cuda_enabled or not (self._external_captures or self._deferred_external_release_contexts):
+            return 0
+
+        pending = _pending_external_releases.get()
+        if pending is not None:
+            pending.add((context, flush_native))
             return 0
 
         num_released = 0
         if self._external_captures:
             batch_size = 64
             buf = (ctypes.c_uint64 * batch_size)()
-            released = []
-
             with self._external_captures_lock:
+                destroyed = self._destroyed_external_capture_tokens
                 while True:
                     count = self.core.wp_cuda_pop_destroyed_external_captures(buf, batch_size)
-                    if not count:
-                        break
-                    for i in range(count):
-                        graph = self._external_captures.pop(int(buf[i]), None)
-                        if graph is not None:
-                            released.append(graph)
+                    destroyed.update(token for token in buf[:count] if token in self._external_captures)
                     if count < batch_size:
                         break
 
-            # Drop references outside the lock so Graph/ModuleExec finalizers cannot re-enter it.
+                # CUDA reports all devices together. Keep peer references until
+                # their own callback or a full synchronization can release them.
+                tokens = [
+                    token
+                    for token in destroyed
+                    if context is None or self._external_captures[token].device.context == context
+                ]
+                destroyed.difference_update(tokens)
+                released = [self._external_captures.pop(token) for token in tokens]
+                if not flush_native:
+                    self._deferred_external_release_contexts.update(graph.device.context for graph in released)
+
             num_released = len(released)
-            if num_released and not flush_native:
-                deferred_contexts = {graph.device.context for graph in released if graph.device.is_cuda}
-                if deferred_contexts:
-                    with self._external_captures_lock:
-                        self._deferred_external_release_contexts.update(deferred_contexts)
-            released.clear()
+            # Graph and module finalizers can call back into CUDA.
+            while released:
+                released.pop()._retire_external_buffers()
 
         if flush_native and not self.captures and self._deferred_external_release_contexts:
             saved_contexts = None
@@ -14035,7 +14081,7 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
         # Drain retired external captures while this capture is still registered in
         # native g_captures so release_or_defer() queues any cuModuleUnload/cudaFree
         # instead of running capture-unsafe calls during the active external capture.
-        runtime._release_destroyed_external_captures(flush_native=False)
+        runtime._release_destroyed_external_captures(device.context, flush_native=False)
 
     _unregister_capture(device, stream, graph)
 
@@ -14066,7 +14112,7 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
                 raise RuntimeError(f"Failed to retain external CUDA graph capture. {runtime.get_error_string()}")
             runtime._retain_external_capture(int(token), graph)
     elif not runtime.captures:
-        runtime._release_destroyed_external_captures()
+        runtime._release_destroyed_external_captures(device.context)
 
     return graph
 

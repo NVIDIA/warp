@@ -3060,8 +3060,13 @@ def launch_deterministic(
         capture_graph._deterministic_buffer_refs.extend(
             buffer
             for buffer in (
-                *scatter_bufs,
-                *counter_bufs,
+                *(array for scatter in scatter_bufs for array in scatter[:3]),
+                *(
+                    array
+                    for counter in counter_bufs
+                    for array in vars(counter).values()
+                    if isinstance(array, warp.array)
+                ),
                 overflow_buf,
                 *sort_reduce_workspaces,
                 *counter_scan_workspaces,

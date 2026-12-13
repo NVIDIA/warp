@@ -1092,6 +1092,8 @@ void wp_free_device(void* context, void* ptr) { }
 
 void wp_free_device_default(void* context, void* ptr) { }
 
+void wp_cuda_free_external_capture_buffer(void* context, void* ptr, void* stream) { }
+
 void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret) { }
 
 bool wp_memcpy_h2d(void* context, void* dest, void* src, size_t n, void* stream) { return false; }

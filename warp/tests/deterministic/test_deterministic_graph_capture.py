@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import ctypes
 import gc
+import sys
+import time
 import unittest
 
 import numpy as np
@@ -79,6 +82,59 @@ def test_record_cmd_deterministic_launch(test, device):
     with test.assertRaisesRegex(wp.WarpDeterminismError, "overlaps argument 'dest_indices'"):
         cmd.launch()
     np.testing.assert_array_equal(output_3.numpy(), np.zeros(out_size))
+
+
+def test_external_capture_releases_deterministic_buffers(test, device):
+    """Repeated external captures must release scratch without a Warp device sync."""
+    if not device.is_mempool_supported:
+        test.skipTest("Requires CUDA memory pool support")
+    try:
+        driver = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        test.skipTest("CUDA driver library is unavailable")
+
+    driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    driver.cuGraphDestroy.argtypes = [ctypes.c_void_p]
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        stream = wp.get_stream(device)
+        n = 1 << 16
+        data = wp.ones(n, dtype=wp.float32, device=device)
+        indices = wp.zeros(n, dtype=wp.int32, device=device)
+        output = wp.zeros(1, dtype=wp.float32, device=device)
+
+        def launch():
+            wp.launch(scatter_add_kernel, dim=n, inputs=[data, indices], outputs=[output], stream=stream)
+
+        launch()
+        wp.synchronize_device(device)
+        baseline = wp.get_mempool_used_mem_current(device)
+        core = wp._src.context.runtime.core
+        samples = []
+        for _ in range(4):
+            graph = ctypes.c_void_p()
+            test.assertEqual(driver.cuStreamBeginCapture_v2(stream.cuda_stream, 1), 0)
+            try:
+                with wp.ScopedCapture(stream=stream, external=True, force_module_load=False):
+                    launch()
+            finally:
+                result = driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(graph))
+                pending = core.wp_cuda_pop_destroyed_external_captures(None, 0)
+                if graph:
+                    test.assertEqual(driver.cuGraphDestroy(graph), 0)
+                test.assertEqual(result, 0)
+
+            deadline = time.monotonic() + 10.0
+            while core.wp_cuda_pop_destroyed_external_captures(None, 0) <= pending:
+                if time.monotonic() > deadline:
+                    test.fail("CUDA did not report graph destruction")
+                time.sleep(0.01)
+            # Let CUDA finish the frees without asking Warp to drain its queues.
+            test.assertEqual(driver.cuCtxSynchronize(), 0)
+            samples.append(wp.get_mempool_used_mem_current(device) - baseline)
+        wp.synchronize_device(device)
+        test.assertGreater(samples[0], 0)
+        test.assertLessEqual(max(samples[1:]), samples[0], samples)
 
 
 def test_graph_capture_deterministic_launch(test, device):
@@ -451,6 +507,7 @@ def _add(name, devices=cuda_devices):
 for _name in (
     "test_record_cmd_deterministic_launch",
     "test_graph_capture_deterministic_launch",
+    "test_external_capture_releases_deterministic_buffers",
     "test_graph_capture_sliced_array",
     "test_graph_capture_deterministic_closure_kernel",
     "test_graph_capture_deterministic_func_kernel",

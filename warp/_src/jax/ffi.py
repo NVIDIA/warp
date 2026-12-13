@@ -18,6 +18,7 @@ from warp._src.codegen import _TID_MAX_EXTENT, get_full_arg_spec, make_full_qual
 from warp._src.context import (
     CudaMemcpyKind,
     _build_kernel_launch_bounds,
+    _defer_external_capture_releases,
     _raise_cuda_launch_error,
     _resolve_launch_block_dim,
     _ResolvedBlockDim,
@@ -912,7 +913,7 @@ class FfiCallable:
 
             # Lock is required to prevent race conditions when callback is invoked
             # from multiple threads, like with pmap.
-            with _FFI_CALLBACK_LOCK:
+            with _defer_external_capture_releases(), _FFI_CALLBACK_LOCK:
                 # retrieve call info
                 # NOTE: this assumes that there's only one attribute - call_id (int64).
                 # A more general but slower approach is this:

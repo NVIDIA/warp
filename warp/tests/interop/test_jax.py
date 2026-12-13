@@ -1532,7 +1532,8 @@ def test_ffi_jax_callable_multiple_external_captures_retain_modules(test, device
             # First external capture with exec1
             wp.load_module(module=module, device=device)
             exec1 = module.execs[(device.context, module.options["block_dim"])]
-            exec1_ref = weakref.ref(exec1)
+            lock_states = []
+            exec1_ref = weakref.ref(exec1, lambda _: lock_states.append(wp._src.jax.ffi._FFI_CALLBACK_LOCK.locked()))
             del exec1
 
             val1 = np.arange(8, dtype=np.float32) + 1.0
@@ -1583,13 +1584,34 @@ def test_ffi_jax_callable_multiple_external_captures_retain_modules(test, device
             assert_np_equal(out1_wp.numpy(), val1 * 2.0)
             assert_np_equal(out2_wp.numpy(), val2 * 2.0)
 
-            # Destroying graph 1 releases exec1 while keeping exec2 alive.
+            # Warm the callback before CUDA reports graph 1's destruction.
+            replay_cb = wp.jax_callable(double_func, graph_mode=wp.JaxCallableGraphMode.WARP)
+            replay = jax.jit(lambda x: replay_cb(x)[0])
+            x = jax.device_put(val1, jax_device)
+            jax.block_until_ready(replay(x))
+            core = wp._src.context.runtime.core
+            pending = core.wp_cuda_pop_destroyed_external_captures(None, 0)
             with wp.ScopedDevice(device):
                 test.assertEqual(cuda_driver.cuGraphExecDestroy(captured_graphs[0][1]), 0)
                 captured_graphs[0][1] = ctypes.c_void_p()
                 test.assertEqual(cuda_driver.cuGraphDestroy(captured_graphs[0][0]), 0)
                 captured_graphs[0][0] = ctypes.c_void_p()
-            _wait_for_release(exec1_ref)
+            deadline = time.monotonic() + 10.0
+            while core.wp_cuda_pop_destroyed_external_captures(None, 0) <= pending:
+                if time.monotonic() > deadline:
+                    test.fail("CUDA did not report graph destruction")
+                time.sleep(0.01)
+
+            # Only a callback on the owning GPU can retire the module.
+            for peer in pmap_warp_devices:
+                if peer != device and peer in jax_cuda_candidate_devices:
+                    jax.block_until_ready(replay(jax.device_put(val1, wp.device_to_jax(peer))))
+                    test.assertIsNotNone(exec1_ref())
+                    break
+
+            jax.block_until_ready(replay(x))
+            test.assertIsNone(exec1_ref())
+            test.assertEqual(lock_states, [False])
             test.assertIsNotNone(exec2_ref())
 
             # Destroying graph 2's source CUgraph while keeping its executable alive retains exec2.
