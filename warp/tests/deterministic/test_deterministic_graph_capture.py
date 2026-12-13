@@ -119,12 +119,15 @@ def _check_external_capture_buffers(test, driver, device, root):
         baseline = wp.get_mempool_used_mem_current(device)
         core = wp._src.context.runtime.core
         samples = []
+        # A caller can keep the Python scopes after destroying the CUDA graphs.
+        scopes = []
         for _ in range(4):
             graph = ctypes.c_void_p()
             with wp.ScopedDevice(root):
                 test.assertEqual(driver.cuStreamBeginCapture_v2(root_stream.cuda_stream, 1), 0)
                 try:
-                    with wp.ScopedCapture(stream=root_stream, external=True, force_module_load=False):
+                    with wp.ScopedCapture(stream=root_stream, external=True, force_module_load=False) as scope:
+                        scopes.append(scope)
                         if root != device:
                             stream.wait_stream(root_stream)
                         launch()

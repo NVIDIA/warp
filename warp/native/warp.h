@@ -741,6 +741,7 @@ WP_API void wp_cuda_context_set_current(void* context);
 WP_API void wp_cuda_context_push_current(void* context);
 WP_API void wp_cuda_context_pop_current();
 WP_API void* wp_cuda_context_create(int device_ordinal);
+WP_API void wp_cuda_context_unmap(void* context);
 WP_API void wp_cuda_context_destroy(void* context);
 WP_API int wp_cuda_context_get_device_ordinal(void* context);
 WP_API int wp_cuda_context_is_primary(void* context);

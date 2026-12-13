@@ -82,22 +82,13 @@ def _counter_side_effect_conflict_error(target_label: str) -> WarpDeterminismErr
     )
 
 
-# Dedicated non-capturing allocation streams, one per device. Used to keep
-# deterministic buffer allocations out of captured CUDA graphs so that
-# deterministic kernels can run inside conditional body graphs
-# (wp.capture_while / wp.capture_if), where allocation nodes are illegal.
-_det_alloc_streams = {}
-
-
 def _det_capture_alloc_stream(device):
-    """Return (creating on first use) the dedicated allocation stream for ``device``."""
+    """Get the device's non-capturing stream for deterministic buffer allocations."""
     import warp  # noqa: PLC0415
 
-    stream = _det_alloc_streams.get(device.alias)
-    if stream is None:
-        stream = warp.Stream(device)
-        _det_alloc_streams[device.alias] = stream
-    return stream
+    if device._deterministic_alloc_stream is None:
+        device._deterministic_alloc_stream = warp.Stream(device)
+    return device._deterministic_alloc_stream
 
 
 @contextmanager

@@ -105,6 +105,7 @@ class TestDevices(unittest.TestCase):
         fake_device = types.SimpleNamespace(
             alias=alias,
             is_cuda=True,
+            is_primary=True,
             context=target_context,
             ordinal=target_ordinal,
         )

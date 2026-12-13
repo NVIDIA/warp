@@ -178,7 +178,7 @@ struct GraphDestroyCallbackInfo {
     void* context = NULL;  // graph CUDA context
     std::vector<void*> unfreed_allocs;  // graph allocations not freed by the graph
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)
-    uint64_t external_token = 0;  // token for Python-retained external capture Graph
+    uint64_t external_token = 0;  // identifies the modules and scratch buffers retained by Python
 };
 
 // Information for a graph allocation.
@@ -637,8 +637,10 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
     return release_now(kind, handle);
 }
 
+enum class ReleaseScope { All, SkipModules, ModulesOnly };
+
 // Callers check for active captures before taking work from the queue.
-static int release_deferred(void* context, bool modules_only = false)
+static int release_deferred(void* context, ReleaseScope scope)
 {
     // release outside the lock, since frees can block on device synchronization
     std::vector<ReleaseInfo> pending;
@@ -646,9 +648,8 @@ static int release_deferred(void* context, bool modules_only = false)
         std::lock_guard<std::mutex> lock(g_deferred_releases_mutex);
         std::vector<ReleaseInfo> kept;
         for (const ReleaseInfo& info : g_deferred_releases) {
-            // Capture end has no context filter and can hold the JAX callback
-            // lock. Leave module unloads for the owner outside that lock.
-            const bool matches_kind = info.kind == ReleaseKind::Module ? context != NULL : !modules_only;
+            const bool matches_kind = info.kind == ReleaseKind::Module ? scope != ReleaseScope::SkipModules
+                                                                       : scope != ReleaseScope::ModulesOnly;
             if (matches_kind && (!context || !info.context || info.context == context))
                 pending.push_back(info);
             else
@@ -670,8 +671,7 @@ bool wp_cuda_release_deferred_modules(void* context)
 {
     if (has_active_capture())
         return false;
-    if (context)
-        release_deferred(context, true);
+    release_deferred(context, ReleaseScope::ModulesOnly);
     return true;
 }
 
@@ -756,8 +756,10 @@ static int process_deferred_graph_destroy_callbacks(void* context = NULL)
 static int run_deferred_actions(void* context = NULL)
 {
     int num_actions = 0;
+    // Capture end may hold the JAX callback lock. Python drains the modules
+    // after leaving that lock. A device synchronization can drain them here.
     if (!has_active_capture())
-        num_actions += release_deferred(context);
+        num_actions += release_deferred(context, context ? ReleaseScope::All : ReleaseScope::SkipModules);
     num_actions += process_deferred_graph_destroy_callbacks(context);
     return num_actions;
 }
@@ -3094,40 +3096,38 @@ void* wp_cuda_context_create(int device_ordinal)
     return ctx;
 }
 
+void wp_cuda_context_unmap(void* context)
+{
+    CUcontext ctx = static_cast<CUcontext>(context);
+    auto it = g_contexts.find(ctx);
+    if (it == g_contexts.end())
+        return;
+
+    // Retained modules can keep streams alive past context destruction.
+    // An in-capture free on any GPU walks the native stream registry.
+    std::vector<CUstream> streams;
+    for (const auto& entry : g_streams) {
+        if (entry.second.context == ctx)
+            streams.push_back(entry.first);
+    }
+    for (CUstream stream : streams)
+        wp_cuda_stream_unregister(ctx, stream);
+
+    // The owner can destroy the context as soon as unmap returns. CUDA
+    // releases context-owned handles then. Pool allocations survive it.
+    DeviceInfo* device = it->second.device_info;
+    void* primary = device ? wp_cuda_device_get_primary_context(device->ordinal) : NULL;
+    discard_deferred_releases(context, primary);
+    g_contexts.erase(it);
+}
+
 void wp_cuda_context_destroy(void* context)
 {
     if (context) {
-        CUcontext ctx = static_cast<CUcontext>(context);
-
-        // ensure this is not the current context
-        if (ctx == wp_cuda_context_get_current())
+        if (context == wp_cuda_context_get_current())
             wp_cuda_context_set_current(NULL);
-
-        // release the cached info about this context
-        ContextInfo* info = get_context_info(ctx);
-        void* device_context = NULL;
-        if (info) {
-            if (info->device_info)
-                device_context = wp_cuda_device_get_primary_context(info->device_info->ordinal);
-
-            if (info->stream)
-                check_cu(cuStreamDestroy_f(info->stream));
-
-            {
-                std::lock_guard<std::mutex> lock(g_capture_backing_mutex);
-                if (info->allocation_stream)
-                    check_cu(cuStreamDestroy_f(info->allocation_stream));
-            }
-
-            if (info->conditional_module)
-                check_cu(cuModuleUnload_f(info->conditional_module));
-
-            g_contexts.erase(ctx);
-        }
-
-        discard_deferred_releases(context, device_context);
-
-        check_cu(cuCtxDestroy_f(ctx));
+        wp_cuda_context_unmap(context);
+        check_cu(cuCtxDestroy_f(static_cast<CUcontext>(context)));
     }
 }
 
@@ -3540,6 +3540,7 @@ void wp_cuda_stream_register(void* context, void* stream)
 
     // populate stream info
     StreamInfo& stream_info = g_streams[static_cast<CUstream>(stream)];
+    stream_info.context = context ? static_cast<CUcontext>(context) : get_current_context();
     check_cu(cuEventCreate_f(&stream_info.cached_event, CU_EVENT_DISABLE_TIMING));
 }
 

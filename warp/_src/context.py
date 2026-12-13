@@ -4142,6 +4142,8 @@ class ModuleExec:
         if self.handle is not None:
             try:
                 if self.device.is_cuda:
+                    if self.device._is_unmapped:
+                        return
                     # use CUDA context guard to avoid side effects during garbage collection
                     with self.device.context_guard:
                         runtime.core.wp_cuda_unload_module(self.device.context, self.handle)
@@ -5953,7 +5955,8 @@ class Event:
             return
 
         try:
-            runtime.core.wp_cuda_event_destroy(self.cuda_event)
+            if not self.device._is_unmapped:
+                runtime.core.wp_cuda_event_destroy(self.cuda_event)
         except (TypeError, AttributeError):
             # Suppress TypeError and AttributeError when callables become None during shutdown
             pass
@@ -6030,6 +6033,8 @@ class Stream:
             return
 
         try:
+            if self.device._is_unmapped:
+                return
             if self.owner:
                 runtime.core.wp_cuda_stream_destroy(self.device.context, self.cuda_stream)
             else:
@@ -6198,6 +6203,7 @@ class Device:
 
         # context can be None to avoid acquiring primary contexts until the device is used
         self._context = context
+        self._is_unmapped = False
 
         # if the device context is not primary, it cannot be None
         if ordinal != -1 and not is_primary:
@@ -6209,6 +6215,7 @@ class Device:
         # streams will be created when context is acquired
         self._stream = None
         self.null_stream = None
+        self._deterministic_alloc_stream = None
 
         # maps streams to started graph captures
         self.captures = {}
@@ -6969,6 +6976,9 @@ _pending_external_releases = ContextVar("_pending_external_releases", default=No
 @contextmanager
 def _defer_external_capture_releases():
     """Run capture cleanup after leaving a caller's critical section."""
+    if _pending_external_releases.get() is not None:
+        yield
+        return
     pending = set()
     token = _pending_external_releases.set(pending)
     try:
@@ -6976,7 +6986,7 @@ def _defer_external_capture_releases():
     finally:
         _pending_external_releases.reset(token)
         for context in pending:
-            runtime._release_destroyed_external_captures(context, flush_deferred=True)
+            runtime._drain_external_captures(context)
 
 
 class Runtime:
@@ -8459,6 +8469,8 @@ class Runtime:
 
             self.core.wp_cuda_context_get_current.argtypes = None
             self.core.wp_cuda_context_get_current.restype = ctypes.c_void_p
+            self.core.wp_cuda_context_unmap.argtypes = [ctypes.c_void_p]
+            self.core.wp_cuda_context_unmap.restype = None
             self.core.wp_cuda_context_set_current.argtypes = [ctypes.c_void_p]
             self.core.wp_cuda_context_set_current.restype = None
             self.core.wp_cuda_context_push_current.argtypes = [ctypes.c_void_p]
@@ -9255,7 +9267,7 @@ class Runtime:
         with self._external_captures_lock:
             self._external_captures[token] = (graph.module_execs, graph._deterministic_buffer_refs)
 
-    def _retire_external_capture(self, token: int) -> None:
+    def _retire_external_capture(self, token: int, released: list) -> None:
         # Called with _external_captures_lock held. CUDA has finished every
         # use of the graph, including work launched from its executables.
         resources = self._external_captures.pop(token, None)
@@ -9264,19 +9276,36 @@ class Runtime:
 
         modules, buffers = resources
         for module in modules:
-            self._retired_external_resources[module.device.context].add(module)
+            if module.device._is_unmapped:
+                released.append(module)
+            else:
+                self._retired_external_resources[module.device.context].add(module)
         for buffer in buffers:
             allocator = getattr(buffer, "_allocator", None)
+            if buffer.device._is_unmapped:
+                # Pool allocations belong to the device and outlive the context.
+                if type(allocator) is CudaMempoolAllocator:
+                    buffer.device = self.cuda_primary_devices[buffer.device.ordinal]
+                    allocator = buffer._allocator = buffer.device.mempool_allocator
+                elif type(allocator) is CudaDefaultAllocator:
+                    buffer.deleter = None
+                    released.append(buffer)
+                    continue
             if type(allocator) is CudaMempoolAllocator:
                 buffer.deleter = allocator._deallocate_external_capture_buffer
                 self._retired_external_pool_buffers[buffer.device.context].append(buffer)
             else:
                 self._retired_external_resources[buffer.device.context].add(buffer)
 
-    def _release_destroyed_external_captures(self, context=None, *, flush_deferred=False, unmapping=False) -> None:
-        """Release retired resources on the owning context, or all contexts after a full sync."""
+        # The Python capture scope can outlive the CUDA graph and its context.
+        # Only the retirement queues should hold the graph's references now.
+        modules.clear()
+        buffers.clear()
+
+    def _release_destroyed_external_captures(self, context=None, *, after_capture=False) -> None:
+        """Schedule cleanup outside the callback lock when called from JAX."""
         if not (
-            flush_deferred
+            after_capture
             or self._external_captures
             or self._retired_external_resources
             or self._retired_external_pool_buffers
@@ -9284,13 +9313,15 @@ class Runtime:
             return
 
         pending = _pending_external_releases.get()
-        if pending is not None and not unmapping:
+        if pending is not None:
             pending.add(context)
-            return
+        else:
+            self._drain_external_captures(context, after_capture=after_capture)
 
-        # A finalizer may have queued an unload during a concurrent capture.
-        # On unmap, hand retired resources to CUDA while the context is valid.
-        release_modules = unmapping or self.core.wp_cuda_release_deferred_modules(context)
+    def _drain_external_captures(self, context, *, after_capture=False, unmapping=False) -> None:
+        # An ordinary capture can defer unloads from any GPU. A JAX callback
+        # must leave peer modules for their owning GPU.
+        release_modules = unmapping or self.core.wp_cuda_release_deferred_modules(None if after_capture else context)
         released = []
         with self._external_captures_lock:
             if self._external_captures:
@@ -9299,7 +9330,7 @@ class Runtime:
                 while True:
                     count = self.core.wp_cuda_pop_destroyed_external_captures(buf, batch_size)
                     for token in buf[:count]:
-                        self._retire_external_capture(token)
+                        self._retire_external_capture(token, released)
                     if count < batch_size:
                         break
 
@@ -9539,7 +9570,17 @@ class Runtime:
         target_context = device.context
         target_ordinal = device.ordinal
 
-        self._release_destroyed_external_captures(target_context, unmapping=True)
+        if not device.is_primary and device.captures:
+            raise RuntimeError(f"Cannot unmap device {device} while graph capture is active")
+
+        self._drain_external_captures(target_context, unmapping=True)
+        if not device.is_primary:
+            # Release our streams while the context is valid. CUDA can report
+            # graph destruction after the external owner destroys the context.
+            device._stream = None
+            device._deterministic_alloc_stream = None
+            device._is_unmapped = True
+            self.core.wp_cuda_context_unmap(target_context)
         del self.device_map[alias]
         del self.context_map[target_context]
         self.cuda_devices.remove(device)
@@ -9804,7 +9845,13 @@ def map_cuda_device(alias: str, context: ctypes.c_void_p | None = None) -> Devic
 
 
 def unmap_cuda_device(alias: str) -> None:
-    """Remove a CUDA device with the given alias."""
+    """Remove a CUDA device with the given alias.
+
+    End any active Warp capture on a custom context before unmapping it.
+    Warp releases its stream registrations during unmapping. The owner of
+    the context can then destroy it. CUDA reclaims any context-owned handles
+    still in use by an external graph when the context is destroyed.
+    """
 
     init()
 
@@ -14096,15 +14143,15 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
         runtime._apic_capture = None
         runtime._apic_graph = None
 
-    if not result:
-        # Native failure cleanup already releases any unpublished capture graph.
-        graph.graph = None
-        # A concrete error should've already been reported, so we don't need to go into details here
-        raise RuntimeError(f"CUDA graph capture failed. {runtime.get_error_string()}")
-
-    # set the graph executable
-    graph.graph = g
+    # Native failure cleanup releases the unpublished graph. Preserve the
+    # capture error before draining modules deferred by the last capture.
+    error = runtime.get_error_string() if not result else None
+    graph.graph = g if result else None
     graph.graph_exec = None  # Lazy initialization
+    if not graph._is_external and not runtime.captures:
+        runtime._release_destroyed_external_captures(device.context, after_capture=True)
+    if not result:
+        raise RuntimeError(f"CUDA graph capture failed. {error}")
 
     if graph._is_external:
         if graph.module_execs or graph._deterministic_buffer_refs:
@@ -14112,8 +14159,6 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
             if not token:
                 raise RuntimeError(f"Failed to retain external CUDA graph capture. {runtime.get_error_string()}")
             runtime._retain_external_capture(int(token), graph)
-    elif not runtime.captures:
-        runtime._release_destroyed_external_captures(device.context, flush_deferred=True)
 
     return graph
 
