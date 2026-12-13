@@ -1369,6 +1369,41 @@ def test_ffi_jax_callable_graph_cache(test, device):
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_staged_setup_retry(test, device):
+    """Retry on the same stream with fresh inputs and the original staging buffers."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    captures = []
+
+    def copy_inputs(a: wp.array[float], b: wp.array[float], c: wp.array[float], d: wp.array[float]):
+        captures.append((a.ptr, b.ptr, c.ptr, d.ptr))
+        cache_key_staging_func(a, b, c, d)
+
+    callback = wp.jax_callable(
+        copy_inputs, num_outputs=2, stage_in_argnames=["a"], graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX
+    )
+    run = jax.jit(callback)
+    values = np.arange(8, dtype=np.float32)
+
+    def inputs(offset):
+        return jax.device_put(values + offset, jax_device), jax.device_put(values + 10 * offset, jax_device)
+
+    with (
+        mock.patch.object(wp._src.context.runtime.core, "wp_cuda_graph_create_exec", return_value=False),
+        contextlib.redirect_stdout(io.StringIO()),
+        test.assertRaisesRegex(Exception, "Graph creation error"),
+    ):
+        jax.block_until_ready(run(*inputs(1)))
+
+    for offset in (2, 3):
+        dynamic, initial = run(*inputs(offset))
+        np.testing.assert_array_equal(dynamic, values + offset)
+        np.testing.assert_array_equal(initial, values + 20)
+    test.assertEqual(len(captures), 2)
+    test.assertEqual(captures[0], captures[1])
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
 def test_ffi_jax_callable_selective_staged_inputs(test, device):
     jax = _import_jax()
     jnp = _import_jax_numpy()
@@ -1384,6 +1419,14 @@ def test_ffi_jax_callable_selective_staged_inputs(test, device):
                 dynamic, initial = run(a, b)
                 np.testing.assert_array_equal(dynamic, values + offset)
                 np.testing.assert_array_equal(initial, values + 100)
+
+            # An FFI error aborts execution before the XLA stream can run an end-capture hook.
+            # Report an active capture without leaving that stream in capture mode on error.
+            with (
+                mock.patch.object(wp._src.context.runtime.core, "wp_cuda_stream_is_capturing", return_value=1),
+                test.assertRaisesRegex(Exception, "not supported during an active CUDA stream capture"),
+            ):
+                jax.block_until_ready(run(a, b))
 
     # An un-staged in_out argument must only enqueue one initial copy (avoiding overlapping
     # destinations in cuMemcpyBatchAsync).
@@ -3514,6 +3557,7 @@ else:
             test_ffi_jax_callable_graph_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
             test_ffi_jax_callable_selective_staged_inputs,
+            test_ffi_jax_callable_staged_setup_retry,
             test_ffi_jax_cuda_requires_cuda_support,
         )
         for test_func in cuda_only_jax_tests:

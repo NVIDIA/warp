@@ -754,6 +754,7 @@ just focus on the differences:
   and every non-empty array output is copied back on each call.
   Use ``stage_in_argnames`` and ``stage_out_argnames`` to restrict these per-call copies to a non-empty subset.
   Omitted inputs keep the values copied during graph setup, while omitted outputs are not copied back.
+  Selective staging requires a stream without an active CUDA capture.
   Benchmark both staged modes for the target workload.
   On CPU, ``JaxCallableGraphMode.JAX`` and ``JaxCallableGraphMode.NONE`` run without graph capture.
   The Warp graph modes require CUDA and raise an error on CPU.

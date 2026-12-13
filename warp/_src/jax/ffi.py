@@ -644,10 +644,7 @@ class FfiDeviceCallDesc:
     def __init__(self):
         self.capture = None
 
-        # staging arrays
-        self.input_staging_arrays = None  # inputs copied on each call
-        self.output_staging_arrays = None  # outputs copied on each call
-        self.static_staging_arrays = None  # arrays copied only once
+        self.staging_arrays = {}
 
         # input memcpy info
         self.input_memcpy_count = 0
@@ -956,9 +953,16 @@ class FfiCallable:
                         "This Warp build does not include CUDA support",
                     )
 
-                if self.graph_mode == JaxCallableGraphMode.WARP_STAGED_EX:
+                if self.graph_mode in (JaxCallableGraphMode.WARP_STAGED, JaxCallableGraphMode.WARP_STAGED_EX):
                     cuda_stream = get_stream_from_callframe(call_frame.contents)
-                    if not wp._src.context.runtime.core.wp_cuda_stream_is_capturing(cuda_stream):
+                    if wp._src.context.runtime.core.wp_cuda_stream_is_capturing(cuda_stream):
+                        if self.stage_in_argnames is not None or self.stage_out_argnames is not None:
+                            return create_invalid_argument_ffi_error(
+                                call_frame.contents.api,
+                                f"JaxCallableGraphMode.{self.graph_mode.name} with stage_in_argnames or stage_out_argnames "
+                                "is not supported during an active CUDA stream capture",
+                            )
+                    elif self.graph_mode == JaxCallableGraphMode.WARP_STAGED_EX:
                         self._run_staged_external(call_frame.contents, call_desc, inputs, outputs, cuda_stream)
                         return None
 
@@ -1182,7 +1186,8 @@ class FfiCallable:
         # Keep each input copy, graph launch, and output copy together on this
         # stream. A CUDA enqueue may wait for another GPU to reach a collective.
         with desc.lock:
-            if desc.capture is None:
+            capture = desc.capture
+            if capture is None:
                 with _FFI_CALLBACK_LOCK:
                     device = wp.get_cuda_device(ordinal)
                     _load_ffi_module(wp.get_module(self.func.__module__), device)
@@ -1195,7 +1200,6 @@ class FfiCallable:
                         if not initial_copies:
                             with wp.ScopedCapture() as capture:
                                 self.func(*args)
-                            desc.capture = capture
 
                 # Populate selectively staged buffers on the XLA stream before capture.
                 # A static input can also block behind a collective.
@@ -1219,9 +1223,8 @@ class FfiCallable:
                         with wp.ScopedStream(desc.stream, sync_enter=False):
                             with wp.ScopedCapture() as capture:
                                 self.func(*args)
-                        desc.capture = capture
 
-            graph = desc.capture.graph
+            graph = capture.graph
             runtime = wp._src.context.runtime
             for i, input_idx in enumerate(desc.input_memcpy_indices):
                 desc.input_memcpy_srcs[i] = inputs[input_idx].contents.data
@@ -1249,8 +1252,13 @@ class FfiCallable:
             ):
                 raise RuntimeError(f"Failed to run output memcpy batch: {runtime.get_error_string()}")
 
+            # A failed first call must refresh the setup-time inputs on retry.
+            desc.capture = capture
+
     def _prepare_staging(self, arg_list, device_desc):
-        # create staging arrays
+        # An earlier attempt may still have copies in flight. Reusing its buffers on
+        # the same stream orders the retry after those copies without a host wait.
+        staging_arrays = device_desc.staging_arrays if isinstance(device_desc, FfiStagedStreamDesc) else {}
         input_callback_arrays = []
         input_staging_arrays = []
         input_memcpy_indices = []
@@ -1261,7 +1269,10 @@ class FfiCallable:
         for i, arg in enumerate(arg_list):
             # we only care about arrays with non-zero size
             if isinstance(arg, wp.array) and arg.size > 0:
-                staging_arr = wp.empty_like(arg)
+                staging_arr = staging_arrays.get(i)
+                if staging_arr is None:
+                    staging_arr = wp.empty_like(arg)
+                    staging_arrays[i] = staging_arr
                 needs_initial_copy = False
                 input_idx = self.arg_input_indices[i]
                 if input_idx is not None:
@@ -1316,11 +1327,7 @@ class FfiCallable:
             device_desc.output_memcpy_sizes[i] = size
             device_desc.output_memcpy_kinds[i] = CudaMemcpyKind.D2D
 
-        # hang on to the staging arrays to prevent GC
-        # TODO: we should have a way of freeing this
-        device_desc.input_staging_arrays = input_staging_arrays
-        device_desc.output_staging_arrays = output_staging_arrays
-        device_desc.static_staging_arrays = [dst for dst, _ in initial_copies]
+        device_desc.staging_arrays = staging_arrays
 
         if wp.config.log_level <= wp.LOG_DEBUG:
             # print some stats
@@ -1842,11 +1849,13 @@ def jax_callable(
             buffers on each call in ``WARP_STAGED`` or ``WARP_STAGED_EX`` mode.
             If ``None``, copy every non-empty array input. When specific names
             are provided, other array inputs keep the values copied during
-            graph setup.
+            graph setup. Not supported during an active external CUDA stream
+            capture.
         stage_out_argnames: Names of non-empty array outputs to copy from staging
             buffers on each call in ``WARP_STAGED`` or ``WARP_STAGED_EX`` mode.
             If ``None``, copy every non-empty array output. When specific names
-            are provided, other array outputs are not copied back.
+            are provided, other array outputs are not copied back. Not supported
+            during an active external CUDA stream capture.
         graph_cache_max: Maximum number of cached graphs captured using ``JaxCallableGraphMode.WARP``.
             If ``None``, the graph cache is unlimited.
         module_preload_mode: Specify the devices where the module should be preloaded.
