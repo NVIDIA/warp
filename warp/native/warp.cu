@@ -3712,6 +3712,10 @@ bool wp_cuda_graph_begin_capture(void* context, void* stream, int external, int 
             wp::set_error_string("Warp error: stream is not capturing");
             return false;
         }
+        if (g_captures.find(get_capture_id(cuda_stream)) != g_captures.end()) {
+            wp::set_error_string("Warp error: this CUDA capture is already registered with Warp");
+            return false;
+        }
     } else {
         // Lazily registering a context warms up CUDA mempool state with default-stream
         // cudaMallocAsync/cudaFreeAsync calls; do that before capture starts.
@@ -4036,13 +4040,6 @@ size_t wp_cuda_pop_destroyed_external_captures(uint64_t* tokens_out, size_t max_
     }
     g_destroyed_external_captures.resize(start);
     return count;
-}
-
-int wp_cuda_run_deferred_actions(void* context)
-{
-    if (g_capture_count.load(std::memory_order_acquire) != 0 || has_detached_external_capture())
-        return -1;
-    return release_deferred(context);
 }
 
 bool wp_capture_debug_dot_print(void* graph, const char* path, uint32_t flags)

@@ -30,6 +30,7 @@ from warp.tests.unittest_utils import (
     get_test_devices,
     get_test_devices_with_cuda_graph_module_load,
     get_test_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+    suppress_native_error_output,
 )
 
 
@@ -1558,7 +1559,14 @@ def test_cuda_external_capture_retains_modules_until_graph_destroy(test, device)
 
     try:
         with wp.ScopedDevice(device):
-            # Capture 1: single Warp external capture
+            # A single external capture can use modules on several GPUs.
+            peer = next((d for d in get_selected_cuda_test_devices() if d.ordinal != device.ordinal), None)
+            if peer is not None:
+                peer_stream = wp.get_stream(peer)
+                peer_data = wp.ones(16, dtype=float, device=peer)
+                wp.load_module(module=module_b, device=peer)
+                peer_exec_ref = weakref.ref(module_b.execs[(peer.context, module_b.options["block_dim"])])
+
             wp.load_module(module=module, device=device)
             exec1 = module.execs[(device.context, module.options["block_dim"])]
             exec1_ref = weakref.ref(exec1)
@@ -1567,7 +1575,16 @@ def test_cuda_external_capture_retains_modules_until_graph_destroy(test, device)
             # CU_STREAM_CAPTURE_MODE_RELAXED = 2
             test.assertEqual(cuda_driver.cuStreamBeginCapture_v2(stream_ptr, 2), 0)
             with wp.ScopedCapture(stream=stream, external=True):
+                with (
+                    suppress_native_error_output(),
+                    test.assertRaisesRegex(RuntimeError, "already registered with Warp"),
+                ):
+                    wp.capture_begin(stream=stream, external=True)
                 wp.launch(ext_scale_kernel, dim=16, inputs=[src, out1, 2.0], stream=stream)
+                if peer is not None:
+                    peer_stream.wait_stream(stream)
+                    wp.launch(ext_scale_kernel_b, dim=16, inputs=[peer_data, peer_data, 2.0], stream=peer_stream)
+                    stream.wait_stream(peer_stream)
             test.assertEqual(cuda_driver.cuStreamEndCapture(stream_ptr, ctypes.byref(graph1)), 0)
             test.assertEqual(cuda_driver.cuGraphInstantiateWithFlags(ctypes.byref(graph_exec1), graph1, 0), 0)
 
@@ -1633,11 +1650,14 @@ def test_cuda_external_capture_retains_modules_until_graph_destroy(test, device)
             with wp.ScopedCapture(stream=stream, external=True):
                 wp.launch(ext_scale_kernel, dim=16, inputs=[src, out3, 4.0], stream=stream)
             test.assertEqual(cuda_driver.cuStreamEndCapture(stream_ptr, ctypes.byref(graph_tl)), 0)
-            # Graph 1's retired token was drained safely during the THREAD_LOCAL capture, deferring
-            # its native module unload until a capture-safe flush runs.
-            test.assertIn(device.context, wp._src.context.runtime._deferred_external_release_contexts)
+            # Keep the module alive until cleanup can run on this GPU outside capture.
+            test.assertIsNotNone(exec1_ref())
             wp._src.context.runtime._release_destroyed_external_captures(device.context)
-            test.assertNotIn(device.context, wp._src.context.runtime._deferred_external_release_contexts)
+            test.assertIsNone(exec1_ref())
+            if peer is not None:
+                test.assertIsNotNone(peer_exec_ref())
+                wp.synchronize_device(peer)
+                test.assertIsNone(peer_exec_ref())
 
             test.assertEqual(cuda_driver.cuGraphInstantiateWithFlags(ctypes.byref(graph_exec_tl), graph_tl, 0), 0)
             test.assertEqual(cuda_driver.cuGraphLaunch(graph_exec_tl, stream_ptr), 0)

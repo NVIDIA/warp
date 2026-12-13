@@ -1602,6 +1602,22 @@ def test_ffi_jax_callable_multiple_external_captures_retain_modules(test, device
                     test.fail("CUDA did not report graph destruction")
                 time.sleep(0.01)
 
+            # Drain the token during another capture. Its module must not end up
+            # on a native release queue that a peer's first capture can drain.
+            with wp.ScopedDevice(device):
+                stream = wp.get_stream(device)
+                empty_graph = ctypes.c_void_p()
+                test.assertEqual(cuda_driver.cuStreamBeginCapture_v2(stream.cuda_stream, 1), 0)
+                try:
+                    with wp.ScopedCapture(stream=stream, external=True, force_module_load=False):
+                        pass
+                finally:
+                    result = cuda_driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(empty_graph))
+                    if empty_graph:
+                        test.assertEqual(cuda_driver.cuGraphDestroy(empty_graph), 0)
+                    test.assertEqual(result, 0)
+            test.assertIsNotNone(exec1_ref())
+
             # Only a callback on the owning GPU can retire the module.
             for peer in pmap_warp_devices:
                 if peer != device and peer in jax_cuda_candidate_devices:
