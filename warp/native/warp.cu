@@ -689,7 +689,12 @@ bool release_or_defer(ReleaseKind kind, void* context, uint64_t handle)
     return release_now(kind, handle);
 }
 
-static int release_deferred(void* context = NULL, int device_ordinal = -1)
+static bool is_stream_ordered_free(ReleaseKind kind)
+{
+    return kind == ReleaseKind::DeviceFreeAsync || kind == ReleaseKind::DeviceFreeAsyncUnmapped;
+}
+
+static int release_deferred(void* context = NULL, int device_ordinal = -1, bool mempool_only = false)
 {
     // release outside the lock, since frees can block on device synchronization
     std::vector<ReleaseInfo> pending;
@@ -702,7 +707,7 @@ static int release_deferred(void* context = NULL, int device_ordinal = -1)
         for (const ReleaseInfo& info : g_deferred_releases) {
             const bool matches_target = !context || !info.context || info.context == context
                 || (device_ordinal >= 0 && info.device_ordinal == device_ordinal);
-            if (matches_target)
+            if (matches_target && (!mempool_only || is_stream_ordered_free(info.kind)))
                 pending.push_back(info);
             else
                 kept.push_back(info);
@@ -734,9 +739,7 @@ static void discard_deferred_releases(void* context, void* device_context)
     std::vector<ReleaseInfo> kept;
     for (ReleaseInfo info : g_deferred_releases) {
         if (info.context == context) {
-            bool stream_ordered
-                = info.kind == ReleaseKind::DeviceFreeAsync || info.kind == ReleaseKind::DeviceFreeAsyncUnmapped;
-            if (!stream_ordered || !device_context)
+            if (!is_stream_ordered_free(info.kind) || !device_context)
                 continue;
             info.context = device_context;
         }
@@ -1028,6 +1031,16 @@ void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* 
 
     void* ptr = NULL;
     uint64_t capture_id = wp_cuda_stream_is_capturing(stream) ? get_capture_id(stream) : 0;
+
+    // A nested capture can miss both drain points while another GPU is capturing.
+    // Reclaim this context's pool allocations before requesting more memory.
+    if (!capture_id && g_deferred_releases_count.load(std::memory_order_acquire) != 0
+        && g_capture_count.load(std::memory_order_acquire) == 0) {
+        void* alloc_context = context ? context : get_current_context();
+        if (alloc_context)
+            release_deferred(alloc_context, -1, true);
+    }
+
     CaptureInfo* capture = capture_id ? find_capture_info(capture_id) : NULL;
     bool conditional_body = capture && capture->id != capture_id;
     if (conditional_body) {

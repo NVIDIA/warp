@@ -98,6 +98,10 @@ def _buffer_shape(buffer):
     return tuple(buffer.dims[: buffer.rank])
 
 
+def _buffer_key(buffer):
+    return buffer.data, _buffer_shape(buffer)
+
+
 def collapse_batch_dims(shape, desired_ndim):
     # roll leading batch dims into one
     while len(shape) > desired_ndim:
@@ -676,28 +680,6 @@ class FfiStagedStreamDesc(FfiDeviceCallDesc):
         self.memcpy_dsts = None
         self.memcpy_sizes = None
         self.memcpy_kinds = None
-        # Superseded staging arrays from failed initial setup attempts paired with a
-        # non-blocking completion event on the callback stream so they are reclaimed
-        # once any partially enqueued copies finish.
-        self._retired_staging_arrays = []
-
-    def __del__(self):
-        retired = getattr(self, "_retired_staging_arrays", None)
-        if not retired:
-            return
-        try:
-            context_mod = getattr(getattr(wp, "_src", None), "context", None)
-            runtime = getattr(context_mod, "runtime", None)
-            core = getattr(runtime, "core", None)
-            if core is None:
-                return
-            for event, _ in retired:
-                if event:
-                    core.wp_cuda_event_destroy(event)
-        except (TypeError, AttributeError):
-            pass
-        finally:
-            retired.clear()
 
 
 class FfiCallable:
@@ -1112,52 +1094,14 @@ class FfiCallable:
         if not runtime.core.wp_memcpy_batch(device.context, destinations, sources, sizes, count, cuda_stream):
             raise RuntimeError(f"Failed to initialize staging buffers: {runtime.get_error_string()}")
 
-    @staticmethod
-    def _retire_staging_arrays(device, cuda_stream, desc, arrays):
-        # Work already enqueued on cuda_stream may still be in flight; record a
-        # non-blocking completion event when the stream is not capturing so a later
-        # call can reclaim these buffers once cuda_stream finishes without synchronizing
-        # or holding _FFI_CALLBACK_LOCK.
-        event = None
-        cuda_event = None
-        try:
-            runtime = wp._src.context.runtime
-            if not runtime.core.wp_cuda_stream_is_capturing(cuda_stream):
-                cuda_event = runtime.core.wp_cuda_event_create(device.context, wp.Event.Flags.DISABLE_TIMING)
-                if cuda_event:
-                    with device.context_guard:
-                        runtime.core.wp_cuda_event_record(cuda_event, cuda_stream, False)
-                    event = cuda_event
-        except Exception:
-            if cuda_event:
-                try:
-                    runtime.core.wp_cuda_event_destroy(cuda_event)
-                except Exception:
-                    pass
-            event = None
-        desc._retired_staging_arrays.append((event, list(arrays)))
-
-    @staticmethod
-    def _reclaim_retired_staging_arrays(desc):
-        if not desc._retired_staging_arrays:
-            return
-        runtime = wp._src.context.runtime
-        remaining = []
-        for event, arrays in desc._retired_staging_arrays:
-            if event is not None and runtime.core.wp_cuda_event_query(event) == 0:
-                runtime.core.wp_cuda_event_destroy(event)
-            else:
-                remaining.append((event, arrays))
-        desc._retired_staging_arrays = remaining
-
     def _run_warp_captured(self, frame, call_id, call_desc, inputs, outputs, cuda_stream):
         ordinal = get_device_ordinal_from_callframe(frame)
         # Include cuda_stream so two streams never launch the same cudaGraphExec_t concurrently.
         capture_key = (
             call_id,
             cuda_stream,
-            *(inputs[i].contents.data for i in self.array_input_indices),
-            *(outputs[i].contents.data for i in self.array_output_indices),
+            *(_buffer_key(inputs[i].contents) for i in self.array_input_indices),
+            *(_buffer_key(outputs[i].contents) for i in self.array_output_indices),
         )
         stream_lock = self._get_stream_lock(ordinal, cuda_stream)
         capture = None
@@ -1174,35 +1118,20 @@ class FfiCallable:
                 # cannot leave this frame holding the last reference to an evicted cache dict.
                 dev_captures = None
 
-            if capture is not None:
-                runtime = wp._src.context.runtime
-                if not runtime.core.wp_cuda_graph_launch(capture.graph.graph_exec, cuda_stream):
-                    raise RuntimeError(f"Graph launch error: {runtime.get_error_string()}")
-            else:
+            cache_miss = capture is None
+            if cache_miss:
                 with _FFI_CALLBACK_LOCK:
                     device = wp.get_cuda_device(ordinal)
                     _load_ffi_module(wp.get_module(self.func.__module__), device)
-                    stream = wp.Stream(device, cuda_stream=cuda_stream)
-                    try:
-                        arg_list = self._build_arg_list(inputs, outputs, call_desc, device)
-                        with wp.ScopedStream(stream, sync_enter=False):
-                            with wp.ScopedCapture() as capture:
-                                self.func(*arg_list)
-                    finally:
-                        del stream
+                    arg_list = self._build_arg_list(inputs, outputs, call_desc, device)
+                    with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
+                        with wp.ScopedCapture() as capture:
+                            self.func(*arg_list)
 
-                # Instantiate (including cudaGraphUpload) and launch outside _FFI_CALLBACK_LOCK
-                # so launch-queue backpressure behind a collective cannot block peer GPUs.
-                runtime = wp._src.context.runtime
-                graph_exec = ctypes.c_void_p()
-                if not runtime.core.wp_cuda_graph_create_exec(
-                    capture.graph.device.context, cuda_stream, capture.graph.graph, ctypes.byref(graph_exec)
-                ):
-                    raise RuntimeError(f"Graph creation error: {runtime.get_error_string()}")
-                capture.graph.graph_exec = graph_exec
-                if not runtime.core.wp_cuda_graph_launch(capture.graph.graph_exec, cuda_stream):
-                    raise RuntimeError(f"Graph launch error: {runtime.get_error_string()}")
+            # Instantiation and launch can both wait for a peer GPU at a collective.
+            wp._src.context._launch_cuda_graph(capture.graph, cuda_stream)
 
+            if cache_miss:
                 with self._captures_lock:
                     if self._graph_cache_max is None or self._graph_cache_max > 0:
                         dev_captures = self.captures[ordinal]
@@ -1222,7 +1151,27 @@ class FfiCallable:
         evicted.clear()
         del capture
 
-    def _capture_staged_internal(self, device, cuda_stream, args, desc):
+    def _prepare_staged_capture(self, ordinal, cuda_stream, call_desc, desc, inputs, outputs):
+        with _FFI_CALLBACK_LOCK:
+            device = wp.get_cuda_device(ordinal)
+            _load_ffi_module(wp.get_module(self.func.__module__), device)
+            args = self._build_arg_list(inputs, outputs, call_desc, device)
+            with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
+                initial_copies = self._prepare_staging(args, desc)
+                if not initial_copies:
+                    return self._capture_staged(device, cuda_stream, args, desc)
+
+        self._copy_initial_staging(device, cuda_stream, initial_copies)
+        with _FFI_CALLBACK_LOCK:
+            with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
+                return self._capture_staged(device, cuda_stream, args, desc)
+
+    def _capture_staged(self, device, cuda_stream, args, desc):
+        if self.graph_mode == JaxCallableGraphMode.WARP_STAGED_EX:
+            with wp.ScopedCapture() as capture:
+                self.func(*args)
+            return capture
+
         wp_cuda_graph_insert_memcpy_batch = wp._src.context.runtime.core.wp_cuda_graph_insert_memcpy_batch
         input_memcpy_count = desc.input_memcpy_count
         output_memcpy_count = desc.output_memcpy_count
@@ -1288,32 +1237,10 @@ class FfiCallable:
         # Keep memcpy node updates and graph launch together on this stream.
         # A CUDA enqueue may wait for another GPU to reach a collective.
         with desc.lock:
-            self._reclaim_retired_staging_arrays(desc)
             if desc.capture is None:
-                capture = None
-                with _FFI_CALLBACK_LOCK:
-                    device = wp.get_cuda_device(ordinal)
-                    _load_ffi_module(wp.get_module(self.func.__module__), device)
-                    args = self._build_arg_list(inputs, outputs, call_desc, device)
-                    with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
-                        initial_copies = self._prepare_staging(args, desc)
-                        if not initial_copies:
-                            capture = self._capture_staged_internal(device, cuda_stream, args, desc)
-
-                try:
-                    if initial_copies:
-                        self._copy_initial_staging(device, cuda_stream, initial_copies)
-
-                        with _FFI_CALLBACK_LOCK:
-                            with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
-                                capture = self._capture_staged_internal(device, cuda_stream, args, desc)
-
-                    wp._src.context._launch_cuda_graph(capture.graph, cuda_stream)
-                    desc.capture = capture
-                except Exception:
-                    if initial_copies:
-                        self._retire_staging_arrays(device, cuda_stream, desc, [dst for dst, _ in initial_copies])
-                    raise
+                capture = self._prepare_staged_capture(ordinal, cuda_stream, call_desc, desc, inputs, outputs)
+                wp._src.context._launch_cuda_graph(capture.graph, cuda_stream)
+                desc.capture = capture
                 return
 
             graph_exec = desc.capture.graph.graph_exec
@@ -1343,8 +1270,7 @@ class FfiCallable:
                     ):
                         raise RuntimeError(f"Failed to update graph memcpy batch: {runtime.get_error_string()}")
 
-            if not runtime.core.wp_cuda_graph_launch(graph_exec, cuda_stream):
-                raise RuntimeError(f"Graph launch error: {runtime.get_error_string()}")
+            wp._src.context._launch_cuda_graph(desc.capture.graph, cuda_stream)
 
     def _run_staged_external(self, frame, call_desc, inputs, outputs, cuda_stream):
         ordinal = get_device_ordinal_from_callframe(frame)
@@ -1355,23 +1281,7 @@ class FfiCallable:
         with desc.lock:
             capture = desc.capture
             if capture is None:
-                with _FFI_CALLBACK_LOCK:
-                    device = wp.get_cuda_device(ordinal)
-                    _load_ffi_module(wp.get_module(self.func.__module__), device)
-                    args = self._build_arg_list(inputs, outputs, call_desc, device)
-                    with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
-                        initial_copies = self._prepare_staging(args, desc)
-                        if not initial_copies:
-                            with wp.ScopedCapture() as capture:
-                                self.func(*args)
-
-                if initial_copies:
-                    self._copy_initial_staging(device, cuda_stream, initial_copies)
-
-                    with _FFI_CALLBACK_LOCK:
-                        with wp.ScopedStream(wp.Stream(device, cuda_stream=cuda_stream), sync_enter=False):
-                            with wp.ScopedCapture() as capture:
-                                self.func(*args)
+                capture = self._prepare_staged_capture(ordinal, cuda_stream, call_desc, desc, inputs, outputs)
 
             graph = capture.graph
             runtime = wp._src.context.runtime
@@ -1407,7 +1317,7 @@ class FfiCallable:
     def _prepare_staging(self, arg_list, device_desc):
         # An earlier attempt may still have copies in flight. Reusing its buffers on
         # the same stream orders the retry after those copies without a host wait.
-        staging_arrays = device_desc.staging_arrays if isinstance(device_desc, FfiStagedStreamDesc) else {}
+        staging_arrays = device_desc.staging_arrays
         input_callback_arrays = []
         input_staging_arrays = []
         input_memcpy_indices = []
@@ -1475,8 +1385,6 @@ class FfiCallable:
             device_desc.output_memcpy_dsts[i] = output_callback_arrays[i].ptr
             device_desc.output_memcpy_sizes[i] = size
             device_desc.output_memcpy_kinds[i] = CudaMemcpyKind.D2D
-
-        device_desc.staging_arrays = staging_arrays
 
         if wp.config.log_level <= wp.LOG_DEBUG:
             # print some stats

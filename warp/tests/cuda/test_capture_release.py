@@ -460,6 +460,34 @@ def test_peer_device_deferred_release_not_drained_by_other_gpu_capture_end(test,
         wp.set_mempool_enabled(dev1, prev_dev1_mempool)
 
 
+def test_nested_capture_reclaims_mempool_allocations(test, device):
+    """Nested captures must not accumulate a batch of deferred frees per iteration."""
+    devices = get_selected_cuda_test_devices_with_mempool()
+    if len(devices) < 2:
+        test.skipTest("Requires two CUDA devices with memory pools")
+
+    peer = devices[1]
+    with wp.ScopedMempool(device, enable=True):
+        inner = wp.zeros(4, device=device)
+        outer = wp.zeros(4, device=peer)
+        wp.synchronize_device(device)
+        baseline = wp.get_mempool_used_mem_current(device)
+        size = 4 * 1024 * 1024
+        for _ in range(4):
+            scratch = wp.empty(size, dtype=wp.uint8, device=device)
+            with wp.ScopedCapture(peer, force_module_load=False):
+                outer.zero_()
+                with wp.ScopedCapture(device, force_module_load=False):
+                    inner.zero_()
+                    del scratch
+            wp.synchronize_stream(device)
+
+        # The last free can still be queued until the next allocation on this device.
+        used = wp.get_mempool_used_mem_current(device) - baseline
+        wp.synchronize_device(device)
+        test.assertLessEqual(used, size)
+
+
 class TestCaptureRelease(unittest.TestCase):
     pass
 
@@ -509,6 +537,12 @@ add_function_test(
     "test_cross_thread_release_during_thread_local_capture",
     test_cross_thread_release_during_thread_local_capture,
     devices=mempool_devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_nested_capture_reclaims_mempool_allocations",
+    test_nested_capture_reclaims_mempool_allocations,
+    devices=mempool_devices[:1],
 )
 add_function_test(
     TestCaptureRelease,

@@ -1413,38 +1413,41 @@ def test_ffi_jax_callable_staged_setup_retry(test, device):
         captures.append((a.ptr, b.ptr, c.ptr, d.ptr))
         cache_key_staging_func(a, b, c, d)
 
-    callback = wp.jax_callable(
-        copy_inputs,
-        num_outputs=2,
-        stage_in_argnames=["a"],
-        graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX,
-        vmap_method="broadcast_all",
-    )
-    run = jax.jit(callback)
     values = np.arange(8, dtype=np.float32)
 
     def inputs(offset):
         return jax.device_put(values + offset, jax_device), jax.device_put(values + 10 * offset, jax_device)
 
-    with (
-        mock.patch.object(wp._src.context.runtime.core, "wp_cuda_graph_create_exec", return_value=False),
-        contextlib.redirect_stdout(io.StringIO()),
-        test.assertRaisesRegex(Exception, "Graph creation error"),
-    ):
-        jax.block_until_ready(run(*inputs(1)))
+    for mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
+        with test.subTest(graph_mode=mode):
+            captures.clear()
+            callback = wp.jax_callable(
+                copy_inputs,
+                num_outputs=2,
+                stage_in_argnames=["a"],
+                graph_mode=mode,
+                vmap_method="broadcast_all",
+            )
+            run = jax.jit(callback)
+            with (
+                mock.patch.object(wp._src.context.runtime.core, "wp_cuda_graph_create_exec", return_value=False),
+                contextlib.redirect_stdout(io.StringIO()),
+                test.assertRaisesRegex(Exception, "Graph creation error"),
+            ):
+                jax.block_until_ready(run(*inputs(1)))
 
-    # Batching the jitted call preserves the call ID and changes the buffer shapes.
-    batched = jax.device_put(np.stack([values, values + 1]), jax_device)
-    dynamic, initial = jax.vmap(run)(batched, batched + 10)
-    np.testing.assert_array_equal(dynamic, batched)
-    np.testing.assert_array_equal(initial, batched + 10)
+            # Batching the jitted call preserves the call ID and changes the buffer shapes.
+            batched = jax.device_put(np.stack([values, values + 1]), jax_device)
+            dynamic, initial = jax.vmap(run)(batched, batched + 10)
+            np.testing.assert_array_equal(dynamic, batched)
+            np.testing.assert_array_equal(initial, batched + 10)
 
-    for offset in (2, 3):
-        dynamic, initial = run(*inputs(offset))
-        np.testing.assert_array_equal(dynamic, values + offset)
-        np.testing.assert_array_equal(initial, values + 20)
-    test.assertEqual(len(captures), 3)
-    test.assertEqual(captures[0], captures[2])
+            for offset in (2, 3):
+                dynamic, initial = run(*inputs(offset))
+                np.testing.assert_array_equal(dynamic, values + offset)
+                np.testing.assert_array_equal(initial, values + 20)
+            test.assertEqual(len(captures), 3)
+            test.assertEqual(captures[0], captures[2])
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
@@ -3371,10 +3374,11 @@ class TestJax(unittest.TestCase):
         )
         call_desc = ffi.FfiCallDesc({})
 
-        def make_buffers(in_ptr, out_ptr):
-            inputs = [mock.Mock(contents=mock.Mock(data=in_ptr))]
-            outputs = [mock.Mock(contents=mock.Mock(data=out_ptr))]
-            return inputs, outputs
+        def make_buffers(in_ptr, out_ptr, size=4):
+            def buffer(ptr):
+                return mock.Mock(contents=mock.Mock(data=ptr, dims=[size], rank=1))
+
+            return [buffer(in_ptr)], [buffer(out_ptr)]
 
         destroyed = []
         created_graphs = []
@@ -3558,6 +3562,10 @@ class TestJax(unittest.TestCase):
             cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x7000, 0x8000), 0xA1)
             self.assertEqual(len(cb.captures[0]), 2)
 
+            # A batched call can reuse the same pointers with a different launch size.
+            cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x7000, 0x8000, size=8), 0xA1)
+            self.assertEqual(len(cb.captures[0]), 3)
+
             # Lowering graph_cache_max trims per-device caches outside locks.
             cb.graph_cache_max = 1
             self.assertEqual(len(cb.captures[0]), 1)
@@ -3649,10 +3657,7 @@ class TestJax(unittest.TestCase):
                 self.cuda_stream = cuda_stream
 
         def fake_prepare_staging(args, desc):
-            desc.input_staging_arrays = [mock.Mock(ptr=0xA000)]
-            desc.output_staging_arrays = [mock.Mock(ptr=0xB000)]
             static_dst = mock.Mock(ptr=0xC000)
-            desc.static_staging_arrays = [static_dst]
             desc.input_memcpy_count = 1
             desc.input_memcpy_indices = [0]
             desc.input_memcpy_srcs = (ctypes.c_void_p * 1)(0x1000)
@@ -3688,35 +3693,16 @@ class TestJax(unittest.TestCase):
                 nodes_ret[i] = 0x500 + i
             return True
 
-        def fake_capture_launch(graph, stream=None):
+        def fake_create_exec(context, stream, graph, exec_out_ptr):
             nonlocal fail_first_launch
-            lock_states.append(("capture_launch", ffi._FFI_CALLBACK_LOCK.locked()))
+            lock_states.append(("create_exec", ffi._FFI_CALLBACK_LOCK.locked()))
             if fail_first_launch:
                 fail_first_launch = False
-                raise RuntimeError("injected create_exec failure")
-            graph.graph_exec = ctypes.c_void_p(0x900)
+                return False
+            ctypes.cast(exec_out_ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value = 0x900
+            return True
 
         update_contexts = []
-        next_event_id = 0xE00
-        ready_events = set()
-        destroyed_events = []
-
-        def fake_event_create(context, flags):
-            nonlocal next_event_id
-            lock_states.append(("event_create", ffi._FFI_CALLBACK_LOCK.locked()))
-            next_event_id += 1
-            return next_event_id
-
-        def fake_event_record(event, stream, external):
-            lock_states.append(("event_record", ffi._FFI_CALLBACK_LOCK.locked()))
-
-        def fake_event_query(event):
-            lock_states.append(("event_query", ffi._FFI_CALLBACK_LOCK.locked()))
-            return 0 if event in ready_events else 600
-
-        def fake_event_destroy(event):
-            lock_states.append(("event_destroy", ffi._FFI_CALLBACK_LOCK.locked()))
-            destroyed_events.append(event)
 
         def fake_update_memcpy_batch(graph_exec, nodes, dsts, srcs, sizes, kinds, count):
             lock_states.append(("update_memcpy_batch", ffi._FFI_CALLBACK_LOCK.locked()))
@@ -3735,11 +3721,7 @@ class TestJax(unittest.TestCase):
             wp_cuda_graph_insert_memcpy_batch=fake_insert_memcpy_batch,
             wp_cuda_graph_update_memcpy_batch=fake_update_memcpy_batch,
             wp_cuda_graph_launch=fake_graph_launch,
-            wp_cuda_stream_is_capturing=lambda stream: 0,
-            wp_cuda_event_create=fake_event_create,
-            wp_cuda_event_record=fake_event_record,
-            wp_cuda_event_query=fake_event_query,
-            wp_cuda_event_destroy=fake_event_destroy,
+            wp_cuda_graph_create_exec=fake_create_exec,
         )
         fake_runtime = mock.Mock(core=fake_core, get_error_string=lambda: "mock error")
 
@@ -3752,80 +3734,58 @@ class TestJax(unittest.TestCase):
             mock.patch.object(wp, "Stream", FakeStream),
             mock.patch.object(wp, "ScopedStream", side_effect=lambda *a, **kw: contextlib.nullcontext()),
             mock.patch.object(wp, "ScopedCapture", side_effect=lambda: FakeScopedCapture(current_device.dev)),
-            mock.patch.object(wp._src.context, "_launch_cuda_graph", side_effect=fake_capture_launch),
             mock.patch.object(cb, "_build_arg_list", return_value=[None, None, None]),
             mock.patch.object(cb, "_prepare_staging", side_effect=fake_prepare_staging),
         ):
-            try:
-                # A failed initial staging copy must retain its destination buffers for in-flight
-                # copies and leave the stream descriptor uninitialized for retry.
-                with self.assertRaisesRegex(RuntimeError, "Failed to initialize staging buffers"):
+            frame = mock.Mock(ordinal=0)
+            buffers = make_buffers(0x1000, 0x1500, 0x2000)
+            with self.assertRaisesRegex(RuntimeError, "Failed to initialize staging buffers"):
+                cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+            desc = next(iter(call_desc.staged_streams.values()))
+            self.assertIsNone(desc.capture)
+
+            with self.assertRaisesRegex(RuntimeError, "Graph creation error"):
+                cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+            self.assertIsNone(desc.capture)
+
+            cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+            self.assertIsNotNone(desc.capture)
+            cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+
+            # Blocking device 0 during replay must not block device 1 from capturing and launching.
+            block_device0_update = True
+            errors = []
+            peer_done = threading.Event()
+
+            def run_dev0_replay():
+                try:
                     cb._run_staged_internal(
-                        mock.Mock(ordinal=0), call_desc, *make_buffers(0x1000, 0x1500, 0x2000), 0xA0
+                        mock.Mock(ordinal=0), call_desc, *make_buffers(0x3000, 0x1500, 0x4000), 0xA0
                     )
-                self.assertIsNone(call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))].capture)
-                self.assertEqual(len(call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))]._retired_staging_arrays), 1)
+                except Exception as exc:
+                    errors.append(exc)
 
-                # A failed initial capture_launch must not publish a half-initialized capture and
-                # must also retain the staging buffers whose initial copies are already in flight.
-                with self.assertRaisesRegex(RuntimeError, "injected create_exec failure"):
+            dev0_thread = threading.Thread(target=run_dev0_replay)
+            dev0_thread.start()
+            self.assertTrue(in_update.wait(timeout=5.0))
+
+            def run_dev1_capture():
+                try:
                     cb._run_staged_internal(
-                        mock.Mock(ordinal=0), call_desc, *make_buffers(0x1000, 0x1500, 0x2000), 0xA0
+                        mock.Mock(ordinal=1), call_desc, *make_buffers(0x5000, 0x5500, 0x6000), 0xB0
                     )
-                self.assertIsNone(call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))].capture)
-                self.assertEqual(len(call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))]._retired_staging_arrays), 2)
+                    peer_done.set()
+                except Exception as exc:
+                    errors.append(exc)
 
-                # Retry succeeds and publishes the capture; retired batches stay retained while
-                # their completion events report CUDA_ERROR_NOT_READY.
-                cb._run_staged_internal(mock.Mock(ordinal=0), call_desc, *make_buffers(0x1000, 0x1500, 0x2000), 0xA0)
-                self.assertIsNotNone(call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))].capture)
-                self.assertEqual(len(call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))]._retired_staging_arrays), 2)
+            dev1_thread = threading.Thread(target=run_dev1_capture)
+            dev1_thread.start()
+            self.assertTrue(peer_done.wait(timeout=5.0))
+            dev1_thread.join(timeout=5.0)
 
-                # Once the stream events complete, a subsequent replay reclaims the retired buffers
-                # outside _FFI_CALLBACK_LOCK without synchronizing.
-                retired_events = [ev for ev, _ in call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))]._retired_staging_arrays]
-                ready_events.update(retired_events)
-                cb._run_staged_internal(mock.Mock(ordinal=0), call_desc, *make_buffers(0x1000, 0x1500, 0x2000), 0xA0)
-                self.assertEqual(call_desc.staged_streams[(0, 0xA0, (4,), (4,), (4,))]._retired_staging_arrays, [])
-                self.assertEqual(destroyed_events, retired_events)
-
-                # Blocking device 0 during replay must not block device 1 from capturing and launching.
-                block_device0_update = True
-                errors = []
-                peer_done = threading.Event()
-
-                def run_dev0_replay():
-                    try:
-                        cb._run_staged_internal(
-                            mock.Mock(ordinal=0), call_desc, *make_buffers(0x3000, 0x1500, 0x4000), 0xA0
-                        )
-                    except Exception as exc:
-                        errors.append(exc)
-
-                dev0_thread = threading.Thread(target=run_dev0_replay)
-                dev0_thread.start()
-                self.assertTrue(in_update.wait(timeout=5.0))
-
-                def run_dev1_capture():
-                    try:
-                        cb._run_staged_internal(
-                            mock.Mock(ordinal=1), call_desc, *make_buffers(0x5000, 0x5500, 0x6000), 0xB0
-                        )
-                        peer_done.set()
-                    except Exception as exc:
-                        errors.append(exc)
-
-                dev1_thread = threading.Thread(target=run_dev1_capture)
-                dev1_thread.start()
-                self.assertTrue(peer_done.wait(timeout=5.0))
-                dev1_thread.join(timeout=5.0)
-
-                release_update.set()
-                dev0_thread.join(timeout=5.0)
-                self.assertEqual(errors, [])
-            finally:
-                for desc in call_desc.staged_streams.values():
-                    desc._retired_staging_arrays.clear()
+            release_update.set()
+            dev0_thread.join(timeout=5.0)
+            self.assertEqual(errors, [])
 
         self.assertTrue(lock_states)
         self.assertTrue(all(not locked for _, locked in lock_states), lock_states)
