@@ -617,8 +617,6 @@ void cubql_bvh_create_device(
     free_device_on_stream(WP_CURRENT_CONTEXT, boxes, current_stream);
 }
 
-void cubql_bvh_destroy_device(BVH& bvh) { bvh_destroy_device(bvh, /*free_on_current_stream=*/true); }
-
 bool cubql_bvh_refit_device(BVH& bvh)
 {
     if (!bvh.root || bvh.num_nodes == 0) {
@@ -654,7 +652,6 @@ void cubql_bvh_create_device(
     bvh_device_on_host.constructor_type = BVH_CONSTRUCTOR_CUBQL;
 }
 
-void cubql_bvh_destroy_device(BVH&) { }
 bool cubql_bvh_refit_device(BVH&) { return true; }
 void cubql_bvh_rebuild_device(BVH&) { }
 

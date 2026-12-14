@@ -316,7 +316,7 @@ uint64_t wp_mesh_create_device(
     if (use_cubql) {
         wp::cubql_bvh_create_device(mesh.context, mesh.lowers, mesh.uppers, num_tris, bvh_leaf_size, mesh.bvh);
         if ((!mesh.bvh.node_lowers || !mesh.bvh.primitive_indices) && num_tris > 0) {
-            wp::cubql_bvh_destroy_device(mesh.bvh);
+            wp::bvh_destroy_device(mesh.bvh, /*free_on_current_stream=*/true);
             return fail_creation();
         }
     } else

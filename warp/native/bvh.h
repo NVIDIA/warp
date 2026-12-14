@@ -813,7 +813,6 @@ void copy_host_tree_to_device(void* context, BVH& bvh_host, BVH& bvh_device_on_h
 void cubql_bvh_create_device(
     void* context, vec3* lowers, vec3* uppers, int num_items, int leaf_size, BVH& bvh_device_on_host
 );
-void cubql_bvh_destroy_device(BVH& bvh);
 // Returns true on success and false when refit fails; callers should propagate failures.
 bool cubql_bvh_refit_device(BVH& bvh);
 void cubql_bvh_rebuild_device(BVH& bvh);
