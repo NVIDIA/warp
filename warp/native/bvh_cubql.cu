@@ -581,6 +581,10 @@ void cubql_bvh_create_device(
     cuBQL::box3f* boxes = reinterpret_cast<cuBQL::box3f*>(
         wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(cuBQL::box3f) * num_items, "(native:bvh)")
     );
+    if (!boxes) {
+        // Callers treat the zeroed BVH as a failed build.
+        return;
+    }
     cudaStream_t current_stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
     wp_launch_device(WP_CURRENT_CONTEXT, cubql_make_boxes, num_items, (lowers, uppers, boxes, num_items));
 
