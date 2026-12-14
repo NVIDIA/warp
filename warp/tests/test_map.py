@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
+from collections import namedtuple
 from typing import Any
 
 import numpy as np
@@ -10,7 +11,7 @@ import warp as uncommon_name
 import warp as wp
 import warp.tests.aux_test_name_clash1 as name_clash_module_1
 import warp.tests.aux_test_name_clash2 as name_clash_module_2
-from warp._src.utils import map_cache
+from warp._src.utils import _default_value_cache_key, map_cache
 from warp.tests.unittest_utils import (
     add_function_test,
     assert_np_equal,
@@ -1040,6 +1041,164 @@ def test_cache_default_args(test, device):
         assert_np_equal(wp.map(apply_func, a).numpy(), np.array([3.0, 6.0, 9.0], dtype=np.float32))
     finally:
         apply_func.defaults["g"] = original_g
+    assert_np_equal(wp.map(apply_func, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+
+
+def test_cache_factory_closures(test, device):
+    """Verify wp.map() preserves callable identity for factory closures sharing a qualified name."""
+    map_cache.clear()
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+
+    # @wp.func factory closures with equal omitted defaults and different captured constants
+    def make_wp_adder(c):
+        @wp.func
+        def add_scaled(x: float, scale: float = 1.0) -> float:
+            return x * scale + c
+
+        return add_scaled
+
+    f1 = make_wp_adder(10.0)
+    f2 = make_wp_adder(20.0)
+    assert_np_equal(wp.map(f1, a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+    assert_np_equal(wp.map(f2, a).numpy(), np.array([21.0, 22.0, 23.0], dtype=np.float32))
+    assert_np_equal(wp.map(f1, a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+    assert_np_equal(wp.map(f2, a).numpy(), np.array([21.0, 22.0, 23.0], dtype=np.float32))
+
+    k1 = wp.map(f1, a, return_kernel=True)
+    k2 = wp.map(f2, a, return_kernel=True)
+    test.assertIsNot(k1, k2)
+    out1 = wp.empty_like(a)
+    out2 = wp.empty_like(a)
+    wp.launch(k1, dim=len(a), inputs=[a], outputs=[out1], device=device)
+    wp.launch(k2, dim=len(a), inputs=[a], outputs=[out2], device=device)
+    assert_np_equal(out1.numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+    assert_np_equal(out2.numpy(), np.array([21.0, 22.0, 23.0], dtype=np.float32))
+
+    # Plain Python factory closures with equal omitted defaults and different captured constants
+    def make_py_adder(c):
+        def inner(x, scale=1.0):
+            return x * scale + c
+
+        return inner
+
+    size_before_py = len(map_cache)
+    assert_np_equal(wp.map(make_py_adder(10.0), a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+    assert_np_equal(wp.map(make_py_adder(20.0), a).numpy(), np.array([21.0, 22.0, 23.0], dtype=np.float32))
+    assert_np_equal(wp.map(make_py_adder(10.0), a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_before_py + 2)
+
+    # Lambda factory closures with identical body and equal omitted defaults
+    def make_lambda_adder(c):
+        return lambda x, scale=1.0: x * scale + c
+
+    size_before_lam = len(map_cache)
+    assert_np_equal(wp.map(make_lambda_adder(10.0), a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+    assert_np_equal(wp.map(make_lambda_adder(20.0), a).numpy(), np.array([21.0, 22.0, 23.0], dtype=np.float32))
+    assert_np_equal(wp.map(make_lambda_adder(10.0), a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_before_lam + 2)
+
+    # Plain Python factory closures capturing different @wp.func targets
+    def make_py_op(op):
+        def inner(x, scale=1.0):
+            return op(x) * scale
+
+        return inner
+
+    assert_np_equal(wp.map(make_py_op(_double_value), a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(make_py_op(_triple_value), a).numpy(), np.array([3.0, 6.0, 9.0], dtype=np.float32))
+
+    # Redefined plain Python functions sharing __qualname__ with different bodies
+    def helper(x, scale=1.0):
+        return x * scale + 10.0
+
+    assert_np_equal(wp.map(helper, a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+
+    def helper(x, scale=1.0):
+        return x * scale + 20.0
+
+    assert_np_equal(wp.map(helper, a).numpy(), np.array([21.0, 22.0, 23.0], dtype=np.float32))
+
+
+def test_cache_mutable_defaults_return_kernel(test, device):
+    """Verify in-place mutation of mutable defaults after return_kernel=True cannot poison map_cache."""
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    vecs = wp.array([wp.vec3(1.0, 0.0, 0.0), wp.vec3(0.0, 1.0, 0.0)], dtype=wp.vec3, device=device)
+
+    # Lambda with mutable wp.vec3 default: snapshot keeps codegen and cache key consistent
+    map_cache.clear()
+    v = wp.vec3(1.0, 2.0, 3.0)
+    k_vec = wp.map(lambda x, offset=v: x + offset, vecs, return_kernel=True)
+    v[0] = 99.0
+    out_vec = wp.empty_like(vecs)
+    wp.launch(k_vec, dim=len(vecs), inputs=[vecs], outputs=[out_vec], device=device)
+    assert_np_equal(out_vec.numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+
+    v_orig = wp.vec3(1.0, 2.0, 3.0)
+    res_orig = wp.map(lambda x, offset=v_orig: x + offset, vecs)
+    assert_np_equal(res_orig.numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+    test.assertEqual(len(map_cache), 1, "Equal snapshotted wp.vec3 default should reuse cached kernel")
+
+    res_mut = wp.map(lambda x, offset=v: x + offset, vecs)
+    assert_np_equal(res_mut.numpy(), np.array([[100.0, 2.0, 3.0], [99.0, 3.0, 3.0]], dtype=np.float32))
+    test.assertEqual(len(map_cache), 2)
+
+    # Lambda with mutable StructInstance default: snapshot keeps codegen and cache key consistent
+    map_cache.clear()
+    s = MyStruct()
+    s.a = 10.0
+    s.b = 20.0
+    k_struct = wp.map(lambda x, st=s: x + st.a + st.b, a, return_kernel=True)
+    s.a = 999.0
+    out_struct = wp.empty_like(a)
+    wp.launch(k_struct, dim=len(a), inputs=[a], outputs=[out_struct], device=device)
+    assert_np_equal(out_struct.numpy(), np.array([31.0, 32.0, 33.0], dtype=np.float32))
+
+    s_orig = MyStruct()
+    s_orig.a = 10.0
+    s_orig.b = 20.0
+    res_s_orig = wp.map(lambda x, st=s_orig: x + st.a + st.b, a)
+    assert_np_equal(res_s_orig.numpy(), np.array([31.0, 32.0, 33.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), 1)
+
+    res_s_mut = wp.map(lambda x, st=s: x + st.a + st.b, a)
+    assert_np_equal(res_s_mut.numpy(), np.array([1020.0, 1021.0, 1022.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), 2)
+
+    # External @wp.func with mutable wp.vec3 default: return_kernel=True must not publish a stale entry
+    map_cache.clear()
+    v_wp = wp.vec3(1.0, 2.0, 3.0)
+
+    @wp.func
+    def shift_live(x: wp.vec3, offset: wp.vec3 = v_wp) -> wp.vec3:
+        return x + offset
+
+    k_wp = wp.map(shift_live, vecs, return_kernel=True)
+    test.assertEqual(len(map_cache), 0, "Uncached return_kernel=True should not publish live mutable @wp.func default")
+    v_wp[0] = 99.0
+    out_wp = wp.empty_like(vecs)
+    wp.launch(k_wp, dim=len(vecs), inputs=[vecs], outputs=[out_wp], device=device)
+    assert_np_equal(out_wp.numpy(), np.array([[100.0, 2.0, 3.0], [99.0, 3.0, 3.0]], dtype=np.float32))
+
+    # Restoring and repeatedly mutating the default must stay consistent across cached launches
+    v_wp[0] = 1.0
+    assert_np_equal(wp.map(shift_live, vecs).numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+    v_wp[0] = 50.0
+    assert_np_equal(wp.map(shift_live, vecs).numpy(), np.array([[51.0, 2.0, 3.0], [50.0, 3.0, 3.0]], dtype=np.float32))
+    v_wp[0] = 1.0
+    assert_np_equal(wp.map(shift_live, vecs).numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+
+    # Lambda capturing a mutable wp.vec3 in its closure with return_kernel=True must not poison cache
+    map_cache.clear()
+    v_closure = wp.vec3(1.0, 2.0, 3.0)
+    k_closure = wp.map(lambda x: x + v_closure, vecs, return_kernel=True)
+    test.assertEqual(len(map_cache), 0)
+    v_closure[0] = 99.0
+    out_closure = wp.empty_like(vecs)
+    wp.launch(k_closure, dim=len(vecs), inputs=[vecs], outputs=[out_closure], device=device)
+    assert_np_equal(out_closure.numpy(), np.array([[100.0, 2.0, 3.0], [99.0, 3.0, 3.0]], dtype=np.float32))
+    v_closure[0] = 1.0
+    res_closure = wp.map(lambda x: x + v_closure, vecs)
+    assert_np_equal(res_closure.numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
 
 
 devices = get_test_devices("basic")
@@ -1047,7 +1206,25 @@ cuda_test_devices_with_mempool = get_cuda_test_devices_with_mempool()
 
 
 class TestMap(unittest.TestCase):
-    pass
+    def test_default_value_cache_key_tuples(self):
+        """Verify tuple default cache keys preserve element types recursively."""
+        Pair = namedtuple("Pair", ["a", "b"])
+
+        self.assertNotEqual(_default_value_cache_key((1, 2)), _default_value_cache_key((1.0, 2.0)))
+        self.assertNotEqual(_default_value_cache_key((True, 1)), _default_value_cache_key((1, True)))
+        self.assertNotEqual(_default_value_cache_key(((1, 2),)), _default_value_cache_key(((1.0, 2.0),)))
+        self.assertNotEqual(_default_value_cache_key((-0.0,)), _default_value_cache_key((0.0,)))
+        self.assertEqual(_default_value_cache_key((float("nan"),)), _default_value_cache_key((float("nan"),)))
+        self.assertEqual(
+            _default_value_cache_key((wp.vec3(1.0, 2.0, 3.0),)),
+            _default_value_cache_key((wp.vec3(1.0, 2.0, 3.0),)),
+        )
+        self.assertNotEqual(
+            _default_value_cache_key((wp.vec3(1.0, 2.0, 3.0),)),
+            _default_value_cache_key((wp.vec3(4.0, 5.0, 6.0),)),
+        )
+        self.assertNotEqual(_default_value_cache_key(Pair(1, 2)), _default_value_cache_key((1, 2)))
+        self.assertNotEqual(_default_value_cache_key(Pair(1, 2)), _default_value_cache_key(Pair(1.0, 2.0)))
 
 
 add_function_test(TestMap, "test_mixed_inputs", test_mixed_inputs, devices=devices)
@@ -1080,6 +1257,10 @@ add_function_test(
 )
 add_function_test(TestMap, "test_default_args_errors", test_default_args_errors, devices=devices)
 add_function_test(TestMap, "test_cache_default_args", test_cache_default_args, devices=devices)
+add_function_test(TestMap, "test_cache_factory_closures", test_cache_factory_closures, devices=devices)
+add_function_test(
+    TestMap, "test_cache_mutable_defaults_return_kernel", test_cache_mutable_defaults_return_kernel, devices=devices
+)
 
 
 class TestMapDebug(unittest.TestCase):

@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import contextlib
 import cProfile
 import ctypes
 import hashlib
 import inspect
+import itertools
 import operator
 import os
 import sys
@@ -29,8 +31,9 @@ from warp._src.function_dispatch import warp_function
 from warp._src.logger import Logger, LoggerBasic, _validate_logger, get_logger, log_debug, set_logger
 from warp._src.types import Array, DType, type_repr, types_equal
 
-# Cache for wp.map(): (func_name, input_descriptors, output_type_descriptor, defaults_descriptor) -> (out_dtypes, kernel)
+# Cache for wp.map(): (func_key, input_descriptors, output_type_descriptor, defaults_descriptor) -> (out_dtypes, kernel)
 map_cache: dict[tuple, tuple] = {}
+_map_unique_module_counter = itertools.count(1)
 
 
 class _DeprecatedArgumentDefault:
@@ -1452,12 +1455,14 @@ def _default_value_cache_key(value: Any) -> tuple:
         if value_type in (warp._src.types.float16, warp._src.types.bfloat16):
             return (value_type, bytes(ctypes.c_float(value.value)))
         return (value_type, bytes(value._type_(value.value)))
-    if hasattr(value, "_wp_scalar_type_"):
+    if hasattr(value, "_wp_scalar_type_") or warp._src.types.is_native_type(value_type):
         return (value_type, ctypes.string_at(ctypes.addressof(value), ctypes.sizeof(value)))
     if isinstance(value, wp.Function):
         return (wp.Function, value)
     if isinstance(value, type):
         return (type, value)
+    if isinstance(value, builtins.tuple):
+        return (value_type, tuple(_default_value_cache_key(v) for v in value))
     try:
         hash(value)
     except TypeError:
@@ -1465,26 +1470,234 @@ def _default_value_cache_key(value: Any) -> tuple:
     return (value_type, value)
 
 
-def _get_map_defaults_descriptor(wp_func: wp.Function, num_inputs: int) -> tuple | None:
-    """Return a hashable descriptor of omitted default values for overloads matching ``num_inputs``, or ``None``."""
+def _snapshot_default_value(value: Any) -> Any:
+    """Return an independent copy of a mutable Warp default value so later in-place mutations cannot alter codegen."""
+    from .codegen import StructInstance  # noqa: PLC0415
+
+    if value is None:
+        return None
+    value_type = type(value)
+    if value_type in (builtins.bool, builtins.int, builtins.float, builtins.str):
+        return value
+    if isinstance(value, StructInstance):
+        copied = value._cls()
+        copied.assign(value)
+        return copied
+    if isinstance(value, warp._src.types.scalar_and_bool_types):
+        return value_type(value.value)
+    if hasattr(value, "_wp_scalar_type_") or warp._src.types.is_native_type(value_type):
+        copied = value_type()
+        ctypes.memmove(ctypes.addressof(copied), ctypes.addressof(value), ctypes.sizeof(value))
+        return copied
+    if isinstance(value, builtins.tuple):
+        copied_elems = tuple(_snapshot_default_value(v) for v in value)
+        if value_type is builtins.tuple:
+            return copied_elems
+        if all(new is old for new, old in zip(copied_elems, value, strict=True)):
+            return value
+        try:
+            return value_type(*copied_elems)
+        except TypeError:
+            return value
+    return value
+
+
+def _has_mutable_value(value: Any) -> bool:
+    """Return True if ``value`` can be mutated in place in a way that affects Warp codegen."""
+    from .codegen import StructInstance  # noqa: PLC0415
+
+    if value is None:
+        return False
+    value_type = type(value)
+    if value_type in (builtins.bool, builtins.int, builtins.float, builtins.str):
+        return False
+    if isinstance(value, (wp.Function, type, ModuleType)):
+        return False
+    if isinstance(value, builtins.tuple):
+        return any(_has_mutable_value(v) for v in value)
+    if (
+        isinstance(value, (StructInstance, warp._src.types.scalar_and_bool_types))
+        or hasattr(value, "_wp_scalar_type_")
+        or warp._src.types.is_native_type(value_type)
+    ):
+        return True
+    try:
+        hash(value)
+    except TypeError:
+        return True
+    return False
+
+
+def _hash_defaults_descriptor(defaults_descriptor: tuple) -> str:
+    """Return a short deterministic hex digest for ``defaults_descriptor``."""
+    h = hashlib.sha256()
+
+    def _update(obj: Any) -> None:
+        if obj is None:
+            h.update(b"N;")
+        elif type(obj) is builtins.bytes:
+            h.update(b"B:")
+            h.update(len(obj).to_bytes(8, "little"))
+            h.update(obj)
+            h.update(b";")
+        elif type(obj) is builtins.str:
+            encoded = obj.encode("utf-8")
+            h.update(b"S:")
+            h.update(len(encoded).to_bytes(8, "little"))
+            h.update(encoded)
+            h.update(b";")
+        elif type(obj) is builtins.bool:
+            h.update(b"b:1;" if obj else b"b:0;")
+        elif type(obj) is builtins.int:
+            encoded = str(obj).encode("ascii")
+            h.update(b"I:")
+            h.update(len(encoded).to_bytes(8, "little"))
+            h.update(encoded)
+            h.update(b";")
+        elif isinstance(obj, builtins.tuple):
+            h.update(b"T:")
+            h.update(len(obj).to_bytes(8, "little"))
+            for elem in obj:
+                _update(elem)
+            h.update(b";")
+        elif isinstance(obj, wp.Function):
+            ident = f"{obj.key}:{obj.native_func}".encode()
+            h.update(b"F:")
+            h.update(len(ident).to_bytes(8, "little"))
+            h.update(ident)
+            h.update(b";")
+        elif isinstance(obj, type):
+            ident = f"{obj.__module__}.{obj.__qualname__}".encode()
+            h.update(b"Y:")
+            h.update(len(ident).to_bytes(8, "little"))
+            h.update(ident)
+            h.update(b";")
+        else:
+            obj_hash = getattr(obj, "hash", None)
+            if isinstance(obj_hash, builtins.bytes):
+                h.update(b"H:")
+                h.update(len(obj_hash).to_bytes(8, "little"))
+                h.update(obj_hash)
+                h.update(b";")
+            else:
+                try:
+                    obj_repr = repr(obj)
+                except Exception:
+                    obj_repr = str(id(obj))
+                ident = f"{type(obj).__module__}.{type(obj).__qualname__}:{obj_repr}".encode()
+                h.update(b"O:")
+                h.update(len(ident).to_bytes(8, "little"))
+                h.update(ident)
+                h.update(b";")
+
+    _update(defaults_descriptor)
+    return h.hexdigest()[:16]
+
+
+def _get_map_python_func_key(func: Callable, wp_func: wp.Function) -> tuple[tuple, bool, bool]:
+    """Return ``(callable_key, has_mutable_env, isolate_env_module)`` for a wrapped Python callable."""
+    from .codegen import get_closure_vars  # noqa: PLC0415
+
+    if not inspect.isfunction(func):
+        try:
+            hash(func)
+        except TypeError:
+            return (wp_func.key, id(func)), True, True
+        return (wp_func.key, func), True, True
+
+    adj = wp_func.adj
+    closure_vars = get_closure_vars(func)
+    has_mutable_env = False
+    has_non_warp_globals = False
+
+    closure_entries = []
+    for name, val in closure_vars.items():
+        if not has_mutable_env and _has_mutable_value(val):
+            has_mutable_env = True
+        closure_entries.append((name, _default_value_cache_key(val)))
+
+    # Collect external global names referenced in the function body (excluding locals/params and freevars)
+    syntax = adj.syntax()
+    excluded_names = frozenset(func.__code__.co_varnames) | frozenset(func.__code__.co_freevars)
+    func_globals = func.__globals__
+    global_entries = []
+    seen_globals = set()
+    for node, key in zip(syntax.reference_nodes, syntax.reference_keys, strict=True):
+        if isinstance(node, ast.Name):
+            root = node.id
+            if root in seen_globals or root in excluded_names or root not in func_globals:
+                continue
+            seen_globals.add(root)
+            val = func_globals[root]
+            if val is not wp:
+                has_non_warp_globals = True
+            if not has_mutable_env and _has_mutable_value(val):
+                has_mutable_env = True
+            global_entries.append((root, _default_value_cache_key(val)))
+        elif isinstance(node, ast.Attribute) and key is not None:
+            root = key.split(".", 1)[0]
+            if root in excluded_names or root not in func_globals:
+                continue
+            root_val = func_globals[root]
+            if root_val is wp:
+                if root in seen_globals:
+                    continue
+                seen_globals.add(root)
+                global_entries.append((root, _default_value_cache_key(root_val)))
+            else:
+                has_non_warp_globals = True
+                if key in seen_globals:
+                    continue
+                seen_globals.add(key)
+                try:
+                    resolved_val, _ = adj.resolve_static_expression(node, eval_types=False)
+                except Exception:
+                    resolved_val = None
+                entry_val = resolved_val if resolved_val is not None else root_val
+                if not has_mutable_env and _has_mutable_value(entry_val):
+                    has_mutable_env = True
+                global_entries.append((key, _default_value_cache_key(entry_val)))
+
+    static_entries = []
+    for code_str, val in adj.resolved_static_expressions.items():
+        if not has_mutable_env and _has_mutable_value(val):
+            has_mutable_env = True
+        static_entries.append((code_str, _default_value_cache_key(val)))
+
+    return_annotation = adj.arg_types.get("return")
+    func_key = (
+        wp_func.key,
+        adj.source,
+        _default_value_cache_key(return_annotation),
+        tuple(closure_entries) if closure_entries else None,
+        tuple(global_entries) if global_entries else None,
+        tuple(static_entries) if static_entries else None,
+    )
+    isolate_env_module = has_mutable_env or bool(closure_entries) or has_non_warp_globals or bool(static_entries)
+    return func_key, has_mutable_env, isolate_env_module
+
+
+def _get_map_defaults_descriptor(wp_func: wp.Function, num_inputs: int) -> tuple[tuple | None, bool]:
+    """Return ``(descriptor, has_mutable_omitted)`` for omitted defaults of overloads matching ``num_inputs``."""
     if wp_func.is_builtin():
         if not wp_func.defaults:
             cached_flag = wp_func.__dict__.get("_map_has_defaults")
             num_overloads = len(wp_func.overloads)
             if cached_flag is not None and cached_flag[0] == num_overloads:
                 if not cached_flag[1]:
-                    return None
+                    return None, False
             else:
                 has_defaults = any(ovl.defaults for ovl in wp_func.overloads)
                 wp_func._map_has_defaults = (num_overloads, has_defaults)
                 if not has_defaults:
-                    return None
+                    return None, False
         overloads = wp_func.overloads or [wp_func]
     else:
         overloads = _get_map_overloads(wp_func)
 
     omitted_entries = []
     seen = set()
+    has_mutable_omitted = False
     for ovl in overloads:
         if not ovl.defaults:
             continue
@@ -1496,18 +1709,24 @@ def _get_map_defaults_descriptor(wp_func: wp.Function, num_inputs: int) -> tuple
         for param in ovl.signature.parameters.values():
             if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
                 if pos_index >= num_inputs and param.name in ovl.defaults:
-                    ovl_omitted.append((param.name, _default_value_cache_key(ovl.defaults[param.name])))
+                    default_val = ovl.defaults[param.name]
+                    if not has_mutable_omitted and _has_mutable_value(default_val):
+                        has_mutable_omitted = True
+                    ovl_omitted.append((param.name, _default_value_cache_key(default_val)))
                 pos_index += 1
             elif param.kind is inspect.Parameter.KEYWORD_ONLY:
                 if param.name in ovl.defaults:
-                    ovl_omitted.append((param.name, _default_value_cache_key(ovl.defaults[param.name])))
+                    default_val = ovl.defaults[param.name]
+                    if not has_mutable_omitted and _has_mutable_value(default_val):
+                        has_mutable_omitted = True
+                    ovl_omitted.append((param.name, _default_value_cache_key(default_val)))
         if ovl_omitted:
             entry = tuple(ovl_omitted)
             if entry not in seen:
                 seen.add(entry)
                 omitted_entries.append(entry)
 
-    return tuple(omitted_entries) if omitted_entries else None
+    return (tuple(omitted_entries) if omitted_entries else None), has_mutable_omitted
 
 
 def map(
@@ -1670,15 +1889,30 @@ def map(
 
     module = None
     out_dtypes = None
-    if isinstance(func, wp.Function):
+    is_external_wp_func = isinstance(func, wp.Function)
+    if is_external_wp_func:
         func_name = func.key
         wp_func = func
+        func_key: Any = wp_func
+        has_mutable_env = False
+        isolate_env_module = False
     else:
         # check if op is a callable function
         if not callable(func):
             raise TypeError("func must be a callable function or a warp.Function")
         wp_func, module = create_warp_function(func)
+        if wp_func.defaults:
+            # Snapshot mutable Warp defaults so later in-place mutations on caller-owned
+            # objects cannot cause deferred codegen to diverge from the cached key bytes.
+            wp_func.defaults = {k: _snapshot_default_value(v) for k, v in wp_func.defaults.items()}
+            wp_func.signature = wp_func.signature.replace(
+                parameters=[
+                    param.replace(default=wp_func.defaults[param.name]) if param.name in wp_func.defaults else param
+                    for param in wp_func.signature.parameters.values()
+                ]
+            )
         func_name = wp_func.key
+        func_key, has_mutable_env, isolate_env_module = _get_map_python_func_key(func, wp_func)
     if module is None:
         module = warp._src.context.get_module(f"map_{func_name}")
 
@@ -1755,11 +1989,13 @@ def map(
     else:
         output_type_descriptor = None
 
-    defaults_descriptor = _get_map_defaults_descriptor(wp_func, num_inputs)
+    defaults_descriptor, has_mutable_omitted = _get_map_defaults_descriptor(wp_func, num_inputs)
+    has_live_mutable_state = has_mutable_env or (is_external_wp_func and has_mutable_omitted)
+    use_cache = not (return_kernel and has_live_mutable_state)
 
     # Check unified cache for output types and kernel
-    cache_key = (func_name, tuple(input_descriptors), output_type_descriptor, defaults_descriptor)
-    cached = map_cache.get(cache_key)
+    cache_key = (func_key, tuple(input_descriptors), output_type_descriptor, defaults_descriptor)
+    cached = map_cache.get(cache_key) if use_cache else None
 
     if cached is not None:
         out_dtypes, kernel = cached
@@ -1914,10 +2150,22 @@ def map(
         namespace = {"wp": wp, "warp": wp, func_name: wp_func, "Any": Any} | referenced_modules
         exec(code, namespace)
 
-        kernel = wp.Kernel(namespace["map_kernel"], key="map_kernel", source=code, module=module)
-        map_cache[cache_key] = (out_dtypes, kernel)
+        if not use_cache:
+            kernel_module = warp._src.context.Module(f"map_{func_name}_u{next(_map_unique_module_counter)}", None)
+        elif isolate_env_module:
+            env_tag = _hash_defaults_descriptor((func_key, defaults_descriptor))
+            kernel_module = warp._src.context.get_module(f"map_{func_name}_{env_tag}")
+        elif defaults_descriptor is not None and is_external_wp_func and not wp_func.is_builtin():
+            defaults_tag = _hash_defaults_descriptor(defaults_descriptor)
+            kernel_module = warp._src.context.get_module(f"map_{func_name}_{defaults_tag}")
+        else:
+            kernel_module = module
+
+        kernel = wp.Kernel(namespace["map_kernel"], key="map_kernel", source=code, module=kernel_module)
 
     if return_kernel:
+        if use_cache and cached is None:
+            map_cache[cache_key] = (out_dtypes, kernel)
         return kernel
 
     wp.launch(
@@ -1928,6 +2176,9 @@ def map(
         block_dim=block_dim,
         device=device,
     )
+
+    if use_cache and cached is None:
+        map_cache[cache_key] = (out_dtypes, kernel)
 
     if len(outputs) == 1:
         o = outputs[0]
