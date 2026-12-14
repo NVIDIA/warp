@@ -11,7 +11,14 @@ import warp as uncommon_name
 import warp as wp
 import warp.tests.aux_test_name_clash1 as name_clash_module_1
 import warp.tests.aux_test_name_clash2 as name_clash_module_2
-from warp._src.utils import _default_value_cache_key, map_cache
+from warp import vec3 as _imported_vec3
+from warp._src.utils import (
+    _default_value_cache_key,
+    _has_mutable_value,
+    _hash_defaults_descriptor,
+    _snapshot_default_value,
+    map_cache,
+)
 from warp.tests.unittest_utils import (
     add_function_test,
     assert_np_equal,
@@ -1118,6 +1125,65 @@ def test_cache_factory_closures(test, device):
 
     assert_np_equal(wp.map(helper, a).numpy(), np.array([21.0, 22.0, 23.0], dtype=np.float32))
 
+    # Captured and globally imported Warp composite types (vec3, custom vector types, mat22)
+    vec_type = wp.vec3
+    res_cap_vec = wp.map(lambda x: vec_type(x, x, x), a)
+    assert_np_equal(
+        res_cap_vec.numpy(),
+        np.array([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0], [3.0, 3.0, 3.0]], dtype=np.float32),
+    )
+
+    res_global_vec = wp.map(lambda x: _imported_vec3(x, x, x), a)
+    assert_np_equal(
+        res_global_vec.numpy(),
+        np.array([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0], [3.0, 3.0, 3.0]], dtype=np.float32),
+    )
+
+    def make_vec_splat(vtype):
+        return lambda x: vtype(x)  # noqa: PLW0108
+
+    vec2_custom = wp.types.vector(2, wp.float32)
+    vec4_custom = wp.types.vector(4, wp.float32)
+    assert_np_equal(
+        wp.map(make_vec_splat(vec2_custom), a).numpy(),
+        np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]], dtype=np.float32),
+    )
+    assert_np_equal(
+        wp.map(make_vec_splat(vec4_custom), a).numpy(),
+        np.array(
+            [[1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0], [3.0, 3.0, 3.0, 3.0]],
+            dtype=np.float32,
+        ),
+    )
+
+    def annotated_vec(x: float) -> wp.vec3:
+        return wp.vec3(x, x, x)
+
+    assert_np_equal(
+        wp.map(annotated_vec, a).numpy(),
+        np.array([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0], [3.0, 3.0, 3.0]], dtype=np.float32),
+    )
+
+    # Distinct @wp.func siblings sharing a name & defaults must not share a JIT module
+    def make_sibling(broken):
+        if broken:
+
+            @wp.func
+            def sibling_fn(x: float, scale: float = 1.0) -> float:
+                return x + undefined_symbol_for_test_isolation  # noqa: F821
+        else:
+
+            @wp.func
+            def sibling_fn(x: float, scale: float = 1.0) -> float:
+                return x * scale + 10.0
+
+        return sibling_fn
+
+    f_broken = make_sibling(True)
+    f_valid = make_sibling(False)
+    _ = wp.map(f_broken, a, return_kernel=True)
+    assert_np_equal(wp.map(f_valid, a).numpy(), np.array([11.0, 12.0, 13.0], dtype=np.float32))
+
 
 def test_cache_mutable_defaults_return_kernel(test, device):
     """Verify in-place mutation of mutable defaults after return_kernel=True cannot poison map_cache."""
@@ -1200,6 +1266,33 @@ def test_cache_mutable_defaults_return_kernel(test, device):
     res_closure = wp.map(lambda x: x + v_closure, vecs)
     assert_np_equal(res_closure.numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
 
+    # Mid-launch mutation of a live mutable @wp.func default must not publish a stale cache entry
+    map_cache.clear()
+    v_race = wp.vec3(1.0, 2.0, 3.0)
+
+    @wp.func
+    def shift_race(x: wp.vec3, offset: wp.vec3 = v_race) -> wp.vec3:
+        return x + offset
+
+    orig_launch = wp.launch
+
+    def mutating_launch(*args, **kwargs):
+        v_race[0] = 50.0
+        return orig_launch(*args, **kwargs)
+
+    wp.launch = mutating_launch
+    try:
+        r_mutated = wp.map(shift_race, vecs)
+    finally:
+        wp.launch = orig_launch
+    assert_np_equal(r_mutated.numpy(), np.array([[51.0, 2.0, 3.0], [50.0, 3.0, 3.0]], dtype=np.float32))
+    test.assertEqual(len(map_cache), 0, "Mid-launch mutated default must not be published under old key")
+
+    v_race[0] = 1.0
+    r_restored = wp.map(shift_race, vecs)
+    assert_np_equal(r_restored.numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+    test.assertEqual(len(map_cache), 1, "Unmutated launch should populate map_cache cleanly")
+
 
 devices = get_test_devices("basic")
 cuda_test_devices_with_mempool = get_cuda_test_devices_with_mempool()
@@ -1225,6 +1318,53 @@ class TestMap(unittest.TestCase):
         )
         self.assertNotEqual(_default_value_cache_key(Pair(1, 2)), _default_value_cache_key((1, 2)))
         self.assertNotEqual(_default_value_cache_key(Pair(1, 2)), _default_value_cache_key(Pair(1.0, 2.0)))
+
+    def test_default_value_helpers_handle_warp_types(self):
+        """Verify cache-key, snapshot, mutability, and hash helpers handle Warp type objects safely."""
+
+        class NonCtypesScalarAttr:
+            _wp_scalar_type_ = float
+
+        type_objects = [
+            wp.vec3,
+            wp.vec3f,
+            wp.vec3d,
+            wp.types.vector(2, wp.int32),
+            wp.types.vector(4, wp.float32),
+            wp.types.matrix((2, 3), wp.float32),
+            wp.types.matrix((3, 2), wp.float32),
+            wp.mat33,
+            wp.quatf,
+            wp.transform,
+            wp.spatial_vector,
+            wp.float32,
+            wp.float16,
+            wp.int32,
+        ]
+        for t in type_objects:
+            self.assertEqual(_default_value_cache_key(t), (type, t))
+            self.assertIs(_snapshot_default_value(t), t)
+            self.assertFalse(_has_mutable_value(t))
+
+        # Tuples of Warp types and non-ctypes objects with _wp_scalar_type_ must not raise
+        pair_types = (wp.vec3, wp.mat33)
+        self.assertEqual(_default_value_cache_key(pair_types), (tuple, ((type, wp.vec3), (type, wp.mat33))))
+        self.assertEqual(_snapshot_default_value(pair_types), pair_types)
+        self.assertFalse(_has_mutable_value(pair_types))
+
+        custom_obj = NonCtypesScalarAttr()
+        self.assertIs(_snapshot_default_value(custom_obj), custom_obj)
+        hash(_default_value_cache_key(custom_obj))
+
+        # Custom parameterized vector/matrix types sharing __qualname__ must hash distinctly
+        self.assertNotEqual(
+            _hash_defaults_descriptor(_default_value_cache_key(wp.types.vector(2, wp.int32))),
+            _hash_defaults_descriptor(_default_value_cache_key(wp.types.vector(4, wp.float32))),
+        )
+        self.assertNotEqual(
+            _hash_defaults_descriptor(_default_value_cache_key(wp.types.matrix((2, 3), wp.float32))),
+            _hash_defaults_descriptor(_default_value_cache_key(wp.types.matrix((3, 2), wp.float32))),
+        )
 
 
 add_function_test(TestMap, "test_mixed_inputs", test_mixed_inputs, devices=devices)

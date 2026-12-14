@@ -16,6 +16,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
@@ -34,6 +35,9 @@ from warp._src.types import Array, DType, type_repr, types_equal
 # Cache for wp.map(): (func_key, input_descriptors, output_type_descriptor, defaults_descriptor) -> (out_dtypes, kernel)
 map_cache: dict[tuple, tuple] = {}
 _map_unique_module_counter = itertools.count(1)
+_map_func_key_owners: dict[str, weakref.ReferenceType] = {}
+_map_func_instance_counter = itertools.count(1)
+_CTYPES_DATA = ctypes.Array.__base__
 
 
 class _DeprecatedArgumentDefault:
@@ -1438,6 +1442,23 @@ def _overload_positional_bounds(ovl: wp.Function) -> tuple[int, int | None] | No
     return min_args, max_args
 
 
+def _get_map_func_module_suffix(wp_func: wp.Function) -> str:
+    """Return a stable module suffix distinguishing distinct ``wp.Function`` objects that share ``wp_func.key``."""
+    suffix = wp_func.__dict__.get("_map_module_suffix")
+    if suffix is not None:
+        return suffix
+    owner_ref = _map_func_key_owners.get(wp_func.key)
+    if owner_ref is None:
+        _map_func_key_owners[wp_func.key] = weakref.ref(wp_func)
+        suffix = ""
+    elif owner_ref() is wp_func:
+        suffix = ""
+    else:
+        suffix = f"_f{next(_map_func_instance_counter)}"
+    wp_func._map_module_suffix = suffix
+    return suffix
+
+
 def _default_value_cache_key(value: Any) -> tuple:
     """Return a hashable, type-preserving cache key for a function default argument value."""
     from .codegen import StructInstance  # noqa: PLC0415
@@ -1449,18 +1470,22 @@ def _default_value_cache_key(value: Any) -> tuple:
         return (value_type, value)
     if value_type is builtins.float:
         return (builtins.float, bytes(ctypes.c_double(value)))
+    if isinstance(value, wp.Function):
+        return (wp.Function, value)
+    if isinstance(value, type):
+        return (type, value)
+    if isinstance(value, ModuleType):
+        return (ModuleType, value)
     if isinstance(value, StructInstance):
         return (value._cls, bytes(value._ctype))
     if isinstance(value, warp._src.types.scalar_and_bool_types):
         if value_type in (warp._src.types.float16, warp._src.types.bfloat16):
             return (value_type, bytes(ctypes.c_float(value.value)))
         return (value_type, bytes(value._type_(value.value)))
-    if hasattr(value, "_wp_scalar_type_") or warp._src.types.is_native_type(value_type):
+    if isinstance(value, _CTYPES_DATA) and (
+        hasattr(value, "_wp_scalar_type_") or warp._src.types.is_native_type(value_type)
+    ):
         return (value_type, ctypes.string_at(ctypes.addressof(value), ctypes.sizeof(value)))
-    if isinstance(value, wp.Function):
-        return (wp.Function, value)
-    if isinstance(value, type):
-        return (type, value)
     if isinstance(value, builtins.tuple):
         return (value_type, tuple(_default_value_cache_key(v) for v in value))
     try:
@@ -1479,13 +1504,17 @@ def _snapshot_default_value(value: Any) -> Any:
     value_type = type(value)
     if value_type in (builtins.bool, builtins.int, builtins.float, builtins.str):
         return value
+    if isinstance(value, (wp.Function, type, ModuleType)):
+        return value
     if isinstance(value, StructInstance):
         copied = value._cls()
         copied.assign(value)
         return copied
     if isinstance(value, warp._src.types.scalar_and_bool_types):
         return value_type(value.value)
-    if hasattr(value, "_wp_scalar_type_") or warp._src.types.is_native_type(value_type):
+    if isinstance(value, _CTYPES_DATA) and (
+        hasattr(value, "_wp_scalar_type_") or warp._src.types.is_native_type(value_type)
+    ):
         copied = value_type()
         ctypes.memmove(ctypes.addressof(copied), ctypes.addressof(value), ctypes.sizeof(value))
         return copied
@@ -1515,10 +1544,9 @@ def _has_mutable_value(value: Any) -> bool:
         return False
     if isinstance(value, builtins.tuple):
         return any(_has_mutable_value(v) for v in value)
-    if (
-        isinstance(value, (StructInstance, warp._src.types.scalar_and_bool_types))
-        or hasattr(value, "_wp_scalar_type_")
-        or warp._src.types.is_native_type(value_type)
+    if isinstance(value, (StructInstance, warp._src.types.scalar_and_bool_types)) or (
+        isinstance(value, _CTYPES_DATA)
+        and (hasattr(value, "_wp_scalar_type_") or warp._src.types.is_native_type(value_type))
     ):
         return True
     try:
@@ -1567,7 +1595,8 @@ def _hash_defaults_descriptor(defaults_descriptor: tuple) -> str:
             h.update(ident)
             h.update(b";")
         elif isinstance(obj, type):
-            ident = f"{obj.__module__}.{obj.__qualname__}".encode()
+            wp_type_name = type_repr(obj) if hasattr(obj, "_wp_scalar_type_") else ""
+            ident = f"{obj.__module__}.{obj.__qualname__}:{wp_type_name}".encode()
             h.update(b"Y:")
             h.update(len(ident).to_bytes(8, "little"))
             h.update(ident)
@@ -1889,6 +1918,7 @@ def map(
 
     module = None
     out_dtypes = None
+    orig_func = func
     is_external_wp_func = isinstance(func, wp.Function)
     if is_external_wp_func:
         func_name = func.key
@@ -2150,14 +2180,24 @@ def map(
         namespace = {"wp": wp, "warp": wp, func_name: wp_func, "Any": Any} | referenced_modules
         exec(code, namespace)
 
-        if not use_cache:
+        if not use_cache or has_live_mutable_state:
             kernel_module = warp._src.context.Module(f"map_{func_name}_u{next(_map_unique_module_counter)}", None)
-        elif isolate_env_module:
-            env_tag = _hash_defaults_descriptor((func_key, defaults_descriptor))
-            kernel_module = warp._src.context.get_module(f"map_{func_name}_{env_tag}")
-        elif defaults_descriptor is not None and is_external_wp_func and not wp_func.is_builtin():
-            defaults_tag = _hash_defaults_descriptor(defaults_descriptor)
-            kernel_module = warp._src.context.get_module(f"map_{func_name}_{defaults_tag}")
+        elif not is_external_wp_func:
+            if isolate_env_module or defaults_descriptor is not None:
+                env_tag = _hash_defaults_descriptor((func_key, defaults_descriptor))
+                kernel_module = warp._src.context.get_module(f"map_{func_name}_{env_tag}")
+            else:
+                src_tag = _hash_defaults_descriptor(func_key)
+                kernel_module = warp._src.context.get_module(f"map_{func_name}_{src_tag}")
+        elif not wp_func.is_builtin():
+            func_suffix = _get_map_func_module_suffix(wp_func)
+            if defaults_descriptor is not None:
+                defaults_tag = _hash_defaults_descriptor(defaults_descriptor)
+                kernel_module = warp._src.context.get_module(f"map_{func_name}{func_suffix}_{defaults_tag}")
+            elif func_suffix:
+                kernel_module = warp._src.context.get_module(f"map_{func_name}{func_suffix}")
+            else:
+                kernel_module = module
         else:
             kernel_module = module
 
@@ -2178,7 +2218,21 @@ def map(
     )
 
     if use_cache and cached is None:
-        map_cache[cache_key] = (out_dtypes, kernel)
+        cache_consistent = True
+        if has_live_mutable_state:
+            post_defaults_descriptor, _ = _get_map_defaults_descriptor(wp_func, num_inputs)
+            if post_defaults_descriptor != defaults_descriptor:
+                cache_consistent = False
+            elif not is_external_wp_func and isinstance(func_key, tuple) and len(func_key) == 6:
+                post_func_key, _, _ = _get_map_python_func_key(orig_func, wp_func)
+                if (
+                    not isinstance(post_func_key, tuple)
+                    or len(post_func_key) != 6
+                    or post_func_key[3:5] != func_key[3:5]
+                ):
+                    cache_consistent = False
+        if cache_consistent:
+            map_cache[cache_key] = (out_dtypes, kernel)
 
     if len(outputs) == 1:
         o = outputs[0]
