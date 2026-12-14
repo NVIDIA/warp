@@ -5249,12 +5249,14 @@ class Adjoint:
             return idx
         return adj.add_constant(wrapped)
 
-    def eval_indices(adj, target_type, indices):
+    def eval_indices(adj, target_type, indices, *, dim_offset=0):
         nodes = indices
         if type_is_composite(target_type):
             indices = []
             for dim, node in enumerate(nodes):
-                if isinstance(node, ast.Slice):
+                if isinstance(node, Var):
+                    indices.append(node)
+                elif isinstance(node, ast.Slice):
                     # In the context of slicing a vec/mat type, indices are expected
                     # to be compile-time constants, hence we can infer the actual slice
                     # bounds also at compile-time.
@@ -5274,7 +5276,9 @@ class Adjoint:
             # normally.
             indices = []
             for dim, node in enumerate(nodes):
-                if isinstance(node, ast.Slice):
+                if isinstance(node, Var):
+                    indices.append(node)
+                elif isinstance(node, ast.Slice):
                     # Pass raw bounds through to tile_view, which normalizes them
                     # against the axis length (shared with explicit slice offsets).
                     bounds = adj.eval_raw_const_slice(node)
@@ -5283,11 +5287,11 @@ class Adjoint:
                     slice.type.stop_omitted = node.upper is None
                     indices.append(slice)
                 else:
-                    indices.append(adj.resolve_tile_int_index(adj.eval(node), target_type.shape, dim))
+                    indices.append(adj.resolve_tile_int_index(adj.eval(node), target_type.shape, dim + dim_offset))
 
             return tuple(indices)
         else:
-            return tuple(adj.eval(x) for x in nodes)
+            return tuple(x if isinstance(x, Var) else adj.eval(x) for x in nodes)
 
     def emit_indexing(adj, target, indices, *, as_target=False):
         target_type = strip_reference(target.type)
@@ -5435,16 +5439,23 @@ class Adjoint:
         target = adj.eval_store_target(node) if as_target else adj.eval(node)
         return target, indices
 
-    def _tile_type_probe_copy_type(adj, arg_type):
+    def _tile_type_probe_copy_type(adj, arg_type, *, mark_approximate=False):
         if is_tile(arg_type) or is_tile_stack(arg_type):
-            return shallowcopy(arg_type)
+            copied = shallowcopy(arg_type)
+            if mark_approximate and is_tile(copied):
+                copied._tile_probe_approximate = True
+            return copied
         if is_reference(arg_type):
             copied_type = shallowcopy(arg_type)
-            copied_type.value_type = adj._tile_type_probe_copy_type(arg_type.value_type)
+            copied_type.value_type = adj._tile_type_probe_copy_type(
+                arg_type.value_type, mark_approximate=mark_approximate
+            )
             return copied_type
         if is_tuple(arg_type):
             return tuple_t(
-                types=tuple(adj._tile_type_probe_copy_type(t) for t in arg_type.types),
+                types=tuple(
+                    adj._tile_type_probe_copy_type(t, mark_approximate=mark_approximate) for t in arg_type.types
+                ),
                 values=arg_type.values,
             )
         return arg_type
@@ -5605,14 +5616,12 @@ class Adjoint:
         if any(x is None for x in kwargs.values()):
             return None
 
-        # Avoid instantiating a generic user overload with an approximate probed
-        # tile shape (e.g. from unresolved slice bounds), which would pollute
-        # user_overloads or build a different specialization than the real call.
-        if (
-            not func.is_builtin()
-            and getattr(func, "user_templates", None)
-            and any(adj._tile_type_probe_has_approximate_tile(v) for v in (*args, *kwargs.values()))
-        ):
+        # Avoid resolving or building a user function with an approximate probed
+        # tile shape (e.g. from unresolved slice bounds), which could select the
+        # wrong overload, pollute user_overloads, or run deferred wp.static()
+        # callbacks during a speculative specialization.
+        has_approximate_arg = any(adj._tile_type_probe_has_approximate_tile(v) for v in (*args, *kwargs.values()))
+        if not func.is_builtin() and has_approximate_arg:
             return None
 
         try:
@@ -5670,14 +5679,14 @@ class Adjoint:
         if get_origin(return_type) is tuple:
             types = get_args(return_type)
             return warp._src.types.tuple_t(
-                types=tuple(adj._tile_type_probe_copy_type(t) for t in types),
+                types=tuple(adj._tile_type_probe_copy_type(t, mark_approximate=has_approximate_arg) for t in types),
                 values=(None,) * len(types),
             )
 
         if isinstance(return_type, Sequence):
             return None
 
-        return adj._tile_type_probe_copy_type(strip_reference(return_type))
+        return adj._tile_type_probe_copy_type(strip_reference(return_type), mark_approximate=has_approximate_arg)
 
     def _tile_operator_type_probe(adj, op_name, args):
         func = warp._src.context.builtin_functions[op_name]
@@ -5697,10 +5706,14 @@ class Adjoint:
         except Exception:
             return None
 
+        if isinstance(return_type, Var):
+            return_type = return_type.type
+
         if isinstance(return_type, Sequence):
             return None
 
-        return strip_reference(return_type)
+        has_approximate_arg = any(adj._tile_type_probe_has_approximate_tile(v) for v in args)
+        return adj._tile_type_probe_copy_type(strip_reference(return_type), mark_approximate=has_approximate_arg)
 
     def _tile_subscript_type_probe(adj, node):
         target_type = adj._tile_type_probe(node.value)
@@ -5757,7 +5770,10 @@ class Adjoint:
                 continue
 
             index_type = adj._tile_type_probe(index_node)
-            if index_type is not None and is_tile(index_type):
+            if index_type is None:
+                return None
+            index_type = strip_reference(index_type)
+            if is_tile(index_type):
                 has_index_tile = True
                 if getattr(index_type, "_tile_probe_approximate", False):
                     approximate = True
@@ -5826,35 +5842,63 @@ class Adjoint:
         return None
 
     def _tile_group_produces_view(adj, group):
-        """Whether a chained tile subscript group yields a tile the next bracket
-        re-indexes -- a slice or a 1D integer index tile -- rather than collapsing
-        the tile to a scalar/element.
+        """Classify whether a chained tile subscript group yields a tile.
+
+        Returns ``True`` if any entry in ``group`` is a slice or a tile,
+        ``False`` if all entries are known to collapse to scalars/elements, or
+        ``None`` if no entry is known to be a slice/tile and at least one
+        entry's type could not be probed safely.
 
         Does not evaluate index nodes or emit code in the caller. Concrete user
         callees whose return type must be inferred are built once for the
         current module/build and reused by the actual call, so each index
         expression and deferred ``wp.static()`` helper runs once.
         """
+        unknown = False
         for n in group:
+            if isinstance(n, Var):
+                n_type = strip_reference(n.type)
+                if is_slice(n_type) or is_tile(n_type):
+                    return True
+                continue
             if isinstance(n, ast.Slice):
                 return True
             if isinstance(n, ast.Name) and n.id in adj.symbols:
                 v = adj.symbols[n.id]
-                if isinstance(v, Var) and is_tile(strip_reference(v.type)):
-                    return True
+                if isinstance(v, Var):
+                    v_type = strip_reference(v.type)
+                    if is_slice(v_type) or is_tile(v_type):
+                        return True
+                    continue
             n_type = adj._tile_type_probe(n)
-            if n_type is not None and is_tile(strip_reference(n_type)):
-                return True
-        return False
+            if n_type is None:
+                unknown = True
+            else:
+                n_type = strip_reference(n_type)
+                if is_slice(n_type) or is_tile(n_type):
+                    return True
+        return None if unknown else False
 
     def _tile_later_group_produces_view(adj, groups):
-        """Whether any later chained tile subscript group is known to need a view.
+        """Classify whether any later chained tile subscript group needs a view.
+
+        Returns ``True`` if any later group is known to produce a view/gather,
+        ``False`` if all later groups are known to be scalar-only, or ``None``
+        if no later group is known to produce a view/gather and at least one
+        group's type could not be probed.
 
         Used to decide when a partial integer-only prefix such as ``t[2]`` must
         be emitted before applying a later slice/gather, e.g. ``t[2][idx]``.
         Pure integer chains such as ``t[2][3]`` stay flattened.
         """
-        return any(adj._tile_group_produces_view(group) for group in groups)
+        unknown = False
+        for group in groups:
+            produces_view = adj._tile_group_produces_view(group)
+            if produces_view is True:
+                return True
+            if produces_view is None:
+                unknown = True
+        return None if unknown else False
 
     # returns the object being indexed, and the list of indices
     def eval_subscript(adj, node, *, as_target=False):
@@ -5872,11 +5916,42 @@ class Adjoint:
             target_type = strip_reference(target.type)
             group = indices[0]
             group_produces_view = adj._tile_group_produces_view(group)
-            partial_integer_view_before_later_view = (
-                not group_produces_view
-                and len(group) < len(target_type.shape)
-                and adj._tile_later_group_produces_view(indices[1:])
-            )
+            if group_produces_view is None:
+                # Probing was inconclusive (e.g. a generic helper taking a slice
+                # with deferred static bounds). Evaluate the group directly once
+                # so its exact runtime type decides whether to materialize this
+                # bracket without speculative template instantiation.
+                group = adj.eval_indices(target_type, group)
+                indices[0] = group
+                has_slice, has_index_tile = adj.tile_index_kinds(group)
+                group_produces_view = has_slice or has_index_tile
+
+            partial_integer_view_before_later_view = False
+            if not group_produces_view and len(group) < len(target_type.shape):
+                later_produces_view = adj._tile_later_group_produces_view(indices[1:])
+                if later_produces_view is True:
+                    partial_integer_view_before_later_view = True
+                elif later_produces_view is None:
+                    # Probing could not determine whether a later group yields a
+                    # tile. Evaluate groups sequentially in source order until a
+                    # slice/gather is found or all tile dimensions are consumed.
+                    if not all(isinstance(x, Var) for x in group):
+                        group = adj.eval_indices(target_type, group)
+                        indices[0] = group
+                    consumed_dims = len(group)
+                    for idx_pos in range(1, len(indices)):
+                        if consumed_dims >= len(target_type.shape):
+                            break
+                        later_group = indices[idx_pos]
+                        if not all(isinstance(x, Var) for x in later_group):
+                            later_group = adj.eval_indices(target_type, later_group, dim_offset=consumed_dims)
+                            indices[idx_pos] = later_group
+                        has_slice, has_index_tile = adj.tile_index_kinds(later_group)
+                        if has_slice or has_index_tile:
+                            partial_integer_view_before_later_view = True
+                            break
+                        consumed_dims += len(later_group)
+
             if not (group_produces_view or partial_integer_view_before_later_view):
                 break
             target = adj.emit_indexing(target, group)

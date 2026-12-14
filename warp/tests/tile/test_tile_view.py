@@ -1292,6 +1292,199 @@ def test_tile_chained_index_generic_and_callable_helpers(test, device):
             wp.config.kernel_cache_dir = original_cache_dir
 
 
+def test_tile_chained_index_approximate_slice_helpers(test, device):
+    """Handle chained indexing when generic helpers take slices with approximate probed bounds."""
+    src_np = np.arange(64, dtype=np.int32).reshape(8, 8)
+    src = wp.array(src_np, dtype=int, device=device)
+    neg_stop = wp.constant(-4)
+
+    original_cache_dir = wp.config.kernel_cache_dir
+    with tempfile.TemporaryDirectory() as tmp:
+        wp.config.kernel_cache_dir = tmp
+        try:
+            # 1. Generic helper taking a slice with a deferred constant bound
+            @wp.func(module="unique")
+            def deferred_rows(indices: Any):
+                return wp.tile_arange(0, 4, dtype=int)
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_deferred", None), enable_backward=False)
+            def deferred_gather(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                for i in range(1):
+                    wp.tile_store(result, t[deferred_rows(idx[: wp.static(i + 4)])][0])
+
+            out_deferred = wp.empty(8, dtype=int, device=device)
+            wp.launch_tiled(deferred_gather, dim=1, inputs=[src, out_deferred], device=device, block_dim=32)
+            assert_np_equal(out_deferred.numpy(), src_np[0])
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in deferred_rows.user_overloads.values()], [(4,)]
+            )
+
+            # 2. Partial integer prefix before a generic helper taking a deferred-bound slice
+            @wp.func(module="unique")
+            def deferred_cols(indices: Any):
+                return wp.tile_arange(0, 4, dtype=int)
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_partial", None), enable_backward=False)
+            def partial_deferred_gather(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                for i in range(1):
+                    wp.tile_store(result, t[2][deferred_cols(idx[: wp.static(i + 4)])])
+
+            out_partial = wp.empty(4, dtype=int, device=device)
+            wp.launch_tiled(partial_deferred_gather, dim=1, inputs=[src, out_partial], device=device, block_dim=32)
+            assert_np_equal(out_partial.numpy(), src_np[2, :4])
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in deferred_cols.user_overloads.values()], [(4,)]
+            )
+
+            # 3. Scalar-returning generic helper with deferred-bound slice stays flattened
+            @wp.func(module="unique")
+            def deferred_scalar_row(indices: Any):
+                return indices[2]
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_scalar", None), enable_backward=False)
+            def scalar_deferred_extract(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                for i in range(1):
+                    result[0] = t[deferred_scalar_row(idx[: wp.static(i + 4)])][3]
+
+            out_scalar = wp.empty(1, dtype=int, device=device)
+            wp.launch_tiled(scalar_deferred_extract, dim=1, inputs=[src, out_scalar], device=device, block_dim=32)
+            assert_np_equal(out_scalar.numpy(), np.array([src_np[2, 3]], dtype=np.int32))
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in deferred_scalar_row.user_overloads.values()], [(4,)]
+            )
+
+            # 4. Nested subscript with an unprobed generic helper inside the outer index
+            @wp.func(module="unique")
+            def nested_rows(indices: Any):
+                return wp.tile_arange(0, 4, dtype=int)
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_nested", None), enable_backward=False)
+            def nested_deferred_gather(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                for i in range(1):
+                    wp.tile_store(result, t[idx[nested_rows(idx[: wp.static(i + 4)])]][1])
+
+            out_nested = wp.empty(8, dtype=int, device=device)
+            wp.launch_tiled(nested_deferred_gather, dim=1, inputs=[src, out_nested], device=device, block_dim=32)
+            assert_np_equal(out_nested.numpy(), src_np[1])
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in nested_rows.user_overloads.values()], [(4,)]
+            )
+
+            # 5. Binary operator on approximate slices preserves the approximate marker
+            # so a generic helper with deferred wp.static() is neither instantiated for
+            # approximate shape (1,) nor evaluated twice.
+            binop_reads = []
+
+            def next_binop_row(i):
+                binop_reads.append(i)
+                return len(binop_reads) - 1
+
+            @wp.func(module="unique")
+            def binop_rows(indices: Any):
+                row = int(0)
+                for i in range(1):
+                    row = wp.static(next_binop_row(i))
+                return wp.tile_full(shape=4, value=row, dtype=int)
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_binop", None), enable_backward=False)
+            def binop_gather(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                wp.tile_store(result, t[binop_rows(idx[:-neg_stop] + idx[:-neg_stop])][0])
+
+            out_binop = wp.empty(8, dtype=int, device=device)
+            wp.launch_tiled(binop_gather, dim=1, inputs=[src, out_binop], device=device, block_dim=32)
+            test.assertEqual(binop_reads, [0])
+            assert_np_equal(out_binop.numpy(), src_np[0])
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in binop_rows.user_overloads.values()], [(4,)]
+            )
+
+            # 6. Binary operator on deferred-bound slices with a shape-sensitive generic helper
+            @wp.func(module="unique")
+            def binop_offset(indices: Any):
+                return indices + wp.tile_full(shape=4, value=0, dtype=int)
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_binop_deferred", None), enable_backward=False)
+            def binop_deferred_gather(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                for i in range(1):
+                    wp.tile_store(result, t[binop_offset(idx[: wp.static(i + 4)] + idx[: wp.static(i + 4)])][1])
+
+            out_binop_deferred = wp.empty(8, dtype=int, device=device)
+            wp.launch_tiled(binop_deferred_gather, dim=1, inputs=[src, out_binop_deferred], device=device, block_dim=32)
+            assert_np_equal(out_binop_deferred.numpy(), src_np[2])
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in binop_offset.user_overloads.values()], [(4,)]
+            )
+
+            # 7. Unary operator and builtin call on approximate slices also preserve approximate marker
+            unary_reads = []
+
+            def next_unary_row(i):
+                unary_reads.append(i)
+                return len(unary_reads) - 1
+
+            @wp.func(module="unique")
+            def unary_rows(indices: Any):
+                row = int(0)
+                for i in range(1):
+                    row = wp.static(next_unary_row(i))
+                return wp.tile_full(shape=4, value=row, dtype=int)
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_unary", None), enable_backward=False)
+            def unary_gather(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                wp.tile_store(result, t[unary_rows(-idx[:-neg_stop])][0])
+
+            out_unary = wp.empty(8, dtype=int, device=device)
+            wp.launch_tiled(unary_gather, dim=1, inputs=[src, out_unary], device=device, block_dim=32)
+            test.assertEqual(unary_reads, [0])
+            assert_np_equal(out_unary.numpy(), src_np[0])
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in unary_rows.user_overloads.values()], [(4,)]
+            )
+
+            builtin_reads = []
+
+            def next_builtin_row(i):
+                builtin_reads.append(i)
+                return len(builtin_reads) - 1
+
+            @wp.func(module="unique")
+            def builtin_rows(indices: Any):
+                row = int(0)
+                for i in range(1):
+                    row = wp.static(next_builtin_row(i))
+                return wp.tile_full(shape=4, value=row, dtype=int)
+
+            @wp.kernel(module=wp._src.context.Module("tile_chained_approx_builtin", None), enable_backward=False)
+            def builtin_gather(source: wp.array2d[int], result: wp.array[int]):
+                t = wp.tile_load(source, shape=(8, 8))
+                idx = wp.tile_arange(0, 8, dtype=int, storage="shared")
+                wp.tile_store(result, t[builtin_rows(wp.add(idx[:-neg_stop], idx[:-neg_stop]))][0])
+
+            out_builtin = wp.empty(8, dtype=int, device=device)
+            wp.launch_tiled(builtin_gather, dim=1, inputs=[src, out_builtin], device=device, block_dim=32)
+            test.assertEqual(builtin_reads, [0])
+            assert_np_equal(out_builtin.numpy(), src_np[0])
+            test.assertEqual(
+                [tuple(ov.input_types["indices"].shape) for ov in builtin_rows.user_overloads.values()], [(4,)]
+            )
+        finally:
+            wp.config.kernel_cache_dir = original_cache_dir
+
+
 @wp.kernel
 def tile_view_explicit_slice_kernel(src: wp.array1d[float], dst: wp.array1d[float]):
     t = wp.tile_load(src, shape=(TILE_DIM,))
@@ -1556,6 +1749,12 @@ add_function_test(
     TestTileView,
     "test_tile_chained_index_generic_and_callable_helpers",
     test_tile_chained_index_generic_and_callable_helpers,
+    devices=devices,
+)
+add_function_test(
+    TestTileView,
+    "test_tile_chained_index_approximate_slice_helpers",
+    test_tile_chained_index_approximate_slice_helpers,
     devices=devices,
 )
 add_function_test(TestTileView, "test_tile_view_explicit_slice", test_tile_view_explicit_slice, devices=devices)
