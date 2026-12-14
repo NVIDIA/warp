@@ -3112,9 +3112,14 @@ def _get_cpu_target_hash(resolved_flags: str) -> str:
     if not llvm_version:
         return ""
 
+    # The cache directory is per Warp version, so rebuilds of one version share it.
+    # Advance the tag when a warp-clang change makes objects from earlier builds
+    # unsafe to load, so that they are compiled again.
+    tag = "warp-cpu-target-v2"
+
     # The triple keeps objects for different architectures and operating systems
     # apart in a shared cache. Without -march=native, nothing else here depends on the host.
-    identity = ["warp-cpu-target-v1", f"llvm:{llvm_version}", f"triple:{_get_cpu_target_triple()}"]
+    identity = [tag, f"llvm:{llvm_version}", f"triple:{_get_cpu_target_triple()}"]
     if _uses_march_native(resolved_flags):
         features = ",".join(sorted(_get_cpu_feature_set()))
         identity.append(f"isa:{features}")

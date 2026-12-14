@@ -349,7 +349,8 @@ cpu_compiler_flags: str | None = (
     "-march=native -mllvm=-inline-threshold=9000 -mllvm=-inline-cold-callsite-threshold=3000"
     " -mllvm=-slp-recursion-max-depth=4"
     # Prefer zero idioms over arbitrary register contents for unused operands.
-    # Otherwise packed operations can process denormals in unused SIMD lanes.
+    # Otherwise packed operations can process denormals in unused SIMD lanes:
+    # https://github.com/llvm/llvm-project/issues/231439
     # This option targets x86 SIMD merge operands; omit it on other architectures.
     + (" -mllvm=-undef-reg-clearance=4294967295" if _platform.machine().lower() in ("x86_64", "amd64") else "")
 )

@@ -45,6 +45,7 @@
 #include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/Orc/TargetProcess/TargetExecutionUtils.h>
 #include <llvm/ExecutionEngine/SectionMemoryManager.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
@@ -695,6 +696,90 @@ static std::string hash_compiler_flags(const char** extra_flags)
     return hex_hash;
 }
 
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+// Works around an LLVM bug:
+// https://github.com/llvm/llvm-project/issues/251557
+// The Microsoft x64 calling convention preserves XMM6-XMM15 across calls.
+// LLVM's BreakFalseDeps pass runs after prologues are laid out and can zero an
+// idle register in front of conversions such as vcvtsi2sd. It treats
+// callee-saved registers that the function does not save as free, so with
+// Warp's default -undef-reg-clearance, it often picks one of them and the
+// function overwrites a register it must preserve. The System V convention
+// preserves no XMM register, so functions inside the module use it. Functions
+// that code outside the module can call, which are the entry points and
+// functions whose address is taken, keep the Microsoft convention as wrappers
+// around System V bodies. A wrapper's prologue saves the registers that the
+// call to its body may overwrite.
+static void use_sysv_abi_inside_module(llvm::Module& module)
+{
+    std::vector<llvm::Function*> functions;
+    for (llvm::Function& function : module) {
+        // Clang emits the C convention, and LLVM's optimizer switches internal
+        // functions to fastcc. Both follow the Microsoft convention on Windows.
+        // Variadic functions would need the System V va_list.
+        const llvm::CallingConv::ID calling_convention = function.getCallingConv();
+        if (!function.isDeclarationForLinker() && !function.isVarArg()
+            && (calling_convention == llvm::CallingConv::C || calling_convention == llvm::CallingConv::Fast)) {
+            functions.push_back(&function);
+        }
+    }
+
+    for (llvm::Function* function : functions) {
+        std::vector<llvm::CallBase*> direct_calls;
+        for (llvm::User* user : function->users()) {
+            auto* call = llvm::dyn_cast<llvm::CallBase>(user);
+            if (call && call->getCalledOperand() == function) {
+                direct_calls.push_back(call);
+            }
+        }
+
+        llvm::Function* body = function;
+        if (function->hasExternalLinkage() || function->hasAddressTaken()) {
+            body = llvm::Function::Create(
+                function->getFunctionType(), function->getLinkage(), function->getAddressSpace(),
+                function->getName() + ".sysv", &module
+            );
+            // Copy while the body still has the source's linkage: LLVM asserts that a
+            // local symbol keeps the default visibility and DLL storage class. Making
+            // the body internal afterwards resets both, which drops dllexport.
+            body->copyAttributesFrom(function);
+            body->setLinkage(llvm::GlobalValue::InternalLinkage);
+            body->setSubprogram(function->getSubprogram());
+            function->setSubprogram(nullptr);
+#if LLVM_VERSION_MAJOR >= 16
+            body->splice(body->end(), function);
+#else
+            body->getBasicBlockList().splice(body->end(), function->getBasicBlockList());
+#endif
+            std::vector<llvm::Value*> arguments;
+            for (unsigned i = 0; i < function->arg_size(); ++i) {
+                body->getArg(i)->takeName(function->getArg(i));
+                function->getArg(i)->replaceAllUsesWith(body->getArg(i));
+                arguments.push_back(function->getArg(i));
+            }
+
+            llvm::IRBuilder<> builder(llvm::BasicBlock::Create(module.getContext(), "", function));
+            llvm::CallInst* call = builder.CreateCall(body, arguments);
+            call->setCallingConv(llvm::CallingConv::X86_64_SysV);
+            call->setAttributes(function->getAttributes().removeFnAttributes(module.getContext()));
+            if (function->getReturnType()->isVoidTy()) {
+                builder.CreateRetVoid();
+            } else {
+                builder.CreateRet(call);
+            }
+        }
+
+        body->setCallingConv(llvm::CallingConv::X86_64_SysV);
+        // Windows does not reserve a red zone below the stack pointer.
+        body->addFnAttr(llvm::Attribute::NoRedZone);
+        for (llvm::CallBase* call : direct_calls) {
+            call->setCalledFunction(body);
+            call->setCallingConv(llvm::CallingConv::X86_64_SysV);
+        }
+    }
+}
+#endif
+
 extern "C" {
 
 WP_API int wp_compile_cpp(
@@ -793,6 +878,10 @@ WP_API int wp_compile_cpp(
     if (!module) {
         return -1;
     }
+
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+    use_sysv_abi_inside_module(*module);
+#endif
 
     std::string error;
 #if LLVM_VERSION_MAJOR >= 22

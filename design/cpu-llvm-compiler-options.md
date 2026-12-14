@@ -46,7 +46,9 @@ For example, `-march=native -mllvm -inline-threshold=1000` and
 per-module flag string replaces the global string, so it must include
 `-march=native` if host CPU detection is wanted.
 
-An explicit global `None` supplies `-march=native` and leaves LLVM's defaults untouched. Warp's [CPU helper inlining policy](cpu-kernel-helper-inlining.md) uses two `-mllvm` arguments in the default string, and [CPU SLP vectorization](cpu-slp-vectorization.md) adds a third for recursion depth. On x86-64, the default also sets `-undef-reg-clearance=4294967295` to favor zeroing unused scalar-conversion operands. This avoids processing inherited denormals in unused SIMD lanes without changing floating-point modes or valid subnormal arithmetic. A per-module string omitting these arguments selects LLVM's original defaults. Option availability and behavior depend on the bundled LLVM version.
+An explicit global `None` supplies `-march=native` and leaves LLVM's defaults untouched. Warp's [CPU helper inlining policy](cpu-kernel-helper-inlining.md) uses two `-mllvm` arguments in the default string, and [CPU SLP vectorization](cpu-slp-vectorization.md) adds a third for recursion depth. On x86-64, the default also sets `-undef-reg-clearance=4294967295` to favor zeroing unused scalar-conversion operands. This avoids processing inherited denormals in unused SIMD lanes ([llvm/llvm-project#231439](https://github.com/llvm/llvm-project/issues/231439)) without changing floating-point modes or valid subnormal arithmetic. A per-module string omitting these arguments selects LLVM's original defaults. Option availability and behavior depend on the bundled LLVM version.
+
+On Windows x64, this option exposes an LLVM bug ([llvm/llvm-project#251557](https://github.com/llvm/llvm-project/issues/251557), [GH-2533](https://github.com/NVIDIA/warp/issues/2533)). LLVM's `BreakFalseDeps` pass picks the register for that zeroing after the function's prologue has been laid out, and it treats callee-saved registers that the function does not save as free. It can therefore pick one of `xmm6` to `xmm15`, which the Microsoft x64 calling convention requires a function to preserve, and overwrite it without saving it. To work around the bug, `wp_compile_cpp()` gives the non-variadic functions defined in a CPU module the System V calling convention, which preserves no XMM register. Exported entry points and functions whose address is taken, such as the lane thunks passed to `wp_cpu_run_block()`, keep the Microsoft convention as wrappers around System V bodies, so code outside the module calls them as before.
 
 The native lease coordinator keys requests by the ordered LLVM argument vector;
 ordinary Clang flags do not affect the key. The empty vector requests the
@@ -93,3 +95,6 @@ for different LLVM option requests is acceptable.
 - Check that an invalid LLVM argument fails without poisoning a later build.
 - Smoke-test matching and differing LLVM arguments in concurrent CPU builds,
   without timing assertions.
+- On x86-64, check that a CPU kernel keeps the floating-point values it holds
+  across a call to a non-inlined function when compiled with the default
+  clearance option.
