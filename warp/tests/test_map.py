@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
+from typing import Any
 
 import numpy as np
 
@@ -39,6 +40,44 @@ def create_struct(a: float, b: float):
     s.a = a
     s.b = b
     return s
+
+
+_DEFAULT_STRUCT = MyStruct()
+_DEFAULT_STRUCT.a = 10.0
+_DEFAULT_STRUCT.b = 20.0
+
+_DEFAULT_VEC3 = wp.vec3(1.0, 2.0, 3.0)
+_DEFAULT_FLOAT64 = wp.float64(2.5)
+
+
+@wp.func
+def _double_value(x: float) -> float:
+    return 2.0 * x
+
+
+@wp.func
+def _triple_value(x: float) -> float:
+    return 3.0 * x
+
+
+@wp.func
+def _overloaded_default_by_type(x: float, factor: float = 2.0) -> float:
+    return x * factor
+
+
+@wp.func
+def _overloaded_default_by_type(x: wp.vec3, factor: float = 3.0) -> wp.vec3:
+    return x * factor
+
+
+@wp.func
+def _overloaded_default_by_arity(x: float) -> float:
+    return x * 2.0
+
+
+@wp.func
+def _overloaded_default_by_arity(x: float, y: float, bias: float = 1.0) -> float:
+    return x * y + bias
 
 
 def test_mixed_inputs(test, device):
@@ -604,6 +643,405 @@ def test_cache_broadcasting(test, device):
     test.assertEqual(cache_size_2, cache_size_1 + 1, "Cache should grow for different broadcast patterns")
 
 
+def test_default_args(test, device):
+    @wp.func
+    def scale(x: float, factor: float = 2.0) -> float:
+        return x * factor
+
+    @wp.func
+    def scale_inferred(x: float, factor: float = 2.0):
+        return x * factor
+
+    @wp.func
+    def affine(x: float, a: float = 2.0, b: float = 1.0) -> float:
+        return x * a + b
+
+    @wp.func
+    def generic_scale(x: Any, factor: float = 2.0):
+        return x * factor
+
+    @wp.func
+    def multi_return_default(x: float, a: float = 2.0, b: float = 3.0):
+        return x * a, x + b
+
+    def py_scale(x, factor=2.0):
+        return x * factor
+
+    def py_affine(x: float, a: float = 2.0, b: float = 1.0) -> float:
+        return x * a + b
+
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    b = wp.array([4.0, 5.0, 6.0], dtype=wp.float32, device=device)
+
+    # Single default argument omitted vs explicitly provided
+    assert_np_equal(wp.map(scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(scale, a, 3.0).numpy(), np.array([3.0, 6.0, 9.0], dtype=np.float32))
+    assert_np_equal(wp.map(scale_inferred, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(scale_inferred, a, 4.0).numpy(), np.array([4.0, 8.0, 12.0], dtype=np.float32))
+
+    # Multiple trailing defaults: 2, 1, or 0 omitted
+    assert_np_equal(wp.map(affine, a).numpy(), np.array([3.0, 5.0, 7.0], dtype=np.float32))
+    assert_np_equal(wp.map(affine, a, 5.0).numpy(), np.array([6.0, 11.0, 16.0], dtype=np.float32))
+    assert_np_equal(wp.map(affine, a, 5.0, 10.0).numpy(), np.array([15.0, 20.0, 25.0], dtype=np.float32))
+    assert_np_equal(wp.map(affine, a, b).numpy(), np.array([5.0, 11.0, 19.0], dtype=np.float32))
+
+    # Broadcasting with an omitted trailing default
+    x2d = wp.array([[1.0], [2.0]], dtype=wp.float32, device=device)
+    y1d = wp.array([10.0, 20.0, 30.0], dtype=wp.float32, device=device)
+    assert_np_equal(
+        wp.map(affine, x2d, y1d).numpy(),
+        np.array([[11.0, 21.0, 31.0], [21.0, 41.0, 61.0]], dtype=np.float32),
+    )
+
+    # Generic @wp.func with default argument across multiple element types
+    vecs = wp.array([wp.vec3(1.0, 0.0, 0.0), wp.vec3(0.0, 1.0, 0.0)], dtype=wp.vec3, device=device)
+    assert_np_equal(wp.map(generic_scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(generic_scale, vecs).numpy(), np.array([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]], dtype=np.float32))
+
+    # Plain Python functions (unannotated and annotated) with default arguments
+    assert_np_equal(wp.map(py_scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(py_scale, a, 3.0).numpy(), np.array([3.0, 6.0, 9.0], dtype=np.float32))
+    assert_np_equal(wp.map(py_affine, a).numpy(), np.array([3.0, 5.0, 7.0], dtype=np.float32))
+    assert_np_equal(wp.map(py_affine, a, 5.0).numpy(), np.array([6.0, 11.0, 16.0], dtype=np.float32))
+    assert_np_equal(wp.map(py_affine, a, 5.0, 10.0).numpy(), np.array([15.0, 20.0, 25.0], dtype=np.float32))
+
+    # Lambda with default argument
+    out_lambda_def = wp.map(lambda x, factor=2.0: x * factor, a)
+    assert_np_equal(out_lambda_def.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    out_lambda_exp = wp.map(lambda x, factor=2.0: x * factor, a, 5.0)
+    assert_np_equal(out_lambda_exp.numpy(), np.array([5.0, 10.0, 15.0], dtype=np.float32))
+
+    # Explicit output array (including in-place and multi-return) with omitted defaults
+    out = wp.empty_like(a)
+    res = wp.map(scale, a, out=out)
+    test.assertIs(res, out)
+    assert_np_equal(out.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+
+    inplace = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    wp.map(scale, inplace, out=inplace)
+    assert_np_equal(inplace.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+
+    out1 = wp.empty_like(a)
+    out2 = wp.empty_like(a)
+    wp.map(multi_return_default, a, out=[out1, out2])
+    assert_np_equal(out1.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(out2.numpy(), np.array([4.0, 5.0, 6.0], dtype=np.float32))
+
+    # return_kernel=True omits defaulted arguments from the generated kernel signature
+    kernel = wp.map(scale, a, return_kernel=True)
+    test.assertIsInstance(kernel, wp.Kernel)
+    out_k = wp.empty_like(a)
+    wp.launch(kernel, dim=len(a), inputs=[a], outputs=[out_k], device=device)
+    assert_np_equal(out_k.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+
+    # Autodiff through mapped function with explicit return annotation and omitted default
+    ag = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, requires_grad=True, device=device)
+    tape = wp.Tape()
+    with tape:
+        og = wp.map(scale, ag)
+    assert isinstance(og, wp.array)
+    assert og.grad is not None
+    og.grad.fill_(1.0)
+    tape.backward()
+    assert_np_equal(ag.grad.numpy(), np.array([2.0, 2.0, 2.0], dtype=np.float32))
+
+
+def test_default_args_types(test, device):
+    @wp.func
+    def conditional_negate(x: float, negate: bool = True) -> float:
+        if negate:
+            return -x
+        return x
+
+    @wp.func
+    def add_int_offset(x: int, offset: int = 10) -> int:
+        return x + offset
+
+    @wp.func
+    def scale_f64(x: wp.float64, factor: wp.float64 = _DEFAULT_FLOAT64) -> wp.float64:
+        return x * factor
+
+    @wp.func
+    def shift_vec3(x: wp.vec3, offset: wp.vec3 = _DEFAULT_VEC3) -> wp.vec3:
+        return x + offset
+
+    @wp.func
+    def add_struct_fields(x: float, s: MyStruct = _DEFAULT_STRUCT) -> float:
+        return x + s.a + s.b
+
+    @wp.func
+    def apply_func_annotated(x: float, g: wp.Function = _double_value) -> float:
+        return g(x)
+
+    @wp.func
+    def apply_func_inferred(x: float, g: wp.Function = _double_value):
+        return g(x)
+
+    def py_shift_vec3(x, offset=_DEFAULT_VEC3):
+        return x + offset
+
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    ai = wp.array([1, 2, 3], dtype=wp.int32, device=device)
+    af64 = wp.array([2.0, 4.0], dtype=wp.float64, device=device)
+    vecs = wp.array([wp.vec3(1.0, 0.0, 0.0), wp.vec3(0.0, 1.0, 0.0)], dtype=wp.vec3, device=device)
+
+    # bool default
+    assert_np_equal(wp.map(conditional_negate, a).numpy(), np.array([-1.0, -2.0, -3.0], dtype=np.float32))
+    assert_np_equal(wp.map(conditional_negate, a, False).numpy(), np.array([1.0, 2.0, 3.0], dtype=np.float32))
+
+    # int default
+    assert_np_equal(wp.map(add_int_offset, ai).numpy(), np.array([11, 12, 13], dtype=np.int32))
+    assert_np_equal(wp.map(add_int_offset, ai, 100).numpy(), np.array([101, 102, 103], dtype=np.int32))
+
+    # wp.float64 default
+    assert_np_equal(wp.map(scale_f64, af64).numpy(), np.array([5.0, 10.0], dtype=np.float64))
+
+    # wp.vec3 default on @wp.func and plain Python function
+    assert_np_equal(wp.map(shift_vec3, vecs).numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+    assert_np_equal(
+        wp.map(shift_vec3, vecs, wp.vec3(10.0, 20.0, 30.0)).numpy(),
+        np.array([[11.0, 20.0, 30.0], [10.0, 21.0, 30.0]], dtype=np.float32),
+    )
+    assert_np_equal(wp.map(py_shift_vec3, vecs).numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+
+    # Warp struct default (omitted and explicitly overridden with a scalar struct)
+    assert_np_equal(wp.map(add_struct_fields, a).numpy(), np.array([31.0, 32.0, 33.0], dtype=np.float32))
+    custom_struct = MyStruct()
+    custom_struct.a = 100.0
+    custom_struct.b = 200.0
+    assert_np_equal(
+        wp.map(add_struct_fields, a, custom_struct).numpy(), np.array([301.0, 302.0, 303.0], dtype=np.float32)
+    )
+
+    # wp.Function default (both with explicit and inferred return type)
+    assert_np_equal(wp.map(apply_func_annotated, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(apply_func_inferred, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+
+
+def test_default_args_overloads_and_builtins(test, device):
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    b = wp.array([4.0, 5.0, 6.0], dtype=wp.float32, device=device)
+    vecs = wp.array([wp.vec3(1.0, 0.0, 0.0), wp.vec3(0.0, 2.0, 0.0)], dtype=wp.vec3, device=device)
+
+    # Overloaded @wp.func with different types and distinct default values
+    assert_np_equal(wp.map(_overloaded_default_by_type, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(
+        wp.map(_overloaded_default_by_type, vecs).numpy(),
+        np.array([[3.0, 0.0, 0.0], [0.0, 6.0, 0.0]], dtype=np.float32),
+    )
+    assert_np_equal(wp.map(_overloaded_default_by_type, a, 5.0).numpy(), np.array([5.0, 10.0, 15.0], dtype=np.float32))
+    assert_np_equal(
+        wp.map(_overloaded_default_by_type, vecs, 5.0).numpy(),
+        np.array([[5.0, 0.0, 0.0], [0.0, 10.0, 0.0]], dtype=np.float32),
+    )
+
+    # Overloaded @wp.func with different arities and trailing default on second overload
+    assert_np_equal(wp.map(_overloaded_default_by_arity, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(_overloaded_default_by_arity, a, b).numpy(), np.array([5.0, 11.0, 19.0], dtype=np.float32))
+    assert_np_equal(
+        wp.map(_overloaded_default_by_arity, a, b, 10.0).numpy(),
+        np.array([14.0, 20.0, 28.0], dtype=np.float32),
+    )
+
+    # Built-in with trailing defaults across overloads with distinct parameter names (xy vs xyz)
+    state = wp.rand_init(42)
+    v2 = wp.array([wp.vec2(0.5, 0.5), wp.vec2(1.25, 2.0)], dtype=wp.vec2, device=device)
+    cn2_default = wp.map(wp.curlnoise, state, v2)
+    cn2_explicit = wp.map(wp.curlnoise, state, v2, wp.uint32(1), 2.0, 0.5)
+    assert_np_equal(cn2_default.numpy(), cn2_explicit.numpy(), tol=1e-6)
+
+    cn2_partial = wp.map(wp.curlnoise, state, v2, wp.uint32(2))
+    cn2_partial_explicit = wp.map(wp.curlnoise, state, v2, wp.uint32(2), 2.0, 0.5)
+    assert_np_equal(cn2_partial.numpy(), cn2_partial_explicit.numpy(), tol=1e-6)
+
+    cn3_default = wp.map(wp.curlnoise, state, vecs)
+    cn3_explicit = wp.map(wp.curlnoise, state, vecs, wp.uint32(1), 2.0, 0.5)
+    assert_np_equal(cn3_default.numpy(), cn3_explicit.numpy(), tol=1e-6)
+
+    # Built-in with None default values (transformation(p, q=None, dtype=None))
+    tf_builtin = wp._src.context.builtin_functions["transformation"]
+    tfs = wp.map(tf_builtin, vecs)
+    test.assertTrue(wp._src.types.types_equal(tfs.dtype, wp.transformf))
+    assert_np_equal(
+        tfs.numpy(),
+        np.array(
+            [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0]],
+            dtype=np.float32,
+        ),
+    )
+
+    # Multi-arity built-ins
+    assert_np_equal(wp.map(wp.max, vecs).numpy(), np.array([1.0, 2.0], dtype=np.float32))
+    seeds = wp.array([1, 2, 3], dtype=wp.int32, device=device)
+    offsets = wp.array([10, 20, 30], dtype=wp.int32, device=device)
+    r1 = wp.map(wp.rand_init, seeds)
+    r2 = wp.map(wp.rand_init, seeds, offsets)
+    test.assertEqual(r1.dtype, wp.uint32)
+    test.assertEqual(r2.dtype, wp.uint32)
+
+
+def test_default_args_errors(test, device):
+    @wp.func
+    def scale(x: float, factor: float = 2.0) -> float:
+        return x * factor
+
+    @wp.func
+    def two_req_two_def(x: float, y: float, a: float = 2.0, b: float = 1.0) -> float:
+        return x * a + y * b
+
+    def py_scale(x, factor=2.0):
+        return x * factor
+
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    ai = wp.array([1, 2, 3], dtype=wp.int32, device=device)
+
+    with test.assertRaisesRegex(
+        TypeError,
+        r"Number of input arguments \(0\) does not match expected number of function arguments \(1 to 2\)$",
+    ):
+        wp.map(scale)
+
+    with test.assertRaisesRegex(
+        TypeError,
+        r"Number of input arguments \(1\) does not match expected number of function arguments \(2 to 4\)$",
+    ):
+        wp.map(two_req_two_def, a)
+
+    with test.assertRaisesRegex(
+        TypeError,
+        r"Number of input arguments \(3\) does not match expected number of function arguments \(1 to 2\)$",
+    ):
+        wp.map(scale, a, 2.0, 3.0)
+
+    with test.assertRaisesRegex(
+        TypeError,
+        r"Number of input arguments \(3\) does not match expected number of function arguments \(1 to 2\)$",
+    ):
+        wp.map(py_scale, a, 2.0, 3.0)
+
+    with test.assertRaisesRegex(
+        TypeError,
+        r"Number of input arguments \(1\) does not match expected number of function arguments \(2 to 5\)$",
+    ):
+        wp.map(wp.curlnoise, wp.rand_init(42))
+
+    with test.assertRaisesRegex(
+        TypeError,
+        "does not support the provided argument types int32",
+    ):
+        wp.map(scale, ai)
+
+    with test.assertRaisesRegex(
+        TypeError,
+        "does not support the provided argument types float32, int32",
+    ):
+        wp.map(scale, a, 3)
+
+    with test.assertRaisesRegex(
+        ValueError,
+        "map requires at least one warp.array input$",
+    ):
+        wp.map(scale, 5.0)
+
+
+def test_cache_default_args(test, device):
+    """Verify map_cache reuses entries for identical defaults and isolates distinct defaults."""
+    map_cache.clear()
+
+    @wp.func
+    def scale(x: float, factor: float = 2.0) -> float:
+        return x * factor
+
+    @wp.func
+    def generic_scale(x: Any, factor: float = 2.0):
+        return x * factor
+
+    @wp.func
+    def apply_func(x: float, g: wp.Function = _double_value):
+        return g(x)
+
+    def make_scaler(k):
+        def inner(x, factor=k):
+            return x * factor
+
+        return inner
+
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    vecs = wp.array([wp.vec3(1.0, 0.0, 0.0), wp.vec3(0.0, 1.0, 0.0)], dtype=wp.vec3, device=device)
+
+    # Repeated call with omitted default reuses cache
+    assert_np_equal(wp.map(scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    size_after_default = len(map_cache)
+    assert_np_equal(wp.map(scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_default, "Repeated omitted-default call should reuse cache")
+
+    # Explicit output array with omitted default reuses cache
+    out = wp.empty_like(a)
+    wp.map(scale, a, out=out)
+    test.assertEqual(len(map_cache), size_after_default, "Explicit out with omitted default should reuse cache")
+    assert_np_equal(out.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+
+    # Passing the defaulted argument explicitly uses a distinct cache entry and does not collide
+    assert_np_equal(wp.map(scale, a, 3.0).numpy(), np.array([3.0, 6.0, 9.0], dtype=np.float32))
+    size_after_explicit = len(map_cache)
+    test.assertEqual(size_after_explicit, size_after_default + 1, "Explicit arg should have its own cache entry")
+    assert_np_equal(wp.map(scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_explicit)
+
+    # Generic @wp.func with default does not spuriously miss cache after overload instantiation
+    assert_np_equal(wp.map(generic_scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    size_after_generic = len(map_cache)
+    assert_np_equal(wp.map(generic_scale, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_generic, "Generic function with default should reuse cache")
+
+    # Lambdas with identical body but different default values do not collide
+    out_l1 = wp.map(lambda x, factor=2.0: x * factor, a)
+    assert_np_equal(out_l1.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    size_after_l1 = len(map_cache)
+
+    out_l1_repeat = wp.map(lambda x, factor=2.0: x * factor, a)
+    assert_np_equal(out_l1_repeat.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_l1, "Lambda with same default should reuse cache")
+
+    out_l2 = wp.map(lambda x, factor=3.0: x * factor, a)
+    assert_np_equal(out_l2.numpy(), np.array([3.0, 6.0, 9.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_l1 + 1, "Lambda with different default should not collide")
+
+    out_l1_again = wp.map(lambda x, factor=2.0: x * factor, a)
+    assert_np_equal(out_l1_again.numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_l1 + 1)
+
+    # Plain Python closure functions sharing __qualname__ with different defaults do not collide
+    assert_np_equal(wp.map(make_scaler(2.0), a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    assert_np_equal(wp.map(make_scaler(5.0), a).numpy(), np.array([5.0, 10.0, 15.0], dtype=np.float32))
+    assert_np_equal(wp.map(make_scaler(2.0), a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+
+    # Unhashable wp.vec3 defaults reuse cache for equal values and isolate distinct values
+    v_a = wp.vec3(1.0, 2.0, 3.0)
+    v_a_copy = wp.vec3(1.0, 2.0, 3.0)
+    v_b = wp.vec3(4.0, 5.0, 6.0)
+    out_v1 = wp.map(lambda x, offset=v_a: x + offset, vecs)
+    assert_np_equal(out_v1.numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+    size_after_v1 = len(map_cache)
+
+    out_v1_copy = wp.map(lambda x, offset=v_a_copy: x + offset, vecs)
+    assert_np_equal(out_v1_copy.numpy(), np.array([[2.0, 2.0, 3.0], [1.0, 3.0, 3.0]], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_v1, "Equal wp.vec3 defaults should reuse cache")
+
+    out_v2 = wp.map(lambda x, offset=v_b: x + offset, vecs)
+    assert_np_equal(out_v2.numpy(), np.array([[5.0, 5.0, 6.0], [4.0, 6.0, 6.0]], dtype=np.float32))
+    test.assertEqual(len(map_cache), size_after_v1 + 1, "Distinct wp.vec3 defaults should not collide")
+
+    # Mutating a function's default invalidates the cache key rather than returning stale results
+    assert_np_equal(wp.map(apply_func, a).numpy(), np.array([2.0, 4.0, 6.0], dtype=np.float32))
+    original_g = apply_func.defaults["g"]
+    try:
+        apply_func.defaults["g"] = _triple_value
+        assert_np_equal(wp.map(apply_func, a).numpy(), np.array([3.0, 6.0, 9.0], dtype=np.float32))
+    finally:
+        apply_func.defaults["g"] = original_g
+
+
 devices = get_test_devices("basic")
 cuda_test_devices_with_mempool = get_cuda_test_devices_with_mempool()
 
@@ -635,6 +1073,13 @@ add_function_test(TestMap, "test_cache_different_dtypes", test_cache_different_d
 add_function_test(TestMap, "test_cache_warp_function", test_cache_warp_function, devices=devices)
 add_function_test(TestMap, "test_cache_explicit_output", test_cache_explicit_output, devices=devices)
 add_function_test(TestMap, "test_cache_broadcasting", test_cache_broadcasting, devices=devices)
+add_function_test(TestMap, "test_default_args", test_default_args, devices=devices)
+add_function_test(TestMap, "test_default_args_types", test_default_args_types, devices=devices)
+add_function_test(
+    TestMap, "test_default_args_overloads_and_builtins", test_default_args_overloads_and_builtins, devices=devices
+)
+add_function_test(TestMap, "test_default_args_errors", test_default_args_errors, devices=devices)
+add_function_test(TestMap, "test_cache_default_args", test_cache_default_args, devices=devices)
 
 
 class TestMapDebug(unittest.TestCase):
@@ -663,8 +1108,13 @@ def test_kernel_creation_debug(test, device):
     _run_debug_map_test(test, device, test_kernel_creation)
 
 
+def test_default_args_debug(test, device):
+    _run_debug_map_test(test, device, test_default_args)
+
+
 add_function_test(TestMapDebug, "test_mixed_inputs", test_mixed_inputs_debug, devices=devices)
 add_function_test(TestMapDebug, "test_kernel_creation", test_kernel_creation_debug, devices=devices)
+add_function_test(TestMapDebug, "test_default_args", test_default_args_debug, devices=devices)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import cProfile
 import ctypes
 import hashlib
+import inspect
 import operator
 import os
 import sys
@@ -27,7 +29,7 @@ from warp._src.function_dispatch import warp_function
 from warp._src.logger import Logger, LoggerBasic, _validate_logger, get_logger, log_debug, set_logger
 from warp._src.types import Array, DType, type_repr, types_equal
 
-# Cache for wp.map(): (func_name, input_descriptors, output_type_descriptor) -> (out_dtypes, kernel)
+# Cache for wp.map(): (func_name, input_descriptors, output_type_descriptor, defaults_descriptor) -> (out_dtypes, kernel)
 map_cache: dict[tuple, tuple] = {}
 
 
@@ -1406,6 +1408,108 @@ def broadcast_shapes(shapes: list[tuple[int]]) -> tuple[int]:
     return ref
 
 
+def _get_map_overloads(wp_func: wp.Function) -> list[wp.Function]:
+    """Return all registered overloads (excluding instantiated generic clones) of a Warp function."""
+    if wp_func.is_builtin():
+        return wp_func.overloads or [wp_func]
+
+    overloads = [f for f in wp_func.user_overloads.values() if f.generic_parent is None]
+    overloads.extend(wp_func.user_templates.values())
+    return overloads or [wp_func]
+
+
+def _overload_positional_bounds(ovl: wp.Function) -> tuple[int, int | None] | None:
+    """Return ``(min_args, max_args)`` positional argument bounds for ``ovl``, or ``None`` if uncallable positionally."""
+    min_args = 0
+    max_args: int | None = 0
+    for param in ovl.signature.parameters.values():
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+            if param.default is inspect.Parameter.empty:
+                min_args += 1
+            if max_args is not None:
+                max_args += 1
+        elif param.kind is inspect.Parameter.VAR_POSITIONAL:
+            max_args = None
+        elif param.kind is inspect.Parameter.KEYWORD_ONLY and param.default is inspect.Parameter.empty:
+            return None
+    return min_args, max_args
+
+
+def _default_value_cache_key(value: Any) -> tuple:
+    """Return a hashable, type-preserving cache key for a function default argument value."""
+    from .codegen import StructInstance  # noqa: PLC0415
+
+    if value is None:
+        return (None,)
+    value_type = type(value)
+    if value_type is builtins.bool or value_type is builtins.int or value_type is builtins.str:
+        return (value_type, value)
+    if value_type is builtins.float:
+        return (builtins.float, bytes(ctypes.c_double(value)))
+    if isinstance(value, StructInstance):
+        return (value._cls, bytes(value._ctype))
+    if isinstance(value, warp._src.types.scalar_and_bool_types):
+        if value_type in (warp._src.types.float16, warp._src.types.bfloat16):
+            return (value_type, bytes(ctypes.c_float(value.value)))
+        return (value_type, bytes(value._type_(value.value)))
+    if hasattr(value, "_wp_scalar_type_"):
+        return (value_type, ctypes.string_at(ctypes.addressof(value), ctypes.sizeof(value)))
+    if isinstance(value, wp.Function):
+        return (wp.Function, value)
+    if isinstance(value, type):
+        return (type, value)
+    try:
+        hash(value)
+    except TypeError:
+        return (value_type, id(value))
+    return (value_type, value)
+
+
+def _get_map_defaults_descriptor(wp_func: wp.Function, num_inputs: int) -> tuple | None:
+    """Return a hashable descriptor of omitted default values for overloads matching ``num_inputs``, or ``None``."""
+    if wp_func.is_builtin():
+        if not wp_func.defaults:
+            cached_flag = wp_func.__dict__.get("_map_has_defaults")
+            num_overloads = len(wp_func.overloads)
+            if cached_flag is not None and cached_flag[0] == num_overloads:
+                if not cached_flag[1]:
+                    return None
+            else:
+                has_defaults = any(ovl.defaults for ovl in wp_func.overloads)
+                wp_func._map_has_defaults = (num_overloads, has_defaults)
+                if not has_defaults:
+                    return None
+        overloads = wp_func.overloads or [wp_func]
+    else:
+        overloads = _get_map_overloads(wp_func)
+
+    omitted_entries = []
+    seen = set()
+    for ovl in overloads:
+        if not ovl.defaults:
+            continue
+        bounds = _overload_positional_bounds(ovl)
+        if bounds is None or not (bounds[0] <= num_inputs and (bounds[1] is None or num_inputs <= bounds[1])):
+            continue
+        pos_index = 0
+        ovl_omitted = []
+        for param in ovl.signature.parameters.values():
+            if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+                if pos_index >= num_inputs and param.name in ovl.defaults:
+                    ovl_omitted.append((param.name, _default_value_cache_key(ovl.defaults[param.name])))
+                pos_index += 1
+            elif param.kind is inspect.Parameter.KEYWORD_ONLY:
+                if param.name in ovl.defaults:
+                    ovl_omitted.append((param.name, _default_value_cache_key(ovl.defaults[param.name])))
+        if ovl_omitted:
+            entry = tuple(ovl_omitted)
+            if entry not in seen:
+                seen.add(entry)
+                omitted_entries.append(entry)
+
+    return tuple(omitted_entries) if omitted_entries else None
+
+
 def map(
     func: Callable | wp.Function,
     *inputs: Array[DType] | Any,
@@ -1486,7 +1590,7 @@ def map(
 
     Args:
         func: The function to map over the arrays.
-        *inputs: The input arrays or values to pass to the function.
+        *inputs: The input arrays or values to pass to the function. Trailing parameters with default values may be omitted.
         out: Optional output array(s) to store the result(s). If None, the output array(s) will be created automatically.
         return_kernel: If True, only return the generated kernel without performing the mapping operation.
         block_dim: The requested number of threads per block. Defaults to 256 on CUDA. On CPU, defaults to
@@ -1498,12 +1602,19 @@ def map(
             The resulting array(s) of the mapping. If ``return_kernel`` is True, only returns the kernel used for mapping.
     """
 
-    import builtins  # noqa: PLC0415
-
-    from .codegen import Adjoint, Struct, StructInstance  # noqa: PLC0415
+    from .codegen import (  # noqa: PLC0415
+        Adjoint,
+        Struct,
+        StructInstance,
+        apply_defaults,
+        get_arg_type,
+        get_callable_arg_values,
+        specialize_callable_func,
+    )
     from .types import (  # noqa: PLC0415
         concrete_array_type,
         is_array,
+        strip_reference,
         type_is_matrix,
         type_is_quaternion,
         type_is_transformation,
@@ -1571,31 +1682,57 @@ def map(
     if module is None:
         module = warp._src.context.get_module(f"map_{func_name}")
 
-    arg_names = list(wp_func.input_types.keys())
+    num_inputs = len(inputs)
+    primary_bounds = _overload_positional_bounds(wp_func)
+    arity_ok = primary_bounds is not None and (
+        primary_bounds[0] <= num_inputs and (primary_bounds[1] is None or num_inputs <= primary_bounds[1])
+    )
+    if not arity_ok:
+        bounds_list = []
+        for ovl in _get_map_overloads(wp_func):
+            bounds = _overload_positional_bounds(ovl)
+            if bounds is None:
+                continue
+            bounds_list.append(bounds)
+            if bounds[0] <= num_inputs and (bounds[1] is None or num_inputs <= bounds[1]):
+                arity_ok = True
+                break
 
-    if len(inputs) != len(arg_names):
-        raise TypeError(
-            f"Number of input arguments ({len(inputs)}) does not match expected number of function arguments ({len(arg_names)})"
-        )
+        if not arity_ok:
+            if not bounds_list:
+                raise TypeError(f"Function {func_name} cannot be called with positional arguments only")
+            if any(hi is None for _, hi in bounds_list):
+                min_expected = min(lo for lo, _ in bounds_list)
+                expected_str = f"at least {min_expected}"
+            else:
+                valid_counts = sorted({c for lo, hi in bounds_list for c in range(lo, hi + 1)})
+                if len(valid_counts) == 1:
+                    expected_str = str(valid_counts[0])
+                elif valid_counts == list(range(valid_counts[0], valid_counts[-1] + 1)):
+                    expected_str = f"{valid_counts[0]} to {valid_counts[-1]}"
+                else:
+                    expected_str = ", ".join(str(c) for c in valid_counts)
+            raise TypeError(
+                f"Number of input arguments ({num_inputs}) does not match expected number of function arguments ({expected_str})"
+            )
 
-    # Build input descriptors and arg_types for cache lookup
-    arg_types = {}
-    arg_values = {}
+    # Build input descriptors and positional arg types for cache lookup
+    input_arg_types = []
     input_descriptors = []
-    for i, arg_name in enumerate(arg_names):
-        if is_array(inputs[i]):
+    for inp in inputs:
+        if is_array(inp):
             # we will pass an element of the array to the function
-            arg_types[arg_name] = inputs[i].dtype
+            input_arg_types.append(inp.dtype)
             if device is None:
-                device = inputs[i].device
+                device = inp.device
             # Use the native family so parent arrays and metadata subclasses share generated kernels.
-            broadcast_mask = tuple(d == 1 for d in inputs[i].shape)
-            family = wp.array if type(inputs[i]) is wp.array else concrete_array_type(inputs[i])
-            input_descriptors.append((True, family, inputs[i].dtype, inputs[i].ndim, broadcast_mask))
+            broadcast_mask = tuple(d == 1 for d in inp.shape)
+            family = wp.array if type(inp) is wp.array else concrete_array_type(inp)
+            input_descriptors.append((True, family, inp.dtype, inp.ndim, broadcast_mask))
         else:
             # we pass the input value directly to the function
-            warp_type = get_warp_type(inputs[i])
-            arg_types[arg_name] = warp_type
+            warp_type = get_warp_type(inp)
+            input_arg_types.append(warp_type)
             input_descriptors.append((False, warp_type))
 
     # Build output type descriptors for cache key
@@ -1618,28 +1755,46 @@ def map(
     else:
         output_type_descriptor = None
 
+    defaults_descriptor = _get_map_defaults_descriptor(wp_func, num_inputs)
+
     # Check unified cache for output types and kernel
-    cache_key = (func_name, tuple(input_descriptors), output_type_descriptor)
+    cache_key = (func_name, tuple(input_descriptors), output_type_descriptor, defaults_descriptor)
     cached = map_cache.get(cache_key)
 
     if cached is not None:
         out_dtypes, kernel = cached
     else:
         # Compute output types (expensive)
-        func_or_none = wp_func.get_overload(list(arg_types.values()), {})
+        func_or_none = wp_func.get_overload(input_arg_types, {})
         if func_or_none is None:
             raise TypeError(
-                f"Function {func_name} does not support the provided argument types {', '.join(type_repr(t) for t in arg_types.values())}"
+                f"Function {func_name} does not support the provided argument types {', '.join(type_repr(t) for t in input_arg_types)}"
             )
         func = func_or_none
+
+        bound_arg_types = func.signature.bind(*input_arg_types)
+        bound_default_values = {
+            k: v for k, v in func.defaults.items() if k not in bound_arg_types.arguments and v is not None
+        }
+        if bound_default_values:
+            default_arg_types = {k: strip_reference(get_arg_type(v)) for k, v in bound_default_values.items()}
+            apply_defaults(bound_arg_types, default_arg_types)
+
+        arg_types = dict(bound_arg_types.arguments)
+        arg_values = dict(bound_default_values)
 
         if func.value_type is not None:
             out_dtype = func.value_type
         elif func.value_func is not None:
             out_dtype = func.value_func(arg_types, arg_values)
         else:
-            func.build(None)
-            out_dtype = func.value_func(arg_types, arg_values)
+            build_func = func
+            if bound_default_values:
+                callable_arg_values = get_callable_arg_values(func, bound_default_values)
+                if callable_arg_values is not None:
+                    build_func = specialize_callable_func(func, callable_arg_values)
+            build_func.build(None)
+            out_dtype = build_func.value_func(arg_types, arg_values)
 
         if out_dtype is None:
             raise TypeError("The provided function must return a value")
@@ -1662,7 +1817,7 @@ def map(
         requires_grad = any(getattr(a, "requires_grad", False) for a in inputs if is_array(a))
         outputs = []
         for dtype in out_dtypes:
-            rg = requires_grad and Adjoint.is_differentiable_value_type(dtype)
+            rg = requires_grad and Adjoint.is_differentiable_value_type(type_to_warp(dtype))
             outputs.append(wp.empty(out_shape, dtype=dtype, requires_grad=rg, device=device))
     elif len(out_dtypes) == 1 and is_array(out):
         if not types_equal(out.dtype, out_dtypes[0]):
@@ -1708,9 +1863,29 @@ def map(
 
         tids = [f"__tid_{i}" for i in range(len(out_shape))]
 
+        raw_param_names = list(func.input_types.keys())
+        used_kernel_names = {"wp", "warp", func_name}
+        call_arg_names = []
+        for i in range(len(inputs)):
+            candidate = raw_param_names[i] if i < len(raw_param_names) else None
+            if (
+                candidate is not None
+                and candidate.isidentifier()
+                and candidate not in used_kernel_names
+                and (not is_array(inputs[i]) or f"{candidate}_array" not in used_kernel_names)
+                and not candidate.startswith(("__tid_", "__out_", "__o_", "__in_"))
+            ):
+                arg_name = candidate
+            else:
+                arg_name = f"__in_{i}"
+            call_arg_names.append(arg_name)
+            used_kernel_names.add(arg_name)
+            if is_array(inputs[i]):
+                used_kernel_names.add(f"{arg_name}_array")
+
         load_args = []
         kernel_args = []
-        for arg_name, inp in zip(arg_names, inputs, strict=True):
+        for arg_name, inp in zip(call_arg_names, inputs, strict=True):
             if is_array(inp):
                 arr_name = f"{arg_name}_array"
                 array_type_name = concrete_array_type(inp).__name__
@@ -1725,13 +1900,14 @@ def map(
 
                 load_args.append(f"{arg_name} = {arr_name}[{', '.join(reversed(indices))}]")
             else:
-                kernel_args.append(f"{arg_name}: {type_to_code(type(inp))}")
+                inp_type = inp._cls if isinstance(inp, StructInstance) else type(inp)
+                kernel_args.append(f"{arg_name}: {type_to_code(inp_type)}")
         for i, o in enumerate(outputs):
             kernel_args.append(f"__out_{i}: wp.{concrete_array_type(o).__name__}[{type_to_code(o.dtype)}, {o.ndim}]")
         code = code.format(
             func_name=func_name,
             kernel_args=", ".join(kernel_args),
-            arg_names=", ".join(arg_names),
+            arg_names=", ".join(call_arg_names),
             tids=", ".join(tids),
             load_args="\n    ".join(load_args),
         )
