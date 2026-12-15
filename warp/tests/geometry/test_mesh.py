@@ -1,15 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+import ctypes
 import gc
 import itertools
+import sys
 import unittest
 import weakref
+from contextlib import contextmanager
 from unittest import mock
 
 import numpy as np
 
 import warp as wp
 from warp.tests.unittest_utils import *
+from warp.tests.unittest_utils import _limited_native_pool, _require_limited_native_pool
 
 # fmt: off
 
@@ -721,6 +725,141 @@ def test_mesh_cpu_construction_during_cuda_capture(test, device):
     test.assertNotEqual(mesh.id, 0)
 
 
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_mesh_construction_out_of_memory(test, device):
+    """Stop at the first failed device allocation and leave CUDA usable."""
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3)
+        indices = wp.array([0, 1, 2], dtype=wp.int32)
+        condition = wp.ones(1, dtype=wp.int32)
+
+        def construct_mesh():
+            with test.assertRaisesRegex(RuntimeError, r"Failed to create mesh: .*out of memory"):
+                wp.Mesh(points=points, indices=indices)
+
+        pool_bytes = 32 << 20
+        with _limited_native_pool(test, device, pool_bytes):
+            filler = wp.empty(pool_bytes, dtype=wp.uint8)
+            # Capturing native stderr is unreliable on Windows.
+            stderr = StdErrCapture() if sys.platform != "win32" else None
+            if stderr is not None:
+                stderr.begin()
+            try:
+                # Conditional bodies allocate backing memory during capture,
+                # so we can trigger OOM without running the graph.
+                with test.assertRaisesRegex(RuntimeError, "conditional graph allocation failed"):
+                    with wp.ScopedCapture(force_module_load=False):
+                        wp.capture_if(condition, on_true=construct_mesh)
+            finally:
+                diagnostics = stderr.end() if stderr is not None else None
+                del filler
+
+        mesh = wp.Mesh(points=points, indices=indices, support_winding_number=True)
+        hits = wp.zeros(1, dtype=wp.int32)
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        np.testing.assert_array_equal(hits.numpy(), [1])
+        if diagnostics is not None:
+            # A second allocation attempt against the full pool would log another OOM.
+            test.assertEqual(diagnostics.count("out of memory"), 1, diagnostics)
+
+
+@contextmanager
+def _non_blocking_cuda_stream_handle(test):
+    """Own an external stream in the current CUDA context."""
+    driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+    driver.cuStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint]
+    driver.cuStreamDestroy_v2.argtypes = [ctypes.c_void_p]
+    handle = ctypes.c_void_p()
+    cu_stream_non_blocking = 1
+    test.assertEqual(driver.cuStreamCreate(ctypes.byref(handle), cu_stream_non_blocking), 0)
+    try:
+        yield handle.value
+    finally:
+        test.assertEqual(driver.cuStreamDestroy_v2(handle), 0)
+
+
+def test_mesh_partial_construction_out_of_memory(test, device, headroom, expected_allocations):
+    """Report OOM after partial mesh allocation on a non-default stream and leave CUDA usable."""
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test, timeout=120):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        pool_bytes = 32 << 20
+        # Each bounds array takes just under 1 MiB, so only the first fits.
+        num_tris = ((2 << 20) - 1024) // (2 * wp.types.type_size_in_bytes(wp.vec3))
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3)
+        indices = wp.array(np.tile(np.arange(3, dtype=np.int32), num_tris), dtype=wp.int32)
+        core = device.runtime.core
+        stream = wp.Stream(device)
+        with _limited_native_pool(test, device, pool_bytes), wp.ScopedStream(stream):
+            filler = wp.empty(pool_bytes - headroom, dtype=wp.uint8)
+            try:
+                with wp.ScopedMemoryTracker(print=False):
+                    before = core.wp_alloc_tracker_get_total_alloc_count()
+                    with test.assertRaisesRegex(RuntimeError, r"Failed to create mesh: .*out of memory"):
+                        wp.Mesh(points=points, indices=indices)
+                    test.assertEqual(core.wp_alloc_tracker_get_total_alloc_count() - before, expected_allocations)
+            finally:
+                del filler
+
+        mesh = wp.Mesh(points=points, indices=indices[:3], support_winding_number=True)
+        hits = wp.zeros(1, dtype=wp.int32)
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        np.testing.assert_array_equal(hits.numpy(), [1])
+
+
+def test_mesh_scan_out_of_memory(test, device):
+    """Leave CUDA usable when the mesh scan runs out of memory on a borrowed stream.
+
+    Use Compute Sanitizer memcheck with ``--track-stream-ordered-races all`` and
+    ``--target-processes all`` to detect unordered frees of the bounds buffer.
+    Set ``--report-api-errors no`` for the intentional allocation failure.
+    """
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test, timeout=120):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        pool_bytes = 32 << 20
+        headroom = 2 << 20
+        # Leave room for the bounds and descriptor but not the scan scratch.
+        num_tris = (headroom - 1024) // (2 * wp.types.type_size_in_bytes(wp.vec3))
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3)
+        indices = wp.array(np.tile(np.arange(3, dtype=np.int32), num_tris), dtype=wp.int32)
+
+        with _non_blocking_cuda_stream_handle(test) as handle, _limited_native_pool(test, device, pool_bytes):
+            # Keep the filler's allocation ordered with its legacy-stream free.
+            filler = wp.empty(pool_bytes - headroom, dtype=wp.uint8)
+            stream = wp.Stream(device, cuda_stream=handle)
+            try:
+                test.assertFalse(stream.is_blocking)
+                with (
+                    wp.ScopedStream(stream),
+                    wp.ScopedTimer("mesh construction", print=False, cuda_filter=wp.TIMING_KERNEL_BUILTIN) as timer,
+                ):
+                    with test.assertRaisesRegex(RuntimeError, r"Failed to create mesh: .*out of memory"):
+                        wp.Mesh(points=points, indices=indices)
+
+                # The scan must fail between these two launches for cleanup to
+                # run with edge-length work already submitted to the stream.
+                launches = {result.name for result in timer.timing_results}
+                test.assertIn("builtin kernel compute_mesh_edge_lengths", launches)
+                test.assertNotIn("builtin kernel compute_average_mesh_edge_length", launches)
+            finally:
+                del stream
+                del filler
+
+        mesh = wp.Mesh(points=points, indices=indices[:3], support_winding_number=True)
+        hits = wp.zeros(1, dtype=wp.int32)
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        np.testing.assert_array_equal(hits.numpy(), [1])
+
+
 def test_mesh_exceptions(test, device):
     """Reject mesh points and indices located on different devices."""
     with test.assertRaises(RuntimeError):
@@ -998,6 +1137,29 @@ add_function_test(
     "test_mesh_cpu_construction_during_cuda_capture",
     test_mesh_cpu_construction_during_cuda_capture,
     devices=cuda_devices_with_mempool,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_construction_out_of_memory",
+    test_mesh_construction_out_of_memory,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_upper_bounds_out_of_memory",
+    test_mesh_partial_construction_out_of_memory,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
+    headroom=1 << 20,
+    expected_allocations=1,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_scan_out_of_memory",
+    test_mesh_scan_out_of_memory,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
 )
 add_function_test(TestMesh, "test_mesh_exceptions", test_mesh_exceptions, devices=get_selected_cuda_test_devices())
 

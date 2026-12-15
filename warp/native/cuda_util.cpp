@@ -345,6 +345,9 @@ bool check_cuda_result(cudaError_t code, const char* func, const char* file, int
     wp::set_error_string(
         "Warp CUDA error %u: %s (in function %s, %s:%d)", unsigned(code), cudaGetErrorString(code), func, file, line
     );
+    // Clear the recorded error so later CUDA and CUB calls do not fail on it.
+    // Sticky errors, such as illegal memory accesses, stay set.
+    cudaGetLastError();
     return false;
 }
 
