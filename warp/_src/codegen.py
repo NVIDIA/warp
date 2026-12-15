@@ -3943,7 +3943,8 @@ class Adjoint:
         c = adj.eval(cond)
         c = adj.load(c)
 
-        adj.add_forward(f"if (({c.emit()}) == false) goto end_{cond_block.label};")
+        # Negate instead of comparing to false: arrays and half-precision types support `!` but not `== false`.
+        adj.add_forward(f"if (!({c.emit()})) goto end_{cond_block.label};")
 
         # being block around loop
         adj.begin_block()
