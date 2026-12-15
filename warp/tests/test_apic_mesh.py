@@ -21,6 +21,7 @@ from warp.tests.unittest_utils import (
     add_function_test,
     get_test_devices_with_cuda_graph_module_load,
     run_python_subprocess,
+    suppress_native_error_output,
 )
 
 # On-disk record used to construct malformed relocations for loader validation.
@@ -772,6 +773,61 @@ def test_apic_multiple_meshes(test, device):
 # ---------------------------------------------------------------------------
 
 
+@wp.kernel
+def copy_handle_bits_kernel(value: wp.handle, output: wp.array[wp.uint64]):
+    output[0] = value
+
+
+def test_capture_save_unsupported_handle_message_and_publication(test, device):
+    """Explain rejected IDs and preserve existing artifacts without dereferencing invalid handles."""
+    from warp.tests.test_apic import _snapshot_apic_export  # noqa: PLC0415
+
+    lowers = wp.array([[0.0, 0.0, 0.0]], dtype=wp.vec3, device=device)
+    uppers = wp.array([[1.0, 1.0, 1.0]], dtype=wp.vec3, device=device)
+    resources = (
+        wp.Bvh(lowers, uppers),
+        wp.HashGrid(8, 8, 8, device=device),
+        wp.Volume.allocate(min=[0, 0, 0], max=[0, 0, 0], voxel_size=1.0, device=device),
+    )
+    mesh = create_unit_cube_mesh(device)
+    stale_id = mesh.id
+    del mesh
+    candidates = [(type(resource).__name__, resource.id) for resource in resources]
+    candidates.extend((("unknown", 12345), ("deleted", stale_id)))
+    output = wp.zeros(1, dtype=wp.uint64, device=device)
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as baseline:
+        wp.launch(copy_handle_bits_kernel, dim=1, inputs=[0, output], device=device)
+
+    for name, candidate in candidates:
+        with test.subTest(handle=name):
+            with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+                wp.launch(copy_handle_bits_kernel, dim=1, inputs=[candidate, output], device=device)
+            for overwrite in (False, True):
+                with test.subTest(overwrite=overwrite), tempfile.TemporaryDirectory() as tmpdir:
+                    path = os.path.join(tmpdir, "capture")
+                    if overwrite:
+                        wp.capture_save(baseline.graph, path, outputs={"output": output})
+                    original = _snapshot_apic_export(path)
+                    original_entries = set(os.listdir(tmpdir))
+                    with suppress_native_error_output(), test.assertRaises(RuntimeError) as error:
+                        wp.capture_save(capture.graph, path, outputs={"output": output})
+                    message = str(error.exception)
+                    test.assertIn("only serialize live wp.Mesh resources", message)
+                    test.assertIn(f"0x{candidate:x}", message)
+                    test.assertIn("invalid, expired", message)
+                    test.assertIn("unsupported resource", message)
+                    test.assertEqual(_snapshot_apic_export(path), original)
+                    test.assertEqual(set(os.listdir(tmpdir)), original_entries)
+                    if overwrite:
+                        loaded = wp.capture_load(path, device=device)
+                        wp.capture_launch(loaded)
+                        result = wp.zeros(1, dtype=wp.uint64, device=device)
+                        loaded.get_param("output", result)
+                        np.testing.assert_array_equal(result.numpy(), [0])
+                        del loaded
+
+
 class TestApicMesh(unittest.TestCase):
     def test_save_numpy_handle_alias_preserves_integers(self):
         """Only slots exposed as handles may change when overlapping views are restored."""
@@ -923,7 +979,7 @@ class TestApicMesh(unittest.TestCase):
                     )
                 # Do not launch: saving must validate the scalar ID before a
                 # kernel or serializer can dereference it.
-                with self.assertRaisesRegex(RuntimeError, "invalid or expired mesh ID"):
+                with self.assertRaisesRegex(RuntimeError, r"only serialize live wp\.Mesh resources"):
                     wp.capture_save(capture.graph, os.path.join(tmpdir, "invalid_mesh"))
 
 
@@ -946,6 +1002,13 @@ add_function_test(
     TestApicMesh,
     "test_apic_mesh_save_before_first_launch",
     test_apic_mesh_save_before_first_launch,
+    devices=devices,
+)
+
+add_function_test(
+    TestApicMesh,
+    "test_capture_save_unsupported_handle_message_and_publication",
+    test_capture_save_unsupported_handle_message_and_publication,
     devices=devices,
 )
 

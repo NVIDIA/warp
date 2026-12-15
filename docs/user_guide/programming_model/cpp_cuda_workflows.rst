@@ -426,7 +426,9 @@ External Build Inputs
 .. admonition:: Experimental
 
     The external-compilation APIs described in this section are experimental
-    and may change without deprecation in future releases.
+    and may change without deprecation in future releases. The registration
+    functions live in :mod:`warp.experimental.build`, which must be imported
+    explicitly.
 
 Extra build inputs for a module can be grouped in
 :class:`wp.ModuleBuildOptions <warp.ModuleBuildOptions>`:
@@ -485,6 +487,7 @@ host ABI with :class:`ctypes.Structure` and register the same class:
 
     import ctypes
     import warp as wp
+    import warp.experimental.build
 
     class Color(ctypes.Structure):
         _fields_ = [
@@ -493,7 +496,7 @@ host ABI with :class:`ctypes.Structure` and register the same class:
             ("b", ctypes.c_float),
         ]
 
-    wp.build_experimental.add_native_type(
+    wp.experimental.build.add_native_type(
         Color,
         native_name="render::Color",
         fields={"r": wp.float32, "g": wp.float32, "b": wp.float32},
@@ -517,7 +520,7 @@ resources referenced by opaque values; the external package remains
 responsible for their ownership and lifetime.
 
 Native value types do not automatically gain arithmetic or differentiation.
-Register operations explicitly with :func:`warp.build_experimental.add_builtin`,
+Register operations explicitly with :func:`warp.experimental.build.add_builtin`,
 and leave ``requires_grad`` disabled on Warp arrays containing native value types.
 
 A native value can provide context to a Warp function. For example, this helper
@@ -538,7 +541,7 @@ differentiable.
 External Function Signatures
 ----------------------------
 
-Use :func:`warp.build_experimental.add_builtin` to give an external C++ function
+Use :func:`warp.experimental.build.add_builtin` to give an external C++ function
 a Python name, ordered argument types, and a return type. Omit the return type
 for C++ ``void``. The returned handle supports positional and keyword calls.
 
@@ -556,7 +559,7 @@ Register it in Python:
 
 .. code:: python
 
-    write = wp.build_experimental.add_builtin(
+    write = wp.experimental.build.add_builtin(
         "my_addon_write",
         {"output": wp.ref[wp.float32], "value": wp.float32},
         native_name="my_addon::write",
@@ -627,8 +630,9 @@ Start by registering the C++ operation. Warp finds its derivative by adding
     from pathlib import Path
 
     import warp as wp
+    import warp.experimental.build
 
-    square = wp.build_experimental.add_builtin(
+    square = wp.experimental.build.add_builtin(
         "external_framework_square",
         input_types={"x": wp.float32},
         value_type=wp.float32,
@@ -707,7 +711,7 @@ Some C++ adjoints use the forward result. For example, the derivative of
 
 .. code:: python
 
-    root = wp.build_experimental.add_builtin(
+    root = wp.experimental.build.add_builtin(
         "external_framework_root",
         {"x": wp.float32},
         wp.float32,
@@ -796,6 +800,7 @@ kernels. For example, ``my_addon.py`` can contain:
     from pathlib import Path
 
     import warp as wp
+    import warp.experimental.build
 
     include_dir = Path(__file__).parent / "include"
     header = include_dir / "my_addon.h"
@@ -809,14 +814,14 @@ kernels. For example, ``my_addon.py`` can contain:
         ]
 
 
-    wp.build_experimental.add_native_type(
+    wp.experimental.build.add_native_type(
         Color,
         native_name="my_addon::Color",
         fields={"r": wp.float32, "g": wp.float32, "b": wp.float32},
         initializer="aggregate",
     )
-    wp.build_experimental.add_builtin(
-        "my_addon_scale_color",
+    scale_color = wp.experimental.build.add_builtin(
+        "scale_color",
         {"value": Color, "factor": wp.float32},
         Color,
         native_name="my_addon::scale_color",
@@ -853,7 +858,7 @@ configure each kernel module before its first launch or AOT compilation:
     @wp.kernel
     def scale_colors(colors: wp.array[my_addon.Color], factor: float):
         tid = wp.tid()
-        colors[tid] = wp.my_addon_scale_color(colors[tid], factor)
+        colors[tid] = my_addon.scale_color(colors[tid], factor)
 
 
     my_addon.configure_module(scale_colors.module)
@@ -866,11 +871,41 @@ configure each kernel module before its first launch or AOT compilation:
         use_ptx=True,
     )
 
-Registered built-in names share Warp's global kernel namespace. Addons should
-use a package-specific prefix unless they intentionally add an overload to an
-existing Warp operation. Registrations are process-global and equivalent
-registrations are idempotent. Recreating a ctypes class on module reload does
-not make instances of the old and new Python classes interchangeable.
+Function overloads are grouped by the Python module that calls ``add_builtin``.
+Another addon can register its own ``scale_color`` with the same input types.
+The assignment makes the returned handle available as ``my_addon.scale_color``.
+To register on behalf of an addon from a shared helper, forward the addon's
+``__name__`` as ``module=``. The argument also accepts a Python module object.
+
+For handwritten bindings, :func:`warp.experimental.build.native_func` uses
+the stub's name, module, annotations, and docstring to register the same
+kind of function. The stub body is ignored. Repeating the name in the same
+module with different parameter types adds an overload.
+
+.. code-block:: python
+
+    from warp.experimental.build import native_func
+
+    @native_func(native_name="my_addon::scale_color")
+    def scale_color(color: Color, factor: wp.float32) -> Color: ...
+
+Kernels call the decorated function as ``my_addon.scale_color(...)``, just
+as they would with the handle returned by ``add_builtin()``.
+
+The owning Python module, C++ ``native_name``, and consuming kernel module are
+independent. Ownership does not change the C++ symbol or apply build options.
+Two addons still cannot register incompatible layouts for the same C++ type.
+
+Use ``is_global=True`` for an overload of a shared Warp operation, such as
+``add`` for a custom type. Pass it on existing registrations that kernels
+access as ``wp.<name>``. For addon functions, export the returned handle and
+call it through the addon module instead.
+
+Register addon operations before declaring kernels that call them.
+
+Registrations are process-global and equivalent registrations are idempotent.
+Recreating a ctypes class on module reload does not make instances of the old
+and new Python classes interchangeable.
 
 Ahead-of-Time C++/CUDA Workflows
 --------------------------------

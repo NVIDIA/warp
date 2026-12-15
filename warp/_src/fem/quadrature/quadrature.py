@@ -11,11 +11,10 @@ from warp._src.context import capture_pause, capture_resume
 from warp._src.fem import cache
 from warp._src.fem.domain import GeometryDomain
 from warp._src.fem.geometry import Element
+from warp._src.fem.geometry.element import QuadratureFamily
 from warp._src.fem.space.function_space import BasisSpace, FunctionSpace
 from warp._src.fem.space.partition import SpacePartition, WholeSpacePartition
 from warp._src.fem.types import NULL_ELEMENT_INDEX, ElementIndex, QuadraturePointIndex, cached_coords_type
-
-from ..polynomial import Polynomial
 
 
 @wp.struct
@@ -26,6 +25,9 @@ class QuadraturePointElementIndex:
 
 class Quadrature:
     """Interface class for quadrature rules."""
+
+    element_independent_points = False
+    """Whether every element uses the same quadrature points, in the same order, in reference coordinates."""
 
     @wp.struct
     class Arg:
@@ -72,8 +74,34 @@ class Quadrature:
         """
         return self.total_point_count()
 
+    def has_unique_evaluation_indices(self) -> bool:
+        """Whether every element-local point has a distinct evaluation index.
+
+        When ``True``, :meth:`point_evaluation_index` cannot return the same
+        index for different points, including points within one element.
+        The default is conservative for rules that do not provide this guarantee.
+        """
+        return False
+
     def max_points_per_element(self):
         """Maximum number of points per element if known, or ``None`` otherwise"""
+        return None
+
+    def tensor_product_points_1d(self) -> np.ndarray | None:
+        """Return the 1D quadrature points if the rule is a tensor product, or ``None``.
+
+        The default returns ``None``. Rules that are Cartesian products of a 1D rule, such as
+        :class:`RegularQuadrature` on square and cube reference elements, override this.
+        """
+        return None
+
+    def evaluation_points_per_element(self) -> int | None:
+        """Number of evaluation indices reserved for each element, if they are laid out regularly.
+
+        When not ``None``, :meth:`point_evaluation_index` returns ``N * domain_element_index + qp_index``, where
+        ``N`` is the returned count, so the evaluation points of each element are contiguous. The default makes no
+        such guarantee.
+        """
         return None
 
     @staticmethod
@@ -229,6 +257,12 @@ class _QuadratureWithRegularEvaluationPoints(Quadrature):
     def evaluation_point_count(self):
         return self.domain.element_count() * self._EVALUATION_POINTS_PER_ELEMENT
 
+    def has_unique_evaluation_indices(self) -> bool:
+        return True
+
+    def evaluation_points_per_element(self) -> int:
+        return self._EVALUATION_POINTS_PER_ELEMENT
+
     def _make_regular_point_evaluation_index(self):
         N = self._EVALUATION_POINTS_PER_ELEMENT
 
@@ -260,13 +294,23 @@ class _QuadratureWithRegularEvaluationPoints(Quadrature):
 
 
 class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
-    """Regular quadrature formula, using a constant set of quadrature points per element."""
+    """Regular quadrature formula, using a constant set of quadrature points per element.
+
+    Args:
+        domain: Domain over which to integrate.
+        order: Polynomial degree to integrate exactly on the reference element.
+        family: A :class:`warp.fem.Polynomial` family for product quadrature or, on tetrahedra,
+            ``"xiao_gimbutas"`` (fewest points) or ``"witherden_vincent"`` (fully symmetric).
+            If ``None``, choose the default rule for the reference element.
+    """
+
+    element_independent_points = True
 
     # Cache common formulas so we do dot have to do h2d transfer for each call
     class CachedFormula:
         _cache: ClassVar = {}
 
-        def __init__(self, element: Element, order: int, family: Polynomial, scalar_type: type):
+        def __init__(self, element: Element, order: int, family: QuadratureFamily | None, scalar_type: type):
             raw_points, raw_weights = element.prototype.instantiate_quadrature(order, family)
 
             self._scalar_type = scalar_type
@@ -277,6 +321,22 @@ class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
             self.points = np.array([self._coords_type(*p) for p in raw_points])
             self.weights = np.array([self._scalar_type(w) for w in raw_weights])
             self.count = wp.constant(len(raw_points))
+
+            # Square and cube rules are Cartesian products in lexicographic order, with the last axis
+            # varying fastest. Keep the 1D rule when that contract holds; other elements return None.
+            if element in (Element.SQUARE, Element.CUBE):
+                dimension = 2 if element is Element.SQUARE else 3
+                raw = np.asarray(raw_points, dtype=np.float64)[:, :dimension]
+                _, first = np.unique(raw[:, 0], return_index=True)
+                axis_points = raw[:, 0][np.sort(first)]
+                expected = np.array(np.meshgrid(*([axis_points] * dimension), indexing="ij"))
+                expected = expected.reshape(dimension, -1).T
+                if axis_points.size == round(len(raw_points) ** (1.0 / dimension)) and np.allclose(raw, expected):
+                    self.points_1d = axis_points
+                else:
+                    self.points_1d = None
+            else:
+                self.points_1d = None
 
         @cache.cached_arg_value
         def arg_value(self, device):
@@ -300,7 +360,7 @@ class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
             arg.assign(self.arg_value(device))
 
         @staticmethod
-        def get(element: Element, order: int, family: Polynomial, scalar_type: type):
+        def get(element: Element, order: int, family: QuadratureFamily | None, scalar_type: type):
             key = (element.value, order, family, scalar_type)
             try:
                 return RegularQuadrature.CachedFormula._cache[key]
@@ -332,7 +392,7 @@ class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
         self,
         domain: GeometryDomain,
         order: int,
-        family: Polynomial = None,
+        family: QuadratureFamily | None = None,
     ):
         scalar_type = domain.geometry.scalar_type
         self._formula = RegularQuadrature.CachedFormula.get(domain.reference_element(), order, family, scalar_type)
@@ -358,6 +418,16 @@ class RegularQuadrature(_QuadratureWithRegularEvaluationPoints):
     def max_points_per_element(self):
         """Maximum number of quadrature points per element."""
         return self._formula.count
+
+    def tensor_product_points_1d(self) -> np.ndarray | None:
+        """Return the 1D quadrature points if the rule is a tensor product, or ``None``.
+
+        The points are in reference space, in the same order as the 1D rule they come from (which is
+        not necessarily ascending). Element-local point ``n`` is ``(i * Q + j) * Q + k`` on 3D cells
+        and ``i * Q + j`` on 2D cells, the last axis varying fastest. Only square and cube reference
+        elements give a tensor-product rule; triangle and tetrahedron rules return ``None``.
+        """
+        return self._formula.points_1d
 
     @property
     def points(self):

@@ -25,7 +25,6 @@ def test_unpack_array_slice_kernel(arr: wp.array[int]):
 def test_unpack_array_slice(test, device):
     arr = wp.array((1, 2, 3, 4, 5, 6, 7, 8, 9), dtype=int, device=device)
     wp.launch(test_unpack_array_slice_kernel, dim=1, inputs=(arr,), device=device)
-    wp.synchronize_device(device)
 
 
 @wp.kernel

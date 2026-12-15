@@ -58,8 +58,6 @@ def test_rounding(test, device):
         kernel=test_kernel, dim=N, inputs=[x, x_round, x_rint, x_trunc, x_cast, x_floor, x_ceil, x_frac], device=device
     )
 
-    wp.synchronize()
-
     nx_round = x_round.numpy().reshape(N)
     nx_rint = x_rint.numpy().reshape(N)
     nx_trunc = x_trunc.numpy().reshape(N)

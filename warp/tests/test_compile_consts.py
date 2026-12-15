@@ -219,6 +219,57 @@ def test_captured_struct_scalar_field_types(test, device):
     test.assertEqual(limit.numpy()[0], math.inf)
 
 
+def test_captured_scalar_type_identity(test, device):
+    """Dispatch equal-byte captures by their scalar types."""
+
+    @wp.func
+    def select(value: int):
+        return 1
+
+    @wp.func
+    def select(value: float):
+        return 2
+
+    def make_kernel(captured):
+        @wp.kernel(module="unique", enable_backward=False)
+        def kernel(output: wp.array[int]):
+            output[0] = select(captured)
+
+        return kernel
+
+    # These values have the same 32-bit representation.
+    output = wp.empty(1, dtype=int, device=device)
+    for captured, expected in ((1073741824, 1), (2.0, 2)):
+        wp.launch(make_kernel(captured), dim=1, outputs=[output], device=device)
+        test.assertEqual(output.numpy()[0], expected)
+
+
+def test_captured_scalar_subclass(test, device):
+    """Allow scalar subclasses in captures removed by static evaluation."""
+
+    class LabeledInt(wp.int32):
+        pass
+
+    class LabeledHalf(wp.float16):
+        pass
+
+    def make_kernel(captured):
+        @wp.kernel(module="unique", enable_backward=False)
+        def kernel(output: wp.array[int]):
+            if wp.static(False):
+                output[0] = captured
+            output[0] = 7
+
+        return kernel
+
+    output = wp.empty(1, dtype=int, device=device)
+    for dtype in (LabeledInt, LabeledHalf):
+        with test.subTest(dtype=dtype):
+            output.fill_(-1)
+            wp.launch(make_kernel(dtype(3)), dim=1, outputs=[output], device=device)
+            test.assertEqual(output.numpy()[0], 7)
+
+
 def test_hash_global_capture(test, device):
     """Verify that global variables are included in the module hash."""
 
@@ -473,6 +524,10 @@ add_function_test(
     test_captured_struct_scalar_field_types,
     devices=devices,
 )
+add_function_test(
+    TestConstants, "test_captured_scalar_type_identity", test_captured_scalar_type_identity, devices=devices
+)
+add_function_test(TestConstants, "test_captured_scalar_subclass", test_captured_scalar_subclass, devices=devices)
 add_function_test(TestConstants, "test_hash_global_capture", test_hash_global_capture, devices=devices)
 add_function_test(TestConstants, "test_hash_redefine_kernel", test_hash_redefine_kernel, devices=devices)
 add_function_test(TestConstants, "test_hash_redefine_constant_only", test_hash_redefine_constant_only, devices=devices)

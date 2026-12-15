@@ -376,12 +376,12 @@ jobs:
       - name: Build warp-clang against the SDK
         if: ${{ env.SKIP_BUILD != '1' && !startsWith(matrix.platform, 'linux') }}
         shell: bash
-        run: uv run build_lib.py --llvm-path "$PWD/_sdk"
+        run: uv run --no-build build_lib.py --llvm-path "$PWD/_sdk"
 
       - name: Run CPU kernel smoke test
         if: ${{ env.SKIP_BUILD != '1' && !startsWith(matrix.platform, 'linux') }}
         shell: bash
-        run: uv run tools/llvm/ci/smoke_test.py
+        run: uv run --no-build --locked tools/llvm/ci/smoke_test.py
 
   publish-draft:
     name: Create draft release

@@ -186,6 +186,65 @@ def test_array_reductions_invalid_axis(test, device):
                     array_inner(values, values, **inner_kwargs)
 
 
+# A byte stride of 2**32 + 4 wraps to 4 when truncated to a native int32 stride,
+# so a missing range check reduces in-bounds elements instead of crashing.
+WRAPPING_STRIDE = 2**32 + 4
+
+
+def _wrapping_stride_view(device):
+    backing = wp.array(np.arange(8, dtype=np.float32), device=device)
+    view = wp.array(
+        ptr=backing.ptr, dtype=float, shape=(2, 1), strides=(WRAPPING_STRIDE, 4), capacity=32, device=device
+    )
+    return backing, view
+
+
+def test_array_sum_stride_range(test, device):
+    """Verify array_sum() rejects reduction strides that don't fit the native int32 argument."""
+    _backing, view = _wrapping_stride_view(device)
+    out = wp.full((1, 1), -1.0, dtype=float, device=device)
+
+    with test.assertRaisesRegex(ValueError, rf"array_sum\(\) .*got {WRAPPING_STRIDE} bytes"):
+        array_sum(view, out=out, axis=0)
+
+    np.testing.assert_array_equal(out.numpy(), [[-1.0]])
+
+
+def test_array_inner_stride_range(test, device):
+    """Verify array_inner() rejects reduction strides that don't fit the native int32 argument."""
+    _backing, view = _wrapping_stride_view(device)
+    _other_backing, other = _wrapping_stride_view(device)
+    contiguous = wp.ones((2, 1), dtype=float, device=device)
+    out = wp.full((1, 1), -1.0, dtype=float, device=device)
+
+    # Check each operand on its own, so a check that only looks at one of them fails.
+    with test.assertRaisesRegex(ValueError, rf"array_inner\(\) .*got {WRAPPING_STRIDE} bytes"):
+        array_inner(view, contiguous, out=out, axis=0)
+
+    with test.assertRaisesRegex(ValueError, rf"array_inner\(\) .*got {WRAPPING_STRIDE} bytes"):
+        array_inner(contiguous, other, out=out, axis=0)
+
+    np.testing.assert_array_equal(out.numpy(), [[-1.0]])
+
+
+def test_array_reductions_unit_axis_stride_range(test, device):
+    """Accept any stride along a reduced axis of length 1, since only index 0 is read."""
+    backing = wp.array(np.arange(8, dtype=np.float32), device=device)
+    row = wp.array(ptr=backing.ptr, dtype=float, shape=(1, 2), strides=(WRAPPING_STRIDE, 4), capacity=32, device=device)
+
+    np.testing.assert_array_equal(array_sum(row, axis=0).numpy(), [[0.0, 1.0]])
+    np.testing.assert_array_equal(array_inner(row, row, axis=0).numpy(), [[0.0, 1.0]])
+
+
+def test_array_reductions_empty_axis_stride_range(test, device):
+    """Accept any reduction stride when the output is empty, since no native call reads it."""
+    backing = wp.zeros(8, dtype=float, device=device)
+    empty = wp.array(ptr=backing.ptr, dtype=float, shape=(0, 2), strides=(4, 2**31), capacity=32, device=device)
+
+    test.assertEqual(array_sum(empty, axis=1).shape, (0, 1))
+    test.assertEqual(array_inner(empty, empty, axis=1).shape, (0, 1))
+
+
 devices = get_test_devices()
 
 
@@ -203,6 +262,20 @@ add_function_test(
     TestArrayReduce, "test_array_inner_axis_float", make_test_array_inner_axis(wp.float32), devices=devices
 )
 add_function_test(TestArrayReduce, "test_array_inner_empty", test_array_inner_empty, devices=devices)
+add_function_test(TestArrayReduce, "test_array_sum_stride_range", test_array_sum_stride_range, devices=devices)
+add_function_test(TestArrayReduce, "test_array_inner_stride_range", test_array_inner_stride_range, devices=devices)
+add_function_test(
+    TestArrayReduce,
+    "test_array_reductions_unit_axis_stride_range",
+    test_array_reductions_unit_axis_stride_range,
+    devices=devices,
+)
+add_function_test(
+    TestArrayReduce,
+    "test_array_reductions_empty_axis_stride_range",
+    test_array_reductions_empty_axis_stride_range,
+    devices=devices,
+)
 add_function_test(
     TestArrayReduce, "test_array_reductions_negative_axis", test_array_reductions_negative_axis, devices=devices
 )

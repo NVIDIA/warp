@@ -372,8 +372,6 @@ def test_generic_transform_kernel(test, device):
         wp.launch(generic_transform, dim=1, inputs=[v4, m44, e4])
         wp.launch(generic_transform, dim=1, inputs=[v5, m55, e5])
 
-        wp.synchronize()
-
 
 def test_nested_overload_stub(test, device):
     @wp.kernel
@@ -539,8 +537,6 @@ def test_generic_type_cast(test, device):
         wp.launch(test_generic_type_cast_kernel, dim=1, inputs=[wp.vec3f(1.0, 2.0, 3.0), wp.vec3d(4.0, 5.0, 6.0)])
         wp.launch(test_generic_type_cast_kernel, dim=1, inputs=[wp.mat22f(0.0), wp.mat22d(np.eye(2))])
 
-        wp.synchronize()
-
 
 @wp.kernel
 def test_generic_scalar_construction_kernel(a: wp.array[Any]):
@@ -559,8 +555,6 @@ def test_generic_scalar_construction(test, device):
         wp.launch(test_generic_scalar_construction_kernel, dim=1, inputs=[wp.array([1.0], dtype=wp.int32)])
         wp.launch(test_generic_scalar_construction_kernel, dim=1, inputs=[wp.array([-5], dtype=wp.float64)])
 
-        wp.synchronize()
-
 
 @wp.kernel
 def test_generic_type_construction_kernel(a: wp.array[Any]):
@@ -578,8 +572,6 @@ def test_generic_type_construction(test, device):
     with wp.ScopedDevice(device):
         wp.launch(test_generic_type_construction_kernel, dim=1, inputs=[wp.array([1.0, 2.0, 3.0], dtype=wp.vec3f)])
         wp.launch(test_generic_type_construction_kernel, dim=1, inputs=[wp.array([np.eye(2)], dtype=wp.mat22d)])
-
-        wp.synchronize()
 
 
 @wp.kernel
@@ -609,8 +601,6 @@ def test_generic_type_as_argument(test, device):
     with wp.ScopedDevice(device):
         wp.launch(test_generic_type_as_argument_kernel, dim=1, inputs=[2.0])
         wp.launch(test_generic_type_as_argument_kernel, dim=1, inputs=[-1.0])
-
-        wp.synchronize()
 
 
 def test_type_operator_misspell(test, device):

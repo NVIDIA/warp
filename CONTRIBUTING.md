@@ -122,7 +122,7 @@ By making a contribution to this project, I certify that:
    * Use imperative mood in commit messages (e.g. "Fix array bounds check", not "Fixed array bounds check").
    * Keep the subject line under ~50 characters. Use the body to explain *why* the change
      was made, not *what* changed (the diff shows that).
-   * Reference related GitHub issues in the commit message, e.g. `(GH-1234)`.
+   * Reference related GitHub issues in the commit message, e.g. `[GH-1234]`.
    * Sign off every commit with `git commit --signoff` (or `-s`) to certify the
      Developer Certificate of Origin.
    * **Clean up your commit history** before the pull request can be merged.

@@ -217,6 +217,38 @@ def test_tile_load_coalesced_mat33(test, device):
     np.testing.assert_allclose(output.numpy(), arr_np, rtol=1e-5)
 
 
+def _run_aligned_load_unit_row(device):
+    """Load an aligned tile from a one-row array whose row stride doesn't fit in 32 bits.
+
+    Runs in a child process, since a failed device-side assertion leaves the CUDA context unusable.
+    """
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def load_aligned_unit_row(src: wp.array2d[wp.float32], dst: wp.array2d[wp.float32]):
+        tile = wp.tile_load(src, shape=(1, 4), offset=(0, 0), storage="shared", aligned=True)
+        wp.tile_store(dst, tile)
+
+    backing = wp.array(np.arange(1, 5, dtype=np.float32), device=device)
+    # the row stride only multiplies row index 0, and its low 32 bits are the dense row stride of 16 bytes
+    src = wp.array(ptr=backing.ptr, dtype=wp.float32, shape=(1, 4), strides=(2**32 + 16, 4), capacity=16, device=device)
+    dst = wp.zeros((1, 4), dtype=wp.float32, device=device)
+    wp.launch_tiled(load_aligned_unit_row, dim=1, inputs=[src, dst], block_dim=32, device=device)
+    np.testing.assert_array_equal(dst.numpy(), [[1.0, 2.0, 3.0, 4.0]])
+    print("ALIGNED_UNIT_ROW_OK", flush=True)
+
+
+def test_tile_load_aligned_unit_row_debug(test, device):
+    """Keep the debug-mode contiguity check of aligned loads passing for a one-row array with an oversized row stride."""
+    result = run_python_subprocess(
+        "import sys; import warp as wp; wp.config.mode = 'debug'; "
+        "import warp.tests.tile.test_tile_load_vectorized as m; m._run_aligned_load_unit_row(sys.argv[1])",
+        device.alias,
+        timeout=180,
+    )
+    test.assertEqual(result.returncode, 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+    test.assertIn("ALIGNED_UNIT_ROW_OK", result.stdout)
+
+
 devices = get_test_devices()
 
 
@@ -252,6 +284,12 @@ add_function_test(
     TestTileLoadVectorized,
     "test_tile_load_coalesced_mat33",
     test_tile_load_coalesced_mat33,
+    devices=devices,
+)
+add_function_test(
+    TestTileLoadVectorized,
+    "test_tile_load_aligned_unit_row_debug",
+    test_tile_load_aligned_unit_row_debug,
     devices=devices,
 )
 

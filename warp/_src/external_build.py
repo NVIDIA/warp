@@ -5,9 +5,14 @@
 
 import ctypes as _ctypes
 import hashlib as _hashlib
+import inspect as _inspect
 import re as _re
+import sys as _sys
+from collections.abc import Callable as _Callable
 from collections.abc import Mapping as _Mapping
 from dataclasses import dataclass as _dataclass
+from types import ModuleType as _ModuleType
+from typing import get_type_hints as _get_type_hints
 
 from warp._src.context import Function as _Function
 from warp._src.context import add_builtin as _add_builtin
@@ -20,7 +25,7 @@ from warp._src.types import type_repr as _type_repr
 from warp._src.types import type_size_in_bytes as _type_size_in_bytes
 from warp._src.types import type_to_warp as _type_to_warp
 
-__all__ = ["add_builtin", "add_native_type"]
+__all__ = ["add_builtin", "add_native_type", "native_func"]
 
 _NATIVE_NAME_RE = _re.compile(r"^(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*$")
 _native_types_by_name = {}
@@ -87,14 +92,18 @@ def add_builtin(
     native_name: str | None = None,
     is_differentiable: bool = False,
     adjoint_uses_forward_output: bool = False,
+    module: str | _ModuleType | None = None,
+    is_global: bool = False,
     doc: str = "",
 ) -> _Function:
     """Register an external C++ function for use in Warp kernels.
 
     Experimental: this API may change without deprecation in future releases.
 
-    The registered function is available in kernels as ``wp.<name>`` or through
-    the returned function handle. Calling it directly from Python is not supported.
+    Overloads are grouped by the calling Python module by default. Export or
+    import the returned handle as a Python module attribute to call it in kernels.
+    Use ``is_global=True`` to register in the shared Warp kernel namespace.
+    Calling a registered function directly from Python is not supported.
     Overloads must differ in their parameter types or the order of those types.
     Changing only parameter names, return types, or reference qualifiers does
     not distinguish overloads. Exact duplicate registrations return the existing handle.
@@ -131,6 +140,12 @@ def add_builtin(
                 void adj_root(float x, float& adj_x, float adj_result);
                 // True
                 void adj_root(float x, float result, float& adj_x, float adj_result);
+        module: Python module object or dotted module name that owns the
+            overload set. Defaults to the module that directly calls this
+            function. Pass it explicitly when registering on behalf of an addon.
+        is_global: Register in the shared Warp kernel namespace for use as
+            ``wp.<name>`` or to extend an existing Warp operation. Cannot be
+            combined with ``module``.
         doc: Description of the function.
 
     Returns:
@@ -138,6 +153,21 @@ def add_builtin(
     """
     if not isinstance(name, str) or not name.isidentifier():
         raise ValueError(f"name must be a valid Python identifier, got {name!r}")
+    if not isinstance(is_global, bool):
+        raise TypeError("is_global must be a bool")
+    if is_global:
+        if module is not None:
+            raise ValueError("module cannot be combined with is_global=True")
+        registration_key = name
+    else:
+        if isinstance(module, _ModuleType):
+            module = module.__name__
+        if module is None:
+            module = _sys._getframe(1).f_globals.get("__name__", "__main__")
+        elif not isinstance(module, str) or not all(part.isidentifier() for part in module.split(".")):
+            raise ValueError(f"module must be a Python module or dotted module name, got {module!r}")
+        registration_key = f"{module}.{name}"
+
     if input_types is None:
         input_types = {}
     if not isinstance(input_types, _Mapping):
@@ -169,7 +199,7 @@ def add_builtin(
     namespace, native_func = _split_native_name(native_name)
     external_contract = (signature, namespace, native_func, is_differentiable, adjoint_uses_forward_output)
 
-    existing = _builtin_functions.get(name)
+    existing = _builtin_functions.get(registration_key)
     if existing is not None:
         for overload in existing.overloads:
             overload_signature = _signature_contract(overload.input_types, overload.value_type)
@@ -187,12 +217,12 @@ def add_builtin(
                     existing._has_external_builtin_contract = True
                     return existing
                 raise RuntimeError(
-                    f"Cannot register conflicting external builtin overload '{name}' "
+                    f"Cannot register conflicting external builtin overload '{registration_key}' "
                     f"with input types {canonical_input_types!r}"
                 )
 
     _add_builtin(
-        name,
+        registration_key,
         input_types=canonical_input_types,
         value_type=canonical_value_type,
         doc=doc,
@@ -203,7 +233,7 @@ def add_builtin(
         require_original_output_arg=adjoint_uses_forward_output,
         native_func=native_func,
     )
-    function = _builtin_functions[name]
+    function = _builtin_functions[registration_key]
     for overload in function.overloads:
         if (
             _signature_contract(overload.input_types, overload.value_type) == signature
@@ -214,6 +244,61 @@ def add_builtin(
             function._has_external_builtin_contract = True
             break
     return function
+
+
+def native_func(
+    *,
+    native_name: str,
+    is_differentiable: bool = False,
+    adjoint_uses_forward_output: bool = False,
+    is_global: bool = False,
+) -> _Callable[[_Callable], _Function]:
+    """Declare an external C++ function using an annotated Python stub.
+
+    The stub provides the Warp name, owning Python module, parameter and
+    return types, and docstring. Its body is ignored. Use ordinary annotated
+    parameters without defaults, and annotate void functions with ``-> None``.
+    Repeating the name in the same module adds an overload.
+    See :func:`warp.experimental.build.add_builtin` for calling and replay rules.
+
+    Args:
+        native_name: Exact qualified C++ function name.
+        is_differentiable: Whether the external header provides a C++ adjoint.
+        adjoint_uses_forward_output: Whether the C++ adjoint receives the forward result.
+        is_global: Register the overload in the shared Warp kernel namespace.
+
+    Returns:
+        A decorator that replaces the stub with the registered Warp function.
+    """
+
+    def register(fn: _Callable) -> _Function:
+        annotations = _get_type_hints(fn)
+        if "return" not in annotations:
+            raise TypeError(f"Native function '{fn.__qualname__}' requires a return annotation")
+        value_type = annotations["return"]
+        input_types = {}
+        for param in _inspect.signature(fn).parameters.values():
+            if param.kind != _inspect.Parameter.POSITIONAL_OR_KEYWORD or param.default is not _inspect.Parameter.empty:
+                raise TypeError(
+                    f"Native function parameter '{param.name}' must be positional-or-keyword without a default"
+                )
+            if param.name not in annotations:
+                raise TypeError(f"Native function parameter '{param.name}' requires a type annotation")
+            input_types[param.name] = annotations[param.name]
+
+        return add_builtin(
+            fn.__name__,
+            input_types,
+            None if value_type is type(None) else value_type,
+            native_name=native_name,
+            is_differentiable=is_differentiable,
+            adjoint_uses_forward_output=adjoint_uses_forward_output,
+            is_global=is_global,
+            module=None if is_global else fn.__module__,
+            doc=fn.__doc__ or "",
+        )
+
+    return register
 
 
 def add_native_type(

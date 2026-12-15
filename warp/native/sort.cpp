@@ -347,35 +347,41 @@ bool segmented_sort_pairs_host(
 
 #if !WP_ENABLE_CUDA
 
-void wp_radix_sort_pairs_int_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_int_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
+    return false;
 }
 
-void wp_radix_sort_pairs_uint_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_uint_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
+    return false;
 }
 
-void wp_radix_sort_pairs_int64_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_int64_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
+    return false;
 }
 
-void wp_radix_sort_pairs_uint64_device(
+bool wp_radix_sort_pairs_uint64_device(
     uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size
 )
 {
+    return false;
 }
 
-void wp_radix_sort_pairs_float_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
+bool wp_radix_sort_pairs_float_device(uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size)
 {
+    return false;
 }
 
-void wp_radix_sort_pairs_double_device(
+bool wp_radix_sort_pairs_double_device(
     uint64_t keys, uint64_t values, int n, int begin_bit, int end_bit, int value_size
 )
 {
+    return false;
 }
 
-void wp_segmented_sort_pairs_float_device(
+bool wp_segmented_sort_pairs_float_device(
     uint64_t keys,
     uint64_t values,
     int n,
@@ -384,9 +390,10 @@ void wp_segmented_sort_pairs_float_device(
     int num_segments
 )
 {
+    return false;
 }
 
-void wp_segmented_sort_pairs_int_device(
+bool wp_segmented_sort_pairs_int_device(
     uint64_t keys,
     uint64_t values,
     int n,
@@ -395,6 +402,7 @@ void wp_segmented_sort_pairs_int_device(
     int num_segments
 )
 {
+    return false;
 }
 
 #endif  // !WP_ENABLE_CUDA

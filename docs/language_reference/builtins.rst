@@ -7,6 +7,12 @@ Built-Ins
 
 .. currentmodule:: warp._src.lang
 
+.. toctree::
+   :hidden:
+   :glob:
+
+   signature_notation/*
+
 Scalar Math
 -----------
 
@@ -56,6 +62,7 @@ Scalar Math
    tan
    tanh
    trunc
+   value
 
 Vector Math
 -----------
@@ -200,6 +207,7 @@ Tile Primitives
    tile_from_thread
    tile_full
    tile_ifft
+   tile_ldlt
    tile_load
    tile_load_indexed
    tile_lower_solve
@@ -382,6 +390,7 @@ Utility
    block_dim
    breakpoint
    cast
+   empty
    expect_near
    len
    lerp
@@ -390,6 +399,7 @@ Utility
    select
    smoothstep
    tid
+   tid_linear
    where
    zeros
 

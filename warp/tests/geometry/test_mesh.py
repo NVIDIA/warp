@@ -1,13 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+import ctypes
+import gc
 import itertools
+import sys
 import unittest
+import weakref
+from contextlib import contextmanager
 from unittest import mock
 
 import numpy as np
 
 import warp as wp
 from warp.tests.unittest_utils import *
+from warp.tests.unittest_utils import _limited_native_pool, _require_limited_native_pool
 
 # fmt: off
 
@@ -82,6 +88,15 @@ def read_indices_kernel(
     out_indices[tid * 3 + 0] = mesh.indices[tid * 3 + 0]
     out_indices[tid * 3 + 1] = mesh.indices[tid * 3 + 1]
     out_indices[tid * 3 + 2] = mesh.indices[tid * 3 + 2]
+
+
+def test_mesh_zero_triangles(test, device):
+    """Construct a mesh that has no triangles."""
+    points = wp.array(POINT_POSITIONS, dtype=wp.vec3, device=device)
+    mesh = wp.Mesh(points, wp.empty(0, dtype=int, device=device))
+    # An invalid access by a device kernel is reported at the next synchronization.
+    wp.synchronize_device(device)
+    test.assertEqual(mesh.indices.shape[0], 0)
 
 
 def test_mesh_read_properties(test, device):
@@ -316,6 +331,45 @@ def query_ray_hit_kernel(
         hit_result[0] = 0
 
 
+def test_mesh_indices_read_only(test, device):
+    """Reject assigning a different index array to a mesh."""
+    points = wp.array(POINT_POSITIONS, dtype=wp.vec3, device=device)
+    indices = wp.array(RIGHT_HANDED_FACE_VERTEX_INDICES, dtype=int, device=device)
+    mesh = wp.Mesh(points, indices)
+    replacement = wp.array(LEFT_HANDED_FACE_VERTEX_INDICES, dtype=int, device=device)
+    with test.assertRaisesRegex(AttributeError, "read-only"):
+        mesh.indices = replacement
+    test.assertIs(mesh.indices, indices)
+    # The mesh keeps the array that its queries read alive.
+    reference = weakref.ref(indices)
+    del indices
+    gc.collect()
+    test.assertIs(mesh.indices, reference())
+
+
+@wp.kernel(enable_backward=False)
+def query_distance_kernel(mesh_id: wp.uint64, point: wp.vec3, max_dist: float, distance: wp.array[float]):
+    query = wp.mesh_query_point_no_sign(mesh_id, point, max_dist)
+    distance[0] = -1.0
+    if query.result:
+        distance[0] = wp.length(point - wp.mesh_eval_position(mesh_id, query.face, query.u, query.v))
+
+
+def test_mesh_indices_edit_in_place(test, device):
+    """Find a triangle moved by an in-place index edit once the mesh is refit."""
+    # Two triangles ten units apart share one vertex array, and the mesh starts as the first.
+    points = wp.array(
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (10, 0, 0), (11, 0, 0), (10, 1, 0)], dtype=wp.vec3, device=device
+    )
+    mesh = wp.Mesh(points, wp.array([0, 1, 2], dtype=int, device=device))
+    mesh.indices.assign([3, 4, 5])
+    mesh.refit()
+    distance = wp.zeros(1, dtype=float, device=device)
+    for point, expected in ((wp.vec3(10.25, 0.25, 0.5), 0.5), (wp.vec3(0.25, 0.25, 0.5), -1.0)):
+        wp.launch(query_distance_kernel, 1, inputs=[mesh.id, point, 1.0, distance], device=device)
+        test.assertAlmostEqual(float(distance.numpy()[0]), expected, places=5)
+
+
 def test_mesh_refit(test, device):
     if device.is_cpu:
         constructors = ["sah", "median"]
@@ -381,6 +435,429 @@ def test_mesh_refit_graph(test, device):
             wp.capture_launch(graph)
 
         wp.synchronize_device(device)
+
+
+@wp.kernel(enable_backward=False)
+def count_aabb_hits_kernel(
+    mesh_id: wp.uint64,
+    lower: wp.vec3,
+    upper: wp.vec3,
+    hits: wp.array[wp.int32],
+    slot: int,
+):
+    query = wp.mesh_query_aabb(mesh_id, lower, upper)
+    face = int(0)
+    while wp.mesh_query_aabb_next(query, face):
+        wp.atomic_add(hits, slot, 1)
+
+
+@wp.kernel(enable_backward=False)
+def eval_velocity_kernel(
+    mesh_id: wp.uint64,
+    out: wp.array[wp.vec3],
+    slot: int,
+):
+    out[slot] = wp.mesh_eval_velocity(mesh_id, 0, 0.25, 0.25)
+
+
+def _triangle_at(x):
+    """Return the points of a unit right triangle in the z=0 plane, offset by ``x`` along the x axis."""
+    return np.array([[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]], dtype=np.float32)
+
+
+def _launch_count_aabb_hits(mesh, x, hits, slot, device):
+    """Count the triangles overlapping a box around the triangle placed by ``_triangle_at(x)``."""
+    wp.launch(
+        count_aabb_hits_kernel,
+        dim=1,
+        inputs=[mesh.id, wp.vec3(x - 0.5, -0.5, -0.5), wp.vec3(x + 1.5, 1.5, 0.5), hits, slot],
+        device=device,
+    )
+
+
+def test_mesh_refit_capture_replay(test, device):
+    """Re-run a captured refit on every replay, against the points as they are at replay time."""
+    if device.is_cpu:
+        constructors = ["sah", "median"]
+    else:
+        constructors = ["sah", "median", "lbvh"]
+
+    wp.load_module(device=device)
+
+    for constructor in constructors:
+        for support_winding_number in (False, True):
+            with test.subTest(constructor=constructor, support_winding_number=support_winding_number):
+                points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+                src = wp.array(_triangle_at(10.0), dtype=wp.vec3, device=device)
+                indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+                hits = wp.zeros(2, dtype=wp.int32, device=device)
+                mesh = wp.Mesh(
+                    points=points,
+                    indices=indices,
+                    support_winding_number=support_winding_number,
+                    bvh_constructor=constructor,
+                )
+
+                with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+                    hits.zero_()
+                    wp.copy(points, src)
+                    mesh.refit()
+                    _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+                    _launch_count_aabb_hits(mesh, 10.0, hits, 1, device)
+
+                wp.capture_launch(capture.graph)
+                np.testing.assert_array_equal(hits.numpy(), np.array([0, 1], dtype=np.int32))
+
+                src.assign(_triangle_at(0.0))
+                wp.capture_launch(capture.graph)
+                np.testing.assert_array_equal(hits.numpy(), np.array([1, 0], dtype=np.int32))
+
+
+def test_mesh_points_setter_capture_replay(test, device):
+    """Apply a captured points assignment on every replay, in capture order."""
+    points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+    new_points = wp.array(_triangle_at(-50.0), dtype=wp.vec3, device=device)
+    src = wp.array(_triangle_at(10.0), dtype=wp.vec3, device=device)
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+    hits = wp.zeros(3, dtype=wp.int32, device=device)
+    read_points = wp.zeros(3, dtype=wp.vec3, device=device)
+    mesh = wp.Mesh(points=points, indices=indices)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        hits.zero_()
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        wp.copy(new_points, src)
+        mesh.points = new_points
+        _launch_count_aabb_hits(mesh, 10.0, hits, 1, device)
+        _launch_count_aabb_hits(mesh, 20.0, hits, 2, device)
+
+    test.assertIs(mesh.points, new_points)
+
+    # Nothing runs before the first replay: the mesh still reads its original points.
+    wp.launch(read_points_kernel, dim=3, inputs=[mesh.id, read_points], device=device)
+    np.testing.assert_array_equal(read_points.numpy(), _triangle_at(0.0))
+
+    # The query recorded before the assignment sees the original points; the one after sees the copied ones.
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(hits.numpy(), np.array([1, 1, 0], dtype=np.int32))
+    wp.launch(read_points_kernel, dim=3, inputs=[mesh.id, read_points], device=device)
+    np.testing.assert_array_equal(read_points.numpy(), _triangle_at(10.0))
+
+    # The second replay refits against the replay-time contents of the new points.
+    src.assign(_triangle_at(20.0))
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(hits.numpy(), np.array([0, 0, 1], dtype=np.int32))
+
+
+def test_mesh_velocities_setter_capture_replay(test, device):
+    """Apply a captured velocities assignment on every replay, in capture order."""
+    points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+    velocities = wp.full(3, wp.vec3(1.0, 0.0, 0.0), dtype=wp.vec3, device=device)
+    new_velocities = wp.full(3, wp.vec3(0.0, 2.0, 0.0), dtype=wp.vec3, device=device)
+    src = wp.full(3, wp.vec3(0.0, 0.0, 3.0), dtype=wp.vec3, device=device)
+    out = wp.zeros(2, dtype=wp.vec3, device=device)
+    mesh = wp.Mesh(points=points, indices=indices, velocities=velocities)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        wp.launch(eval_velocity_kernel, dim=1, inputs=[mesh.id, out, 0], device=device)
+        wp.copy(new_velocities, src)
+        mesh.velocities = new_velocities
+        wp.launch(eval_velocity_kernel, dim=1, inputs=[mesh.id, out, 1], device=device)
+
+    test.assertIs(mesh.velocities, new_velocities)
+
+    # Nothing runs before the first replay: the mesh still reads its original velocities.
+    wp.launch(eval_velocity_kernel, dim=1, inputs=[mesh.id, out, 0], device=device)
+    np.testing.assert_array_equal(out.numpy()[0], np.array([1.0, 0.0, 0.0], dtype=np.float32))
+
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(out.numpy()[0], np.array([1.0, 0.0, 0.0], dtype=np.float32))
+    np.testing.assert_array_equal(out.numpy()[1], np.array([0.0, 0.0, 3.0], dtype=np.float32))
+
+
+def test_mesh_points_setter_capture_if_replay(test, device):
+    """Apply a points assignment recorded in a conditional branch only on the replays that take the branch.
+
+    The assigned points are a view at a nonzero offset into a larger array, which the replay must resolve.
+    """
+    points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+    storage = wp.array(np.concatenate((_triangle_at(-50.0), _triangle_at(10.0))), dtype=wp.vec3, device=device)
+    new_points = storage[3:]
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+    condition = wp.zeros(1, dtype=wp.int32, device=device)
+    hits = wp.zeros(1, dtype=wp.int32, device=device)
+    read_points = wp.zeros(3, dtype=wp.vec3, device=device)
+    mesh = wp.Mesh(points=points, indices=indices)
+
+    def assign_points():
+        mesh.points = new_points
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        hits.zero_()
+        wp.capture_if(condition, on_true=assign_points)
+        wp.launch(read_points_kernel, dim=3, inputs=[mesh.id, read_points], device=device)
+        _launch_count_aabb_hits(mesh, 10.0, hits, 0, device)
+
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(read_points.numpy(), _triangle_at(0.0))
+    np.testing.assert_array_equal(hits.numpy(), np.array([0], dtype=np.int32))
+
+    condition.fill_(1)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(read_points.numpy(), _triangle_at(10.0))
+    np.testing.assert_array_equal(hits.numpy(), np.array([1], dtype=np.int32))
+
+
+@wp.kernel
+def write_points_kernel(mesh_id: wp.uint64, values: wp.array[wp.vec3]):
+    tid = wp.tid()
+    mesh = wp.mesh_get(mesh_id)
+    mesh.points[tid] = values[tid]
+
+
+@wp.kernel
+def write_velocities_kernel(mesh_id: wp.uint64, values: wp.array[wp.vec3]):
+    tid = wp.tid()
+    mesh = wp.mesh_get(mesh_id)
+    mesh.velocities[tid] = values[tid]
+
+
+def test_mesh_points_setter_capture_keeps_retain_grad(test, device):
+    """Replay a captured points assignment with the assigned array's ``retain_grad`` flag.
+
+    The backward pass of a kernel that writes the mesh points clears their gradient unless the flag is set.
+    """
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+    kept_mesh = wp.Mesh(points=wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device), indices=indices)
+    cleared_mesh = wp.Mesh(points=wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device), indices=indices)
+    kept_points = wp.array(_triangle_at(10.0), dtype=wp.vec3, device=device, requires_grad=True)
+    kept_points.retain_grad = True
+    cleared_points = wp.array(_triangle_at(10.0), dtype=wp.vec3, device=device, requires_grad=True)
+    kept_values = wp.zeros(3, dtype=wp.vec3, device=device, requires_grad=True)
+    cleared_values = wp.zeros(3, dtype=wp.vec3, device=device, requires_grad=True)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        kept_mesh.points = kept_points
+        cleared_mesh.points = cleared_points
+    wp.capture_launch(capture.graph)
+
+    tape = wp.Tape()
+    with tape:
+        wp.launch(write_points_kernel, dim=3, inputs=[kept_mesh.id, kept_values], device=device)
+        wp.launch(write_points_kernel, dim=3, inputs=[cleared_mesh.id, cleared_values], device=device)
+    ones = np.ones((3, 3), dtype=np.float32)
+    tape.backward(
+        grads={
+            kept_points: wp.array(ones, dtype=wp.vec3, device=device),
+            cleared_points: wp.array(ones, dtype=wp.vec3, device=device),
+        }
+    )
+
+    # The adjoints read each gradient through the replayed mesh descriptor...
+    np.testing.assert_array_equal(kept_values.grad.numpy(), ones)
+    np.testing.assert_array_equal(cleared_values.grad.numpy(), ones)
+    # ...and cleared only the one without retain_grad.
+    np.testing.assert_array_equal(kept_points.grad.numpy(), ones)
+    np.testing.assert_array_equal(cleared_points.grad.numpy(), np.zeros((3, 3), dtype=np.float32))
+
+
+def test_mesh_velocities_setter_capture_keeps_retain_grad(test, device):
+    """Replay a captured velocities assignment with the assigned array's ``retain_grad`` flag.
+
+    The backward pass of a kernel that writes the mesh velocities clears their gradient unless the flag is set.
+    """
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+    kept_mesh = wp.Mesh(
+        points=wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device),
+        indices=indices,
+        velocities=wp.zeros(3, dtype=wp.vec3, device=device),
+    )
+    cleared_mesh = wp.Mesh(
+        points=wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device),
+        indices=indices,
+        velocities=wp.zeros(3, dtype=wp.vec3, device=device),
+    )
+    kept_velocities = wp.zeros(3, dtype=wp.vec3, device=device, requires_grad=True)
+    kept_velocities.retain_grad = True
+    cleared_velocities = wp.zeros(3, dtype=wp.vec3, device=device, requires_grad=True)
+    kept_values = wp.zeros(3, dtype=wp.vec3, device=device, requires_grad=True)
+    cleared_values = wp.zeros(3, dtype=wp.vec3, device=device, requires_grad=True)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        kept_mesh.velocities = kept_velocities
+        cleared_mesh.velocities = cleared_velocities
+    wp.capture_launch(capture.graph)
+
+    tape = wp.Tape()
+    with tape:
+        wp.launch(write_velocities_kernel, dim=3, inputs=[kept_mesh.id, kept_values], device=device)
+        wp.launch(write_velocities_kernel, dim=3, inputs=[cleared_mesh.id, cleared_values], device=device)
+    ones = np.ones((3, 3), dtype=np.float32)
+    tape.backward(
+        grads={
+            kept_velocities: wp.array(ones, dtype=wp.vec3, device=device),
+            cleared_velocities: wp.array(ones, dtype=wp.vec3, device=device),
+        }
+    )
+
+    # The adjoints read each gradient through the replayed mesh descriptor...
+    np.testing.assert_array_equal(kept_values.grad.numpy(), ones)
+    np.testing.assert_array_equal(cleared_values.grad.numpy(), ones)
+    # ...and cleared only the one without retain_grad.
+    np.testing.assert_array_equal(kept_velocities.grad.numpy(), ones)
+    np.testing.assert_array_equal(cleared_velocities.grad.numpy(), np.zeros((3, 3), dtype=np.float32))
+
+
+def test_mesh_cpu_construction_during_cuda_capture(test, device):
+    """Build a CPU mesh eagerly while a CUDA graph capture is active: the CPU-capture check is device-scoped."""
+    points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device="cpu")
+    indices = wp.array([0, 1, 2], dtype=wp.int32, device="cpu")
+
+    with wp.ScopedCapture(device=device, force_module_load=False):
+        mesh = wp.Mesh(points=points, indices=indices)
+
+    test.assertNotEqual(mesh.id, 0)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_mesh_construction_out_of_memory(test, device):
+    """Stop at the first failed device allocation and leave CUDA usable."""
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3)
+        indices = wp.array([0, 1, 2], dtype=wp.int32)
+        condition = wp.ones(1, dtype=wp.int32)
+
+        def construct_mesh():
+            with test.assertRaisesRegex(RuntimeError, r"Failed to create mesh: .*out of memory"):
+                wp.Mesh(points=points, indices=indices)
+
+        pool_bytes = 32 << 20
+        with _limited_native_pool(test, device, pool_bytes):
+            filler = wp.empty(pool_bytes, dtype=wp.uint8)
+            # Capturing native stderr is unreliable on Windows.
+            stderr = StdErrCapture() if sys.platform != "win32" else None
+            if stderr is not None:
+                stderr.begin()
+            try:
+                # Conditional bodies allocate backing memory during capture,
+                # so we can trigger OOM without running the graph.
+                with test.assertRaisesRegex(RuntimeError, "conditional graph allocation failed"):
+                    with wp.ScopedCapture(force_module_load=False):
+                        wp.capture_if(condition, on_true=construct_mesh)
+            finally:
+                diagnostics = stderr.end() if stderr is not None else None
+                del filler
+
+        mesh = wp.Mesh(points=points, indices=indices, support_winding_number=True)
+        hits = wp.zeros(1, dtype=wp.int32)
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        np.testing.assert_array_equal(hits.numpy(), [1])
+        if diagnostics is not None:
+            # A second allocation attempt against the full pool would log another OOM.
+            test.assertEqual(diagnostics.count("out of memory"), 1, diagnostics)
+
+
+@contextmanager
+def _non_blocking_cuda_stream_handle(test):
+    """Own an external stream in the current CUDA context."""
+    driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+    driver.cuStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint]
+    driver.cuStreamDestroy_v2.argtypes = [ctypes.c_void_p]
+    handle = ctypes.c_void_p()
+    cu_stream_non_blocking = 1
+    test.assertEqual(driver.cuStreamCreate(ctypes.byref(handle), cu_stream_non_blocking), 0)
+    try:
+        yield handle.value
+    finally:
+        test.assertEqual(driver.cuStreamDestroy_v2(handle), 0)
+
+
+def test_mesh_partial_construction_out_of_memory(test, device, headroom, expected_allocations):
+    """Report OOM after partial mesh allocation on a non-default stream and leave CUDA usable."""
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test, timeout=120):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        pool_bytes = 32 << 20
+        # Each bounds array takes just under 1 MiB, so only the first fits.
+        num_tris = ((2 << 20) - 1024) // (2 * wp.types.type_size_in_bytes(wp.vec3))
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3)
+        indices = wp.array(np.tile(np.arange(3, dtype=np.int32), num_tris), dtype=wp.int32)
+        core = device.runtime.core
+        stream = wp.Stream(device)
+        with _limited_native_pool(test, device, pool_bytes), wp.ScopedStream(stream):
+            filler = wp.empty(pool_bytes - headroom, dtype=wp.uint8)
+            try:
+                with wp.ScopedMemoryTracker(print=False):
+                    before = core.wp_alloc_tracker_get_total_alloc_count()
+                    with test.assertRaisesRegex(RuntimeError, r"Failed to create mesh: .*out of memory"):
+                        wp.Mesh(points=points, indices=indices)
+                    test.assertEqual(core.wp_alloc_tracker_get_total_alloc_count() - before, expected_allocations)
+            finally:
+                del filler
+
+        mesh = wp.Mesh(points=points, indices=indices[:3], support_winding_number=True)
+        hits = wp.zeros(1, dtype=wp.int32)
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        np.testing.assert_array_equal(hits.numpy(), [1])
+
+
+def test_mesh_scan_out_of_memory(test, device):
+    """Leave CUDA usable when the mesh scan runs out of memory on a borrowed stream.
+
+    Use Compute Sanitizer memcheck with ``--track-stream-ordered-races all`` and
+    ``--target-processes all`` to detect unordered frees of the bounds buffer.
+    Set ``--report-api-errors no`` for the intentional allocation failure.
+    """
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test, timeout=120):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        pool_bytes = 32 << 20
+        headroom = 2 << 20
+        # Leave room for the bounds and descriptor but not the scan scratch.
+        num_tris = (headroom - 1024) // (2 * wp.types.type_size_in_bytes(wp.vec3))
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3)
+        indices = wp.array(np.tile(np.arange(3, dtype=np.int32), num_tris), dtype=wp.int32)
+
+        with _non_blocking_cuda_stream_handle(test) as handle, _limited_native_pool(test, device, pool_bytes):
+            # Keep the filler's allocation ordered with its legacy-stream free.
+            filler = wp.empty(pool_bytes - headroom, dtype=wp.uint8)
+            stream = wp.Stream(device, cuda_stream=handle)
+            try:
+                test.assertFalse(stream.is_blocking)
+                with (
+                    wp.ScopedStream(stream),
+                    wp.ScopedTimer("mesh construction", print=False, cuda_filter=wp.TIMING_KERNEL_BUILTIN) as timer,
+                ):
+                    with test.assertRaisesRegex(RuntimeError, r"Failed to create mesh: .*out of memory"):
+                        wp.Mesh(points=points, indices=indices)
+
+                # The scan must fail between these two launches for cleanup to
+                # run with edge-length work already submitted to the stream.
+                launches = {result.name for result in timer.timing_results}
+                test.assertIn("builtin kernel compute_mesh_edge_lengths", launches)
+                test.assertNotIn("builtin kernel compute_average_mesh_edge_length", launches)
+            finally:
+                del stream
+                del filler
+
+        mesh = wp.Mesh(points=points, indices=indices[:3], support_winding_number=True)
+        hits = wp.zeros(1, dtype=wp.int32)
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        np.testing.assert_array_equal(hits.numpy(), [1])
 
 
 def test_mesh_exceptions(test, device):
@@ -484,13 +961,206 @@ class TestMesh(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Failed to set mesh points: native refit failure"):
             mesh.points = points_new
 
+    def test_mesh_points_setter_capture_keeps_replaced_points_alive(self):
+        """Keep the points a captured assignment replaces alive while the native mesh can still read them.
+
+        The assignment takes effect only at replay, so until then the mesh keeps reading the replaced points, even if
+        the graph is destroyed without being launched.
+        """
+        device = "cpu"
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+        mesh = wp.Mesh(points=wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device), indices=indices)
+        replaced_points = weakref.ref(mesh.points)
+        read_points = wp.zeros(3, dtype=wp.vec3, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            mesh.points = wp.array(_triangle_at(10.0), dtype=wp.vec3, device=device)
+
+        gc.collect()
+        self.assertIsNotNone(replaced_points())
+
+        del capture
+        gc.collect()
+        self.assertIsNotNone(replaced_points())
+        wp.launch(read_points_kernel, dim=3, inputs=[mesh.id, read_points], device=device)
+        np.testing.assert_array_equal(read_points.numpy(), _triangle_at(0.0))
+
+    def test_mesh_points_setter_capture_keeps_replayed_points_alive(self):
+        """Keep the points a replay assigns alive while the native mesh reads them, even after the graph is destroyed.
+
+        An eager assignment made between capture and replay doesn't stop the replay from repointing the mesh.
+        """
+        device = "cpu"
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+        mesh = wp.Mesh(points=points, indices=indices)
+        replayed_points = wp.array(_triangle_at(10.0), dtype=wp.vec3, device=device)
+        replayed_points_ref = weakref.ref(replayed_points)
+        read_points = wp.zeros(3, dtype=wp.vec3, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            mesh.points = replayed_points
+        del replayed_points
+
+        mesh.points = points
+        wp.capture_launch(capture.graph)
+        del capture
+        gc.collect()
+
+        self.assertIsNotNone(replayed_points_ref())
+        wp.launch(read_points_kernel, dim=3, inputs=[mesh.id, read_points], device=device)
+        np.testing.assert_array_equal(read_points.numpy(), _triangle_at(10.0))
+
+        # An eager assignment repoints the mesh, so nothing can read the replayed points anymore.
+        mesh.points = points
+        gc.collect()
+        self.assertIsNone(replayed_points_ref())
+
+    def test_mesh_points_setter_recapture_releases_unread_points(self):
+        """Release the points of destroyed graphs once the native mesh stops reading them, instead of accumulating them."""
+        device = "cpu"
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+        mesh = wp.Mesh(points=points, indices=indices)
+        assigned_points_refs = []
+
+        wp.load_module(device=device)
+        for i in range(4):
+            assigned_points = wp.array(_triangle_at(10.0 * (i + 1)), dtype=wp.vec3, device=device)
+            assigned_points_refs.append(weakref.ref(assigned_points))
+            with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+                mesh.points = assigned_points
+            wp.capture_launch(capture.graph)
+            del assigned_points, capture
+            gc.collect()
+
+        # The last two capture rounds may still be read through the native mesh; the earlier ones may not.
+        self.assertIsNone(assigned_points_refs[0]())
+        self.assertIsNone(assigned_points_refs[1]())
+
+        mesh.points = points
+        gc.collect()
+        self.assertIsNone(assigned_points_refs[2]())
+        self.assertIsNone(assigned_points_refs[3]())
+
+    def test_mesh_velocities_setter_capture_keeps_replaced_velocities_alive(self):
+        """Keep the velocities a captured assignment replaces alive while the native mesh can still read them."""
+        device = "cpu"
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+        mesh = wp.Mesh(
+            points=points,
+            indices=indices,
+            velocities=wp.full(3, wp.vec3(1.0, 0.0, 0.0), dtype=wp.vec3, device=device),
+        )
+        replaced_velocities = weakref.ref(mesh.velocities)
+        out = wp.zeros(1, dtype=wp.vec3, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            mesh.velocities = wp.full(3, wp.vec3(0.0, 2.0, 0.0), dtype=wp.vec3, device=device)
+
+        gc.collect()
+        self.assertIsNotNone(replaced_velocities())
+
+        del capture
+        gc.collect()
+        self.assertIsNotNone(replaced_velocities())
+        wp.launch(eval_velocity_kernel, dim=1, inputs=[mesh.id, out, 0], device=device)
+        np.testing.assert_array_equal(out.numpy()[0], np.array([1.0, 0.0, 0.0], dtype=np.float32))
+
+    def test_mesh_construction_cpu_capture_raises(self):
+        """Reject building a mesh during CPU graph capture, where the build would never re-run on replay."""
+        device = "cpu"
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+
+        with self.assertRaisesRegex(NotImplementedError, r"wp\.Mesh\(\) cannot be recorded during CPU graph capture"):
+            with wp.ScopedCapture(device=device, force_module_load=False):
+                wp.Mesh(points=points, indices=indices)
+
+        # The capture ended cleanly, so eager construction works again.
+        mesh = wp.Mesh(points=points, indices=indices)
+        self.assertNotEqual(mesh.id, 0)
+
 
 add_function_test(TestMesh, "test_mesh_read_properties", test_mesh_read_properties, devices=devices)
+add_function_test(TestMesh, "test_mesh_zero_triangles", test_mesh_zero_triangles, devices=devices)
 add_function_test(TestMesh, "test_mesh_query_point", test_mesh_query_point, devices=devices)
 add_function_test(TestMesh, "test_mesh_query_ray", test_mesh_query_ray, devices=devices)
 add_function_test(TestMesh, "test_grouped_mesh_query_ray", test_grouped_mesh_query_ray, devices=devices)
 add_function_test(TestMesh, "test_mesh_refit", test_mesh_refit, devices=devices)
+add_function_test(TestMesh, "test_mesh_indices_read_only", test_mesh_indices_read_only, devices=devices)
+add_function_test(TestMesh, "test_mesh_indices_edit_in_place", test_mesh_indices_edit_in_place, devices=devices)
 add_function_test(TestMesh, "test_mesh_refit_graph", test_mesh_refit_graph, devices=cuda_devices_with_mempool)
+add_function_test(
+    TestMesh,
+    "test_mesh_refit_capture_replay",
+    test_mesh_refit_capture_replay,
+    devices=get_test_devices_with_graph_capture_allocation(),
+)
+# CUDA is excluded until the CUDA setters stop capturing a copy from a stack descriptor (mesh.cu).
+add_function_test(
+    TestMesh,
+    "test_mesh_points_setter_capture_replay",
+    test_mesh_points_setter_capture_replay,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_velocities_setter_capture_replay",
+    test_mesh_velocities_setter_capture_replay,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_points_setter_capture_if_replay",
+    test_mesh_points_setter_capture_if_replay,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_points_setter_capture_keeps_retain_grad",
+    test_mesh_points_setter_capture_keeps_retain_grad,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_velocities_setter_capture_keeps_retain_grad",
+    test_mesh_velocities_setter_capture_keeps_retain_grad,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_cpu_construction_during_cuda_capture",
+    test_mesh_cpu_construction_during_cuda_capture,
+    devices=cuda_devices_with_mempool,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_construction_out_of_memory",
+    test_mesh_construction_out_of_memory,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_upper_bounds_out_of_memory",
+    test_mesh_partial_construction_out_of_memory,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
+    headroom=1 << 20,
+    expected_allocations=1,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_scan_out_of_memory",
+    test_mesh_scan_out_of_memory,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
+)
 add_function_test(TestMesh, "test_mesh_exceptions", test_mesh_exceptions, devices=get_selected_cuda_test_devices())
 
 

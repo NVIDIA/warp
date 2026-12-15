@@ -202,7 +202,7 @@ bool apic_capture_bsr_transpose(
     // For a padded destination, transposed_bsr_offsets holds the fixed row-capacity
     // layout (a read-only input the transpose never writes). Snapshot it so replay
     // can restore it even if the caller resets the destination offsets before
-    // capture_launch (GH-1587). For a compact destination it is an output the
+    // capture_launch. For a compact destination it is an output the
     // transpose recomputes, so no snapshot is taken.
     const bool padded = transposed_bsr_row_counts != nullptr;
     // The transpose touches transposed_bsr_columns only within the destination's
@@ -596,7 +596,7 @@ WP_API void wp_bsr_compress_inplace_host(
 
 
 #if !WP_ENABLE_CUDA
-WP_API void wp_bsr_matrix_from_triplets_device(
+WP_API bool wp_bsr_matrix_from_triplets_device(
     int block_size,
     int scalar_size_in_bytes,
     int row_count,
@@ -615,10 +615,11 @@ WP_API void wp_bsr_matrix_from_triplets_device(
     int* bsr_columns
 )
 {
+    return false;
 }
 
 
-WP_API void wp_bsr_transpose_device(
+WP_API bool wp_bsr_transpose_device(
     int row_count,
     int col_count,
     int nnz,
@@ -632,10 +633,11 @@ WP_API void wp_bsr_transpose_device(
     int* status
 )
 {
+    return false;
 }
 
 
-WP_API void wp_bsr_compress_inplace_device(
+WP_API bool wp_bsr_compress_inplace_device(
     int row_count,
     int col_count,
     int block_size,
@@ -652,6 +654,7 @@ WP_API void wp_bsr_compress_inplace_device(
     bool compress_values
 )
 {
+    return false;
 }
 
 

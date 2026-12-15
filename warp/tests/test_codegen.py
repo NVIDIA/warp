@@ -23,6 +23,8 @@ import warp as wp
 from warp._src import codegen
 from warp.tests import aux_test_array_slot_operators as slot_operators
 from warp.tests import aux_test_extract_source_patterns as patterns
+from warp.tests import aux_test_function_double as function_double
+from warp.tests import aux_test_function_triple as function_triple
 from warp.tests.aux_test_extract_source_patterns import contains_truncating_string
 from warp.tests.unittest_utils import *
 
@@ -1263,7 +1265,6 @@ def test_reference_params(test, device):
         inputs=(fs, vs, qs),
         device=device,
     )
-    wp.synchronize_device(device)
 
 
 @wp.func
@@ -1950,6 +1951,77 @@ def test_non_ascii_source(test, device):
     np.testing.assert_array_equal(out.numpy(), [1])
 
 
+@wp.kernel(module="unique")
+def _cpp_keyword_arg_names_kernel(
+    new: wp.array[float],
+    this: wp.array[float],
+    delete: wp.array[float],
+    union: wp.array[float],
+    int: wp.array[float],
+    NAN: wp.array[float],
+    default: float,
+    INFINITY: wp.array[float],
+):
+    i = wp.tid()
+    # Make a fallback to a single-thread block observable in the output and gradients.
+    scale = default * float(wp.block_dim())
+    INFINITY[i] = scale * (new[i] + 2.0 * this[i] + 3.0 * delete[i] + 4.0 * union[i] + 5.0 * int[i] + 6.0 * NAN[i])
+
+
+def test_cpp_keyword_kernel_arg_names(test, device):
+    """Launch and differentiate a kernel whose arguments are named after C++ keywords or macros."""
+    n = 5
+    scale = 0.5
+    weights = (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+    # Exercise both CPU task loops and the cooperative CPU block path.
+    for stride, block_dim in ((1, 1), (2, 1), (1, 4)):
+        with test.subTest(stride=stride, block_dim=block_dim):
+            rng = np.random.default_rng(42)
+            bases = [
+                wp.array(rng.random(n * stride, dtype=np.float32), dtype=float, device=device, requires_grad=True)
+                for _ in weights
+            ]
+            out_base = wp.zeros(n * stride, dtype=float, device=device, requires_grad=True)
+            inputs = [b[::stride] for b in bases]
+            out = out_base[::stride]
+
+            tape = wp.Tape()
+            with tape:
+                wp.launch(
+                    _cpp_keyword_arg_names_kernel,
+                    dim=n,
+                    inputs=[*inputs, scale],
+                    outputs=[out],
+                    device=device,
+                    block_dim=block_dim,
+                )
+
+            expected_scale = scale * block_dim
+            expected = expected_scale * np.sum(
+                [w * b.numpy()[::stride] for w, b in zip(weights, bases, strict=True)], axis=0
+            )
+            np.testing.assert_allclose(out.numpy(), expected, rtol=1e-6)
+
+            out.grad.fill_(1.0)
+            tape.backward()
+            for w, b in zip(weights, bases, strict=True):
+                expected_grad = np.zeros(n * stride, dtype=np.float32)
+                expected_grad[::stride] = expected_scale * w
+                np.testing.assert_allclose(b.grad.numpy(), expected_grad, rtol=1e-6)
+
+
+_SCAN_SCALE = 2.0
+
+
+@wp.func
+def _scan_apply(f: wp.Function, x: float):
+    return f(x)
+
+
+# A global function with the name of a kernel parameter, to check that the parameter shadows it.
+_scan_apply_shadow = _scan_apply
+
+
 class TestCodeGen(unittest.TestCase):
     def _codegen_cuda_source(self, kernel):
         module = kernel.module
@@ -2222,6 +2294,18 @@ class TestCodeGen(unittest.TestCase):
 
         self.assertEqual(directive, '#line 1 "C:/warp/kernels/example.py"')
 
+    def test_line_directive_is_cached_per_file_and_line(self):
+        """Verify statements of one source line share a directive string, and other lines and files get their own."""
+        first = self._make_adjoint_with_filename("/warp/kernels/first.py")
+        second = self._make_adjoint_with_filename("/warp/kernels/second.py")
+
+        directive = first.get_line_directive("int x;", 0)
+
+        self.assertEqual(directive, '#line 1 "/warp/kernels/first.py"')
+        self.assertIs(first.get_line_directive("int y;", 0), directive)
+        self.assertEqual(second.get_line_directive("int x;", 0), '#line 1 "/warp/kernels/second.py"')
+        self.assertEqual(first.get_line_directive("int x;", 1), '#line 2 "/warp/kernels/first.py"')
+
     def test_extract_function_source_slow_path_when_fast_returns_none(self):
         """Verify source extraction falls back when the fast path returns ``None``.
 
@@ -2411,22 +2495,6 @@ class TestCodeGen(unittest.TestCase):
         self.assertIn("q[0] == 0.0", body)
         ast.parse(f"def generated(q, qd):\n    return {body}\n")
 
-    def test_is_tid_call_requires_warp_receiver(self):
-        from warp._src.codegen import _is_tid_call  # noqa: PLC0415
-
-        class FakeAdjoint:
-            def resolve_external_reference(self, name):
-                return {"wp": wp, "warp_alias": wp, "other": object()}.get(name)
-
-        fake_adj = FakeAdjoint()
-        wp_tid = ast.parse("wp.tid()").body[0].value
-        warp_alias_tid = ast.parse("warp_alias.tid()").body[0].value
-        other_tid = ast.parse("other.tid()").body[0].value
-
-        self.assertTrue(_is_tid_call(wp_tid, fake_adj))
-        self.assertTrue(_is_tid_call(warp_alias_tid, fake_adj))
-        self.assertFalse(_is_tid_call(other_tid, fake_adj))
-
     def test_direct_tid_reference_scan_avoids_fallback_scans(self):
         def direct_tid_kernel(values: wp.array2d[wp.int32]):
             i, j = wp.tid()
@@ -2435,13 +2503,121 @@ class TestCodeGen(unittest.TestCase):
         adj = codegen.Adjoint(direct_tid_kernel)
         fallback_error = AssertionError("direct TID calls must not use fallback scans")
 
-        with (
-            mock.patch.object(codegen, "resolve_reference_tid_aliases", side_effect=fallback_error),
-            mock.patch.object(codegen, "_is_tid_call", side_effect=fallback_error),
-        ):
+        with mock.patch.object(codegen, "resolve_reference_tid_aliases", side_effect=fallback_error):
             adj.get_references()
 
         self.assertEqual(adj.kernel_dim, 2)
+
+    def test_reference_scan_resolves_repeated_names_once(self):
+        """Resolve names repeated in a function as often as names used once, with the same results."""
+
+        def single_kernel(out: wp.array[wp.vec3]):
+            out[0] = wp.vec3(_SCAN_SCALE)
+
+        def repeated_kernel(out: wp.array[wp.vec3]):
+            out[0] = wp.vec3(_SCAN_SCALE) + wp.vec3(_SCAN_SCALE) * wp.vec3(_SCAN_SCALE)
+
+        def scan(func):
+            adj = codegen.Adjoint(func)
+            with (
+                mock.patch.object(
+                    codegen.Adjoint,
+                    "resolve_external_reference",
+                    autospec=True,
+                    side_effect=codegen.Adjoint.resolve_external_reference,
+                ) as names,
+                mock.patch.object(
+                    codegen.Adjoint,
+                    "resolve_static_expression",
+                    autospec=True,
+                    side_effect=codegen.Adjoint.resolve_static_expression,
+                ) as paths,
+            ):
+                references = adj.get_references()
+            return names.call_count + paths.call_count, references
+
+        self.assertEqual(scan(single_kernel), scan(repeated_kernel))
+
+    def test_reference_scan_collects_function_arguments_of_every_call(self):
+        """Collect the function arguments of every call, also of calls to the same function."""
+
+        def apply_kernel(out: wp.array[float]):
+            out[0] = _scan_apply(function_double.function_external_module_double_it, 1.0) + _scan_apply(
+                function_triple.function_external_module_triple_it, 1.0
+            )
+
+        _, _, functions, _ = codegen.Adjoint(apply_kernel).get_references()
+
+        self.assertIn(function_double.function_external_module_double_it, functions)
+        self.assertIn(function_triple.function_external_module_triple_it, functions)
+
+    def test_dependency_scan_collects_function_arguments_of_every_call(self):
+        """Depend on the modules of the function arguments of every call, also of calls to the same function."""
+
+        @wp.kernel(module="unique")
+        def apply_kernel(out: wp.array[float]):
+            out[0] = _scan_apply(function_double.function_external_module_double_it, 1.0) + _scan_apply(
+                function_triple.function_external_module_triple_it, 1.0
+            )
+
+        references = apply_kernel.module.references
+        self.assertIn(function_double.function_external_module_double_it.module, references)
+        self.assertIn(function_triple.function_external_module_triple_it.module, references)
+
+    def test_dependency_scan_resolves_functions_named_outside_calls(self):
+        """Depend on the modules of functions that a kernel wraps in a handle or passes through a local."""
+
+        @wp.kernel(module="unique")
+        def handle_kernel(out: wp.array[float]):
+            handle = wp.grad(function_double.function_external_module_double_it)
+            apply = _scan_apply
+            out[0] = handle(1.0) + apply(function_triple.function_external_module_triple_it, 1.0)
+
+        references = handle_kernel.module.references
+        self.assertIn(function_double.function_external_module_double_it.module, references)
+        self.assertIn(function_triple.function_external_module_triple_it.module, references)
+
+    def test_reference_scan_records_what_names_denote(self):
+        """Record the function, handle, or type that each closure or global name denotes, but not parameters."""
+        captured_handle = wp.grad(_scan_apply)
+        captured_type = wp.vec3d
+
+        def binding_kernel(out: wp.array[float], _scan_apply_shadow: float):
+            a = captured_type(1.0)
+            out[0] = captured_handle(function_double.function_external_module_double_it, 1.0) + float(wp.length(a))
+            out[1] = _scan_apply_shadow
+
+        bindings = codegen.Adjoint(binding_kernel).get_references()[3]
+
+        self.assertIs(bindings["captured_handle"], captured_handle)
+        self.assertIs(bindings["captured_type"], wp.vec3d)
+        self.assertIs(
+            bindings["function_double.function_external_module_double_it"],
+            function_double.function_external_module_double_it,
+        )
+        # A parameter shadows the global function of the same name.
+        self.assertNotIn("_scan_apply_shadow", bindings)
+        # A path through the Warp namespace denotes the same object wherever it is written.
+        self.assertNotIn("wp.length", bindings)
+
+    def test_reference_scan_maps_callables_to_builtins(self):
+        """Record the built-in that a call through a captured host function or Python built-in runs."""
+        captured_python = max
+        captured_host = wp.matrix_from_rows
+        captured_ops = types.SimpleNamespace(op=max)
+
+        def binding_kernel(out: wp.array[float]):
+            m = captured_host(wp.vec2(1.0, 2.0), wp.vec2(3.0, 4.0))
+            out[0] = captured_python(m[0, 0], 2.0) + captured_ops.op(m[0, 1], 2.0) + min(m[1, 0], 2.0)
+
+        bindings = codegen.Adjoint(binding_kernel).get_references()[3]
+        builtin_functions = wp._src.context.builtin_functions
+
+        self.assertIs(bindings.get("captured_python"), builtin_functions["max"])
+        self.assertIs(bindings.get("captured_host"), builtin_functions["matrix_from_rows"])
+        self.assertIs(bindings.get("captured_ops.op"), builtin_functions["max"])
+        # Code generation calls the built-in that the source names, whatever the name refers to.
+        self.assertNotIn("min", bindings)
 
     def test_namespaced_tid_call_sets_kernel_dim(self):
         namespace = types.SimpleNamespace(warp=wp)
@@ -2458,7 +2634,7 @@ class TestCodeGen(unittest.TestCase):
 
     def test_kernel_name_preserves_warp_kernel_abi(self):
         @wp.kernel(module="unique", name="custom_kernel")
-        def named_kernel(values: wp.array(dtype=float), scale: float):
+        def named_kernel(values: wp.array[float], scale: float):
             tid = wp.tid()
             values[tid] = values[tid] * scale
 
@@ -2523,6 +2699,18 @@ class TestCodeGen(unittest.TestCase):
         self.assertIn("*>(params);", source)
         self.assertNotIn("const_cast<unsigned char*>(params)", source)
 
+    def test_external_constant_params_entry_point_allows_pruned_launch_index_calls(self):
+        """Verify that CUDA external entry points allow statically pruned launch-index calls."""
+
+        @wp.kernel(module="unique", enable_backward=False, entry_point_abi="external_constant_params")
+        def external_params_kernel(params: EntryPointParams):
+            if wp.static(False):
+                _ = wp.tid_linear()
+                _ = wp.tid()
+            _ = params.value
+
+        self._codegen_cuda_source(external_params_kernel)
+
     def test_external_constant_params_entry_point_rejects_shared_tile_storage(self):
         @wp.kernel(
             module="unique",
@@ -2578,6 +2766,16 @@ class TestCodeGen(unittest.TestCase):
             _ = wp.tid()
 
         with self.assertRaisesRegex(wp.WarpCodegenError, "cannot use wp.tid"):
+            self._codegen_cuda_source(invalid_kernel)
+
+    def test_external_constant_params_entry_point_rejects_tid_linear(self):
+        """Verify that CUDA external entry points reject reachable ``wp.tid_linear()`` calls."""
+
+        @wp.kernel(module="unique", enable_backward=False, entry_point_abi="external_constant_params")
+        def invalid_kernel(params: EntryPointParams):
+            _ = wp.tid_linear()
+
+        with self.assertRaisesRegex(wp.WarpCodegenError, r"cannot use wp\.tid_linear\(\)"):
             self._codegen_cuda_source(invalid_kernel)
 
     def test_external_constant_params_entry_point_rejects_deterministic_lowering(self):
@@ -3178,6 +3376,13 @@ add_function_test(
     devices=devices,
 )
 add_function_test(TestCodeGen, "test_non_ascii_source", test_non_ascii_source, devices=devices)
+add_function_test(
+    TestCodeGen,
+    "test_cpp_keyword_kernel_arg_names",
+    test_cpp_keyword_kernel_arg_names,
+    devices=devices,
+    enable_cpu_blocks=True,
+)
 
 
 if __name__ == "__main__":

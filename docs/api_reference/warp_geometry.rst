@@ -16,9 +16,12 @@ Python API
    IsoSurfaceBase
    IsoSurfaceMarchingCubes
    IsoSurfaceNets
+   OBBMeasureType
    SweptVolumeSignMode
    delaunay_edge_flip
    lipschitz_octree
+   oriented_bounding_box
+   oriented_bounding_boxes
    sparse_marching_cubes
    sparse_marching_cubes_from_cells
    swept_volume_bounds
@@ -33,5 +36,17 @@ Kernel API
    :nosignatures:
    :toctree: _generated
 
+   SegmentFeature
+   TriangleFeature
+   closest_point_point_tri
+   closest_point_seg_seg
+   closest_point_seg_tri
    find_triangle_neighbor_edge_index
+   intersect_aabb_aabb
+   intersect_seg_aabb
+   intersect_seg_tri
+   intersect_tri_aabb
+   intersect_tri_tri
+   intersect_tri_tri_self
+   super_fibonacci
    swept_volume_sdf

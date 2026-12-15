@@ -5,8 +5,14 @@ Differentiability
 
 .. currentmodule:: warp
 
-By default, Warp generates a forward and backward (adjoint) version of each kernel definition. The backward version of a kernel can be used 
-to compute gradients of loss functions that can be back propagated to machine learning frameworks like PyTorch.
+By default, Warp generates a forward and backward (adjoint) version of each kernel definition.
+The backward version uses reverse-mode automatic differentiation to compute gradients of loss
+functions that can be back propagated to machine learning frameworks like PyTorch. Reverse mode
+works well for computing the gradient of a scalar loss with respect to many inputs.
+
+Warp also provides experimental :doc:`forward-mode jets <forward_mode_jets>` for local Jacobians,
+directional derivatives, and Hessians. See :ref:`choosing_a_differentiation_tool` for which tool
+fits each kind of derivative.
 
 Arrays that participate in the chain of computation which require gradients must be created with ``requires_grad=True``, for example::
 
@@ -46,6 +52,47 @@ create it with ``retain_grad=True``::
 
 If you wish to reuse the same buffers for multiple backward passes,
 you should first zero the input gradients using :meth:`Tape.zero()`.
+
+.. _choosing_a_differentiation_tool:
+
+Choosing a Differentiation Tool
+###############################
+
+A *local* derivative is the derivative of one piece of the computation, such as a single element, constraint, or
+function call, with respect to that piece's inputs. A *global* derivative covers the whole computation, such as the
+gradient of a loss with respect to the full simulation state. The cost of forward mode grows with the number of input
+directions and the cost of reverse mode with the number of outputs, so reverse mode suits the gradient of a scalar
+loss. :doc:`Forward-mode jets <forward_mode_jets>` fix the number of directions at compile time, which suits local
+derivatives of pieces with few inputs.
+
+.. list-table::
+    :header-rows: 1
+
+    * - Task
+      - Suggested tool
+    * - Global gradient
+      - :class:`wp.Tape <Tape>`
+    * - Local gradient
+      - :func:`wp.grad <grad>`
+    * - Local Jacobian
+      - :func:`wp.JetSpace <JetSpace>`
+    * - Vector-Jacobian product
+      - Pass the weights as output adjoints with :class:`wp.Tape <Tape>`, or use :func:`wp.grad <grad>` on a
+        scalar function that takes the dot product of the outputs with the weights.
+    * - Jacobian-vector product
+      - :func:`wp.JetSpace <JetSpace>` with ``directional()``
+    * - Local Hessian
+      - :func:`wp.JetSpace2 <JetSpace2>` for a small, dense Hessian. For larger widths, consider
+        :func:`wp.grad <grad>` over a width-1 :func:`wp.JetSpace <JetSpace>`.
+    * - Hessian-vector product
+      - :func:`wp.grad <grad>` over a width-1 :func:`wp.JetSpace <JetSpace>`
+    * - Global sparse Jacobian or Hessian
+      - Compute each local block with :func:`wp.JetSpace <JetSpace>` or :func:`wp.JetSpace2 <JetSpace2>` and scatter
+        it into the global matrix when the contributions are local.
+
+:func:`wp.JetSpace <JetSpace>` and :func:`wp.JetSpace2 <JetSpace2>` are experimental and subject to change without a
+formal deprecation cycle. To compare approaches on a representative workload, use the timing methods in
+:doc:`execution_and_performance/profiling`.
 
 
 Array Overwrites
@@ -388,6 +435,12 @@ in a single pass.
 This approach works best when the Jacobian for a single function call is needed. The tape-based approach computes
 the Jacobian of an arbitrary sequence of transformations between input and output buffers.
 
+.. seealso::
+
+    For a local Jacobian with a small, fixed number of inputs, :ref:`forward_mode_jets` carry every input
+    direction through one forward pass. Reverse mode has no second-order tape, so jets also give the local Hessian of
+    a small energy.
+
 .. _custom-gradient-functions:
 
 Custom Gradient Functions
@@ -447,22 +500,22 @@ Both the replay and the grad implementations can be customized by the user. They
 Example 1: Custom Grad Function
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-In the following, we define a Warp function ``safe_sqrt`` that computes the square root of a number:
+In the following, we define a Warp function ``safe_cbrt`` that computes the cube root of a number:
 
 .. testcode::
 
     @wp.func
-    def safe_sqrt(x: float):
-        return wp.sqrt(x)
+    def safe_cbrt(x: float):
+        return wp.cbrt(x)
 
-To evaluate this function, we define a kernel that applies ``safe_sqrt`` to an array of input values:
+To evaluate this function, we define a kernel that applies ``safe_cbrt`` to an array of input values:
 
 .. testcode::
 
     @wp.kernel
-    def run_safe_sqrt(xs: wp.array[float], output: wp.array[float]):
+    def run_safe_cbrt(xs: wp.array[float], output: wp.array[float]):
         i = wp.tid()
-        output[i] = safe_sqrt(xs[i])
+        output[i] = safe_cbrt(xs[i])
 
 Calling the kernel for an array of values ``[1.0, 2.0, 0.0]`` yields the expected outputs,
 and the gradients are finite except for the zero input:
@@ -473,7 +526,7 @@ and the gradients are finite except for the zero input:
     ys = wp.zeros_like(xs)
     
     with wp.Tape() as tape:
-        wp.launch(run_safe_sqrt, dim=len(xs), inputs=[xs], outputs=[ys])
+        wp.launch(run_safe_cbrt, dim=len(xs), inputs=[xs], outputs=[ys])
     tape.backward(grads={ys: wp.array(np.ones(len(xs)), dtype=wp.float32)})
     
     print("ys     ", ys)
@@ -482,19 +535,20 @@ and the gradients are finite except for the zero input:
 
 .. testoutput::
 
-    ys      [1.        1.4142135 0.       ]
-    xs.grad [0.5        0.35355338        inf]
+    ys      [1.        1.2599211 0.       ]
+    xs.grad [0.33333334 0.20998684        inf]
 
 It is often desired to catch nonfinite gradients in the computation graph as they may cause the entire gradient computation to be nonfinite.
-To do so, we can define a custom gradient function that replaces the adjoint function for ``safe_sqrt`` which is automatically generated by
-decorating the custom gradient code via ``@wp.func_grad(safe_sqrt)``:
+To do so, we can define a custom gradient function that replaces the adjoint function for ``safe_cbrt`` which is automatically generated by
+decorating the custom gradient code via ``@wp.func_grad(safe_cbrt)``:
 
 .. testcode::
 
-    @wp.func_grad(safe_sqrt)
-    def adj_safe_sqrt(x: float, adj_ret: float):
-        if x > 0.0:
-            wp.adjoint[x] += 1.0 / (2.0 * wp.sqrt(x)) * adj_ret
+    @wp.func_grad(safe_cbrt)
+    def adj_safe_cbrt(x: float, adj_ret: float):
+        if x != 0.0:
+            r = wp.cbrt(x)
+            wp.adjoint[x] += 1.0 / (3.0 * r * r) * adj_ret
 
 .. note:: The function signature of the custom grad code consists of the input arguments of the forward function plus the adjoint variables of the
     forward function outputs. To access and modify the partial derivatives of the input arguments, we use the ``wp.adjoint`` dictionary.
@@ -505,7 +559,7 @@ decorating the custom gradient code via ``@wp.func_grad(safe_sqrt)``:
     :hide:
 
     with wp.Tape() as tape:
-        wp.launch(run_safe_sqrt, dim=len(xs), inputs=[xs], outputs=[ys])
+        wp.launch(run_safe_cbrt, dim=len(xs), inputs=[xs], outputs=[ys])
     tape.backward(grads={ys: wp.array(np.ones(len(xs)), dtype=wp.float32)})
     
     print("ys     ", ys)
@@ -515,8 +569,8 @@ Now, the output of the above code is:
 
 .. testoutput::
 
-    ys      [1.        1.4142135 0.       ]
-    xs.grad [0.5        0.35355338 0.        ]
+    ys      [1.        1.2599211 0.       ]
+    xs.grad [0.33333334 0.20998684 0.        ]
 
 .. _custom-replay-function:
 
@@ -841,9 +895,9 @@ Usage Contexts
 Example: Using ``grad()`` in a Custom Gradient
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The following example defines a ``safe_sqrt`` function with a custom gradient that avoids
-division by zero. The custom gradient uses ``wp.grad(wp.sqrt)`` to obtain the standard
-square root gradient:
+The following example defines a ``safe_cbrt`` function with a custom gradient that avoids
+division by zero. The custom gradient uses ``wp.grad(wp.cbrt)`` to obtain the standard
+cube root gradient:
 
 .. testcode::
 
@@ -851,19 +905,19 @@ square root gradient:
     import numpy as np
 
     @wp.func
-    def safe_sqrt(x: float):
-        return wp.sqrt(x)
+    def safe_cbrt(x: float):
+        return wp.cbrt(x)
 
-    @wp.func_grad(safe_sqrt)
-    def adj_safe_sqrt(x: float, adj_ret: float):
-        # Only propagate gradient if x > 0 to avoid inf
-        if x > 0.0:
-            wp.adjoint[x] += wp.grad(wp.sqrt)(x) * adj_ret
+    @wp.func_grad(safe_cbrt)
+    def adj_safe_cbrt(x: float, adj_ret: float):
+        # Only propagate gradient if x != 0 to avoid inf
+        if x != 0.0:
+            wp.adjoint[x] += wp.grad(wp.cbrt)(x) * adj_ret
 
     @wp.kernel
-    def safe_sqrt_kernel(x: wp.array[float], y: wp.array[float]):
+    def safe_cbrt_kernel(x: wp.array[float], y: wp.array[float]):
         tid = wp.tid()
-        y[tid] = safe_sqrt(x[tid])
+        y[tid] = safe_cbrt(x[tid])
 
     N = 3
     x_np = np.arange(N, dtype=np.float32)
@@ -871,7 +925,7 @@ square root gradient:
     y = wp.zeros_like(x, requires_grad=True)
 
     with wp.Tape() as tape:
-        wp.launch(safe_sqrt_kernel, dim=N, inputs=[x, y])
+        wp.launch(safe_cbrt_kernel, dim=N, inputs=[x, y])
 
     tape.backward(grads={y: wp.ones_like(y)})
 
@@ -879,7 +933,7 @@ square root gradient:
 
 .. testoutput::
 
-    x.grad = [0.         0.5        0.35355338]
+    x.grad = [0.         0.33333334 0.20998684]
 
 This pattern is useful when you want to modify or guard the gradient computation while
 reusing the gradients of existing functions.
@@ -1540,3 +1594,9 @@ gradients:
 The pre-loop value read by the adjoint is not necessarily zero, so this failure is not always as visible as an ``inf``: the backward pass may instead
 produce zeros or finite but incorrect gradients. As a rule, return the raw accumulated values from the function and move any operation whose derivative
 depends on them to the caller.
+
+.. toctree::
+   :hidden:
+   :titlesonly:
+
+   forward_mode_jets

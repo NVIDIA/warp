@@ -190,7 +190,8 @@ def measure_ratio(domain: Domain, s: Sample) -> float:
 def element_closest_point(domain: Domain, element_index: ElementIndex, x: Any) -> Sample:
     """Compute the coordinates of the closest point to a world position within a given element.
 
-    Returns a tuple (closest point coordinates; squared distance to the closest point)
+    Returns a tuple (closest point coordinates; squared world-space distance to the closest point).
+    For side domains, the distance includes the offset normal to the side.
 
     Args:
         element_index: Index of the element to consider

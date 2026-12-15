@@ -44,6 +44,11 @@ class BasisSpace:
     moves_node_samples = False
     """Whether ``make_node_sample()`` may return another element than the one it is given."""
 
+    element_independent_weights = False
+    """Whether element weights and their gradients depend only on the reference coordinates and on the
+    node index in the element, and not on the element itself. Dispatch assembly may then tabulate them once
+    and share the table among all elements."""
+
     _dynamic_attribute_constructors: ClassVar = {
         "node_coords_in_element": lambda obj: obj.make_node_coords_in_element(),
         "node_sample": lambda obj: obj.make_node_sample(),
@@ -267,6 +272,20 @@ class ShapeBasisSpace(BasisSpace):
     def value(self) -> ShapeFunction.Value:
         """Value type of the underlying shape function."""
         return self.shape.value
+
+    @property
+    def element_independent_weights(self) -> bool:
+        # Scalar shape functions only depend on reference coordinates and node index.
+        # Vector-valued ones are multiplied by a per-element node sign.
+        # Subclasses overriding the weight functions must opt in explicitly.
+        cls = type(self)
+        return (
+            self.value == ShapeFunction.Value.Scalar
+            and cls.make_element_inner_weight is ShapeBasisSpace.make_element_inner_weight
+            and cls.make_element_inner_weight_gradient is ShapeBasisSpace.make_element_inner_weight_gradient
+            and cls.make_element_outer_weight is BasisSpace.make_element_outer_weight
+            and cls.make_element_outer_weight_gradient is BasisSpace.make_element_outer_weight_gradient
+        )
 
     @cached_property
     def name(self):

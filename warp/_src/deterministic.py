@@ -422,19 +422,6 @@ class DeterministicMeta:
             self.counter_records_per_thread[target] = 0
         self.counter_records_per_thread[target] += records_per_thread
 
-    def include(self, other: DeterministicMeta):
-        """Merge the transitive deterministic requirements of another adjoint."""
-        self.needs_context |= other.needs_context
-        self.consumed_side_effect_return = self.consumed_side_effect_return or other.consumed_side_effect_return
-        for target, count in other.scatter_records_per_thread.items():
-            self.add_scatter_target(target, records_per_thread=count)
-        for target, count in other.counter_records_per_thread.items():
-            self.add_counter_target(target, records_per_thread=count)
-        self.load_targets_seen |= other.load_targets_seen
-        self.store_targets_seen |= other.store_targets_seen
-        self.backward_store_targets_seen |= other.backward_store_targets_seen
-        self.side_effect_atomic_targets |= other.side_effect_atomic_targets
-
     @property
     def has_scatter(self):
         return len(self.scatter_targets) > 0
@@ -1342,13 +1329,6 @@ def _deterministic_call_name(node):
     return None
 
 
-def _deterministic_contains_atomic_call(node):
-    for child in ast.walk(node):
-        if isinstance(child, ast.Call) and _deterministic_call_name(child.func) in _DET_INTERCEPTABLE_ATOMICS:
-            return True
-    return False
-
-
 def _deterministic_contains_subscript_target(node):
     if isinstance(node, ast.Subscript):
         return True
@@ -1373,11 +1353,6 @@ def _deterministic_has_propagating_side_effect(tree):
                 return True
 
     return False
-
-
-def _deterministic_has_consumed_atomic(tree):
-    """Return whether codegen will treat any atomic return value as consumed."""
-    return _deterministic_has_consumed_atomic_impl(tree, adj=None, seen=None)
 
 
 def _deterministic_collect_target_names(target, names):
@@ -2782,10 +2757,9 @@ def launch_deterministic(
         capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
         capture_graph = runtime.captures.get(capture_id)
 
-    if not adjoint:
-        # Backward reductions are ordered against stores above. Gradient-only
-        # aliases, e.g. ``kernel(x, x)``, are safe because their reduction passes
-        # execute in a fixed order.
+    # A forward launch may need deterministic context for backward reductions
+    # or phase guards without having any deferred forward updates to validate.
+    if not adjoint and (active_scatter_targets or active_counter_targets):
         target_arrays = [
             (target, resolve_det_target_array(target)) for target in (*active_scatter_targets, *active_counter_targets)
         ]

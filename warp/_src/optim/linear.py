@@ -10,7 +10,9 @@ from typing import Any
 import warp as wp
 import warp.sparse as sparse
 from warp._src.context import DeviceLike
+from warp._src.logger import log_warning
 from warp._src.types import type_is_matrix, type_is_vector, type_length, type_scalar_type, type_size_in_bytes
+from warp._src.utils import _DeprecatedArgumentDefault
 
 __all__ = [
     "CG",
@@ -64,8 +66,8 @@ class LinearOperator:
 
     For performance reasons, by default the iterative linear solvers in this module will try to capture the calls
     for one or more iterations in CUDA graphs when running on a CUDA device. If the ``matvec`` function of a custom
-    :class:`LinearOperator` cannot be graph-captured, the ``use_cuda_graph=False`` parameter should be passed to the
-    solver function. On CPU, solvers only capture graphs when passed ``use_cuda_graph=True``.
+    :class:`LinearOperator` cannot be graph-captured, the ``use_graph=False`` parameter should be passed to the
+    solver function. On CPU, solvers only capture graphs when passed ``use_graph=True``.
 
     """
 
@@ -1184,9 +1186,9 @@ class TiledDot:
 def _create_tiled_dot_kernels(tile_size):
     @wp.kernel(module="unique")
     def block_dot_kernel(
-        a: wp.array2d(dtype=Any),
-        b: wp.array2d(dtype=Any),
-        partial_sums: wp.array2d(dtype=Any),
+        a: wp.array2d[Any],
+        b: wp.array2d[Any],
+        partial_sums: wp.array2d[Any],
     ):
         column, block_id, _tid_block = wp.tid()
 
@@ -1201,8 +1203,8 @@ def _create_tiled_dot_kernels(tile_size):
 
     @wp.kernel(module="unique")
     def block_sum_kernel(
-        data: wp.array2d(dtype=Any),
-        partial_sums: wp.array2d(dtype=Any),
+        data: wp.array2d[Any],
+        partial_sums: wp.array2d[Any],
     ):
         column, block_id, _tid_block = wp.tid()
         start = block_id * tile_size
@@ -1302,10 +1304,10 @@ def _create_segmented_tiled_dot_kernels(tile_size):
 
 @wp.kernel(module="unique")
 def batch_dot_kernel(
-    a: wp.array2d(dtype=Any),
-    b: wp.array2d(dtype=Any),
-    result: wp.array2d(dtype=Any),
-    batch_offsets: wp.array1d(dtype=int),
+    a: wp.array2d[Any],
+    b: wp.array2d[Any],
+    result: wp.array2d[Any],
+    batch_offsets: wp.array1d[int],
 ):
     col, batch_id, lane = wp.tid()
 
@@ -1353,6 +1355,29 @@ def _sequential_dot_kernel(
     result[col, batch_id] = total
 
 
+# Default of the deprecated ``use_cuda_graph`` alias, which tells an omitted argument apart from an explicit None
+_DEPRECATED_NONE = _DeprecatedArgumentDefault(None)
+
+
+def _resolve_use_graph(entry_point: str, use_graph: bool | None, use_cuda_graph: bool | None) -> bool | None:
+    """Return the ``use_graph`` value requested through either name, warning about the deprecated one.
+
+    Call it from a public entry point only, so the warning points at the user's call.
+    """
+    if use_cuda_graph is _DEPRECATED_NONE:
+        return use_graph
+    # An explicit use_graph=None can't be told apart from an omitted one, so use_cuda_graph's value applies
+    if use_graph is not None:
+        raise TypeError("Cannot specify both `use_graph` and `use_cuda_graph`.")
+    log_warning(
+        f"{entry_point}() argument `use_cuda_graph` is deprecated and will be removed in Warp 1.24. "
+        "Use `use_graph` instead.",
+        category=DeprecationWarning,
+        stacklevel=3,
+    )
+    return use_cuda_graph
+
+
 class LinearSolverState:
     """Pre-allocated state for a linear iterative solver.
 
@@ -1376,8 +1401,18 @@ class LinearSolverState:
         callback: function to be called every ``check_every`` iteration with the current iteration number, residual and tolerance.
         check_every: number of iterations every which to call ``callback`` and check the residual against the tolerance.
             Set to 0 to disable host-side residual checks when running during CPU or CUDA graph capture.
-        use_cuda_graph: whether to capture the solver iteration as a graph for reduced launch overhead.
+        use_graph: whether to capture the solver iteration as a graph for reduced launch overhead.
             ``None`` captures on CUDA devices only, and ``True`` also captures on CPU.
+        use_cuda_graph: Deprecated since Warp 1.20 and scheduled for removal in Warp 1.24. Pass the same value as
+            ``use_graph`` instead.
+
+    Raises:
+        TypeError: If ``use_cuda_graph`` is passed with a ``use_graph`` other than ``None``.
+
+    Attributes:
+        rhs_norm_sq: Device array of the squared right-hand-side norm of each system, in the
+            solver's scalar type. Every solve writes it while setting its tolerances, so it is
+            available for reporting relative residuals at no extra cost.
 
     Instances are not directly constructible — use the solver-specific subclasses
     :class:`~warp.optim.linear.CG`, :class:`~warp.optim.linear.CR`, :class:`~warp.optim.linear.BiCGSTAB`, and :class:`~warp.optim.linear.GMRES`, or obtain one by
@@ -1396,8 +1431,12 @@ class LinearSolverState:
         M: _Matrix | None = None,
         callback: Callable | None = None,
         check_every: int = 10,
-        use_cuda_graph: bool | None = None,
+        use_graph: bool | None = None,
+        *,
+        use_cuda_graph: bool | None = _DEPRECATED_NONE,
     ):
+        use_graph = _resolve_use_graph(type(self).__name__, use_graph, use_cuda_graph)
+
         self._A = aslinearoperator(A)
         self._M = aslinearoperator(M)
         self._b = b
@@ -1408,7 +1447,7 @@ class LinearSolverState:
         self._check_every = check_every
 
         self._device = self._A.device
-        self._use_cuda_graph = self._device.is_cuda if use_cuda_graph is None else bool(use_cuda_graph)
+        self._use_graph = self._device.is_cuda if use_graph is None else bool(use_graph)
         self._scalar_type = self._A.scalar_type
         self._batch_count = self._A.batch_count
         self._dofs_per_entry = _dofs_per_entry(b.dtype)
@@ -1418,6 +1457,7 @@ class LinearSolverState:
         self._maxiter = int(maxiter)
 
         self._cur_iter_and_condition = wp.empty((2,), dtype=int, device=self._device)
+        self.rhs_norm_sq = wp.zeros(self._batch_count, dtype=self._scalar_type, device=self._device)
         self._allocate()
 
     def _allocate(self):
@@ -1502,10 +1542,13 @@ class _RestartableLinearSolverState(LinearSolverState):
         M: _Matrix | None = None,
         callback: Callable | None = None,
         check_every: int = 10,
-        use_cuda_graph: bool | None = None,
+        use_graph: bool | None = None,
         *,
         restart: int | None = None,
+        use_cuda_graph: bool | None = _DEPRECATED_NONE,
     ):
+        use_graph = _resolve_use_graph(type(self).__name__, use_graph, use_cuda_graph)
+
         if restart is not None:
             if isinstance(restart, bool):
                 raise TypeError("restart must be an integer or None")
@@ -1527,7 +1570,7 @@ class _RestartableLinearSolverState(LinearSolverState):
             M=M,
             callback=callback,
             check_every=check_every,
-            use_cuda_graph=use_cuda_graph,
+            use_graph=use_graph,
         )
 
     def _configure_restart(self):
@@ -1606,7 +1649,7 @@ class CG(_RestartableLinearSolverState):
         z.zero_()
 
         # Initialize tolerance from right-hand-side norm
-        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq)
+        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq, self.rhs_norm_sq)
         # Initialize residual
         A.matvec(x, b, r, alpha=-1.0, beta=1.0)
 
@@ -1674,7 +1717,7 @@ class CG(_RestartableLinearSolverState):
             atol_sq=atol_sq,
             callback=self._callback,
             check_every=self._check_every,
-            use_cuda_graph=self._use_cuda_graph,
+            use_graph=self._use_graph,
             cycle_size=cycle_size,
         )
 
@@ -1689,10 +1732,11 @@ def cg(
     M: _Matrix | None = None,
     callback: Callable | None = None,
     check_every=10,
-    use_cuda_graph: bool | None = None,
+    use_graph: bool | None = None,
     run: bool = True,
     *,
     restart: int | None = None,
+    use_cuda_graph: bool | None = _DEPRECATED_NONE,
 ) -> tuple[int, float, float] | tuple[wp.array, wp.array, wp.array] | CG:
     """Compute an approximate solution to a symmetric, positive-definite linear system
     using the Conjugate Gradient algorithm.
@@ -1715,10 +1759,10 @@ def cg(
         check_every: number of iterations every which to call `callback`, check the residual against the tolerance and possibility terminate the algorithm.
             Setting ``check_every`` to 0 disables host-side residual checks, allowing CPU and CUDA graph capture.
             Running during graph capture requires ``check_every=0``.
-            On CPU, the solver stops once converged. On CUDA with ``use_cuda_graph`` and conditional graph support, it also
+            On CPU, the solver stops once converged. On CUDA with ``use_graph`` and conditional graph support, it also
             stops once converged. Otherwise, it runs whole cycles until the iteration count reaches ``maxiter``, which
             restarted solvers can exceed by less than one cycle.
-        use_cuda_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
+        use_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
             ``None`` captures on CUDA devices only. ``True`` also captures on CPU, using experimental CPU graph capture.
             With ``check_every=0``, a captured solve stops once converged; on CUDA, this needs conditional graph support.
             CPU capture is process-wide, so don't run captured CPU solves from several threads at once.
@@ -1732,6 +1776,8 @@ def cg(
             ``b - A x`` and resets the search direction, limiting drift between the recursively updated
             residual and the true residual. Convergence checks and callbacks occur only at restart-cycle
             boundaries. The default ``None`` preserves standard recursive CG.
+        use_cuda_graph: Deprecated since Warp 1.20 and scheduled for removal in Warp 1.24. Pass the same value as
+            ``use_graph`` instead.
 
     Returns:
         If ``run`` is ``True`` and ``check_every`` > 0: Tuple (final_iteration, residual_norm, absolute_tolerance)
@@ -1750,12 +1796,14 @@ def cg(
         If ``run`` is ``False``: a :class:`~warp.optim.linear.CG` functor with all temporary buffers pre-allocated.
 
     Raises:
-        TypeError: If ``restart`` is not an integer or ``None``.
+        TypeError: If ``restart`` is not an integer or ``None``, or if ``use_cuda_graph`` is passed with a
+            ``use_graph`` other than ``None``.
         ValueError: If a specified ``restart`` is not positive.
         RuntimeError: If ``run`` is ``True`` during graph capture with ``check_every`` > 0.
 
     If both `tol` and `atol` are provided, the absolute tolerance used as the termination criterion for the residual norm is ``max(atol, tol * norm(b))``.
     """
+    use_graph = _resolve_use_graph("cg", use_graph, use_cuda_graph)
     state = CG(
         A,
         b,
@@ -1766,7 +1814,7 @@ def cg(
         M=M,
         callback=callback,
         check_every=check_every,
-        use_cuda_graph=use_cuda_graph,
+        use_graph=use_graph,
         restart=restart,
     )
     if run:
@@ -1844,7 +1892,7 @@ class CR(_RestartableLinearSolverState):
         zAz_old, atol_sq = self._residuals[0], self._residuals[1]
 
         # Initialize tolerance from right-hand-side norm
-        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq)
+        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq, self.rhs_norm_sq)
         # Initialize residual
         A.matvec(x, b, r, alpha=-1.0, beta=1.0)
 
@@ -1934,7 +1982,7 @@ class CR(_RestartableLinearSolverState):
             atol_sq=atol_sq,
             callback=self._callback,
             check_every=self._check_every,
-            use_cuda_graph=self._use_cuda_graph,
+            use_graph=self._use_graph,
         )
 
 
@@ -1948,10 +1996,11 @@ def cr(
     M: _Matrix | None = None,
     callback: Callable | None = None,
     check_every=10,
-    use_cuda_graph: bool | None = None,
+    use_graph: bool | None = None,
     run: bool = True,
     *,
     restart: int | None = None,
+    use_cuda_graph: bool | None = _DEPRECATED_NONE,
 ) -> tuple[int, float, float] | tuple[wp.array, wp.array, wp.array] | CR:
     """Compute an approximate solution to a symmetric, positive-definite linear system
     using the Conjugate Residual algorithm.
@@ -1974,10 +2023,10 @@ def cr(
         check_every: number of iterations every which to call `callback`, check the residual against the tolerance and possibility terminate the algorithm.
             Setting ``check_every`` to 0 disables host-side residual checks, allowing CPU and CUDA graph capture.
             Running during graph capture requires ``check_every=0``.
-            On CPU, the solver stops once converged. On CUDA with ``use_cuda_graph`` and conditional graph support, it also
+            On CPU, the solver stops once converged. On CUDA with ``use_graph`` and conditional graph support, it also
             stops once converged. Otherwise, it runs whole cycles until the iteration count reaches ``maxiter``, which
             restarted solvers can exceed by less than one cycle.
-        use_cuda_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
+        use_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
             ``None`` captures on CUDA devices only. ``True`` also captures on CPU, using experimental CPU graph capture.
             With ``check_every=0``, a captured solve stops once converged; on CUDA, this needs conditional graph support.
             CPU capture is process-wide, so don't run captured CPU solves from several threads at once.
@@ -1991,6 +2040,8 @@ def cr(
             ``b - A x`` and resets the search direction, limiting drift between the recursively updated
             residual and the true residual. Convergence checks and callbacks occur only at restart-cycle
             boundaries. The default ``None`` preserves standard recursive CR.
+        use_cuda_graph: Deprecated since Warp 1.20 and scheduled for removal in Warp 1.24. Pass the same value as
+            ``use_graph`` instead.
 
     Returns:
         If ``run`` is ``True`` and ``check_every`` > 0: Tuple (final_iteration, residual_norm, absolute_tolerance)
@@ -2009,12 +2060,14 @@ def cr(
         If ``run`` is ``False``: a :class:`~warp.optim.linear.CR` functor with all temporary buffers pre-allocated.
 
     Raises:
-        TypeError: If ``restart`` is not an integer or ``None``.
+        TypeError: If ``restart`` is not an integer or ``None``, or if ``use_cuda_graph`` is passed with a
+            ``use_graph`` other than ``None``.
         ValueError: If a specified ``restart`` is not positive.
         RuntimeError: If ``run`` is ``True`` during graph capture with ``check_every`` > 0.
 
     If both `tol` and `atol` are provided, the absolute tolerance used as the termination criterion for the residual norm is ``max(atol, tol * norm(b))``.
     """
+    use_graph = _resolve_use_graph("cr", use_graph, use_cuda_graph)
     state = CR(
         A,
         b,
@@ -2025,7 +2078,7 @@ def cr(
         M=M,
         callback=callback,
         check_every=check_every,
-        use_cuda_graph=use_cuda_graph,
+        use_graph=use_graph,
         restart=restart,
     )
     if run:
@@ -2057,9 +2110,13 @@ class BiCGSTAB(LinearSolverState):
         M: _Matrix | None = None,
         callback: Callable | None = None,
         check_every: int = 10,
-        use_cuda_graph: bool | None = None,
+        use_graph: bool | None = None,
         is_left_preconditioner: bool = False,
+        *,
+        use_cuda_graph: bool | None = _DEPRECATED_NONE,
     ):
+        use_graph = _resolve_use_graph(type(self).__name__, use_graph, use_cuda_graph)
+
         self._is_left_preconditioner = is_left_preconditioner
         super().__init__(
             A,
@@ -2071,7 +2128,7 @@ class BiCGSTAB(LinearSolverState):
             M=M,
             callback=callback,
             check_every=check_every,
-            use_cuda_graph=use_cuda_graph,
+            use_graph=use_graph,
         )
 
     def _allocate(self):
@@ -2145,7 +2202,7 @@ class BiCGSTAB(LinearSolverState):
         atol_sq = self._atol_sq
 
         # Initialize tolerance from right-hand-side norm
-        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq)
+        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq, self.rhs_norm_sq)
         # Initialize residual
         A.matvec(x, b, r, alpha=-1.0, beta=1.0)
         tiled_dot.compute(r, r, col_offset=0)
@@ -2229,7 +2286,7 @@ class BiCGSTAB(LinearSolverState):
             atol_sq=atol_sq,
             callback=self._callback,
             check_every=self._check_every,
-            use_cuda_graph=self._use_cuda_graph,
+            use_graph=self._use_graph,
         )
 
 
@@ -2243,9 +2300,11 @@ def bicgstab(
     M: _Matrix | None = None,
     callback: Callable | None = None,
     check_every=10,
-    use_cuda_graph: bool | None = None,
+    use_graph: bool | None = None,
     is_left_preconditioner=False,
     run: bool = True,
+    *,
+    use_cuda_graph: bool | None = _DEPRECATED_NONE,
 ):
     """Compute an approximate solution to a linear system using the Biconjugate Gradient Stabilized method (BiCGSTAB).
 
@@ -2265,10 +2324,10 @@ def bicgstab(
         check_every: number of iterations every which to call `callback`, check the residual against the tolerance and possibility terminate the algorithm.
             Setting ``check_every`` to 0 disables host-side residual checks, allowing CPU and CUDA graph capture.
             Running during graph capture requires ``check_every=0``.
-            On CPU, the solver stops once converged. On CUDA with ``use_cuda_graph`` and conditional graph support, it also
+            On CPU, the solver stops once converged. On CUDA with ``use_graph`` and conditional graph support, it also
             stops once converged. Otherwise, it runs whole cycles until the iteration count reaches ``maxiter``, which
             restarted solvers can exceed by less than one cycle.
-        use_cuda_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
+        use_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
             ``None`` captures on CUDA devices only. ``True`` also captures on CPU, using experimental CPU graph capture.
             With ``check_every=0``, a captured solve stops once converged; on CUDA, this needs conditional graph support.
             CPU capture is process-wide, so don't run captured CPU solves from several threads at once.
@@ -2280,6 +2339,8 @@ def bicgstab(
             and batch layout. For batched :class:`LinearOperator` inputs, replacement operators must use the same
             ``batch_offsets`` array and ``max_batch_length`` value. Whether ``M`` was provided at construction
             must match subsequent calls.
+        use_cuda_graph: Deprecated since Warp 1.20 and scheduled for removal in Warp 1.24. Pass the same value as
+            ``use_graph`` instead.
 
     Returns:
         If ``run`` is ``True`` and ``check_every`` > 0: Tuple (final_iteration, residual_norm, absolute_tolerance)
@@ -2295,10 +2356,12 @@ def bicgstab(
         If ``run`` is ``False``: a :class:`~warp.optim.linear.BiCGSTAB` functor with all temporary buffers pre-allocated.
 
     Raises:
+        TypeError: If ``use_cuda_graph`` is passed with a ``use_graph`` other than ``None``.
         RuntimeError: If ``run`` is ``True`` during graph capture with ``check_every`` > 0.
 
     If both `tol` and `atol` are provided, the absolute tolerance used as the termination criterion for the residual norm is ``max(atol, tol * norm(b))``.
     """
+    use_graph = _resolve_use_graph("bicgstab", use_graph, use_cuda_graph)
     state = BiCGSTAB(
         A,
         b,
@@ -2309,7 +2372,7 @@ def bicgstab(
         M=M,
         callback=callback,
         check_every=check_every,
-        use_cuda_graph=use_cuda_graph,
+        use_graph=use_graph,
         is_left_preconditioner=is_left_preconditioner,
     )
     if run:
@@ -2344,9 +2407,13 @@ class GMRES(LinearSolverState):
         M: _Matrix | None = None,
         callback: Callable | None = None,
         check_every: int = 31,
-        use_cuda_graph: bool | None = None,
+        use_graph: bool | None = None,
         is_left_preconditioner: bool = False,
+        *,
+        use_cuda_graph: bool | None = _DEPRECATED_NONE,
     ):
+        use_graph = _resolve_use_graph(type(self).__name__, use_graph, use_cuda_graph)
+
         self._restart = restart
         self._is_left_preconditioner = is_left_preconditioner
         super().__init__(
@@ -2359,7 +2426,7 @@ class GMRES(LinearSolverState):
             M=M,
             callback=callback,
             check_every=check_every,
-            use_cuda_graph=use_cuda_graph,
+            use_graph=use_graph,
         )
 
     def _allocate(self):
@@ -2480,7 +2547,7 @@ class GMRES(LinearSolverState):
         copy_hessenberg_col = self._copy_hessenberg_col
 
         # Initialize tolerance from right-hand-side norm
-        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq)
+        _initialize_absolute_tolerance(b, self._tol, self._atol, tiled_dot, atol_sq, self.rhs_norm_sq)
         # Initialize residual
         A.matvec(x, b, r, alpha=-1.0, beta=1.0)
         tiled_dot.compute(r, r, col_offset=0)
@@ -2578,7 +2645,7 @@ class GMRES(LinearSolverState):
             atol_sq=atol_sq,
             callback=self._callback,
             check_every=self._check_every,
-            use_cuda_graph=self._use_cuda_graph,
+            use_graph=self._use_graph,
         )
 
 
@@ -2593,9 +2660,11 @@ def gmres(
     M: _Matrix | None = None,
     callback: Callable | None = None,
     check_every=31,
-    use_cuda_graph: bool | None = None,
+    use_graph: bool | None = None,
     is_left_preconditioner=False,
     run: bool = True,
+    *,
+    use_cuda_graph: bool | None = _DEPRECATED_NONE,
 ):
     """Compute an approximate solution to a linear system using the restarted Generalized Minimum Residual method (GMRES[k]).
 
@@ -2617,10 +2686,10 @@ def gmres(
         check_every: number of iterations every which to call `callback`, check the residual against the tolerance and possibility terminate the algorithm.
             Setting ``check_every`` to 0 disables host-side residual checks, allowing CPU and CUDA graph capture.
             Running during graph capture requires ``check_every=0``.
-            On CPU, the solver stops once converged. On CUDA with ``use_cuda_graph`` and conditional graph support, it also
+            On CPU, the solver stops once converged. On CUDA with ``use_graph`` and conditional graph support, it also
             stops once converged. Otherwise, it runs whole cycles until the iteration count reaches ``maxiter``, which
             restarted solvers can exceed by less than one cycle.
-        use_cuda_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
+        use_graph: Whether to capture the solver iterations in a graph and replay it, reducing launch overhead.
             ``None`` captures on CUDA devices only. ``True`` also captures on CPU, using experimental CPU graph capture.
             With ``check_every=0``, a captured solve stops once converged; on CUDA, this needs conditional graph support.
             CPU capture is process-wide, so don't run captured CPU solves from several threads at once.
@@ -2631,6 +2700,8 @@ def gmres(
             reallocating temporary buffers when replacement operands match the construction-time shape, dtype, device,
             and batch layout. For batched :class:`LinearOperator` inputs, replacement operators must use the same
             ``batch_offsets`` array and ``max_batch_length`` value.
+        use_cuda_graph: Deprecated since Warp 1.20 and scheduled for removal in Warp 1.24. Pass the same value as
+            ``use_graph`` instead.
 
     Returns:
         If ``run`` is ``True`` and ``check_every`` > 0: Tuple (final_iteration, residual_norm, absolute_tolerance)
@@ -2646,10 +2717,12 @@ def gmres(
         If ``run`` is ``False``: a :class:`~warp.optim.linear.GMRES` functor with all temporary buffers pre-allocated.
 
     Raises:
+        TypeError: If ``use_cuda_graph`` is passed with a ``use_graph`` other than ``None``.
         RuntimeError: If ``run`` is ``True`` during graph capture with ``check_every`` > 0.
 
     If both `tol` and `atol` are provided, the absolute tolerance used as the termination criterion for the residual norm is ``max(atol, tol * norm(b))``.
     """
+    use_graph = _resolve_use_graph("gmres", use_graph, use_cuda_graph)
     state = GMRES(
         A,
         b,
@@ -2661,7 +2734,7 @@ def gmres(
         M=M,
         callback=callback,
         check_every=check_every,
-        use_cuda_graph=use_cuda_graph,
+        use_graph=use_graph,
         is_left_preconditioner=is_left_preconditioner,
     )
     if run:
@@ -2708,7 +2781,7 @@ def _get_tolerances(dtype, tol, atol):
 
 
 @wp.func
-def _find_batch(dof: int, batch_offsets: wp.array(dtype=int)) -> int:
+def _find_batch(dof: int, batch_offsets: wp.array[int]) -> int:
     """Binary search for the batch containing ``dof`` in ``batch_offsets``."""
 
     if not batch_offsets:
@@ -2719,7 +2792,7 @@ def _find_batch(dof: int, batch_offsets: wp.array(dtype=int)) -> int:
 
 
 @wp.func
-def _find_entry_batch(entry: int, batch_offsets: wp.array(dtype=int), dofs_per_entry: int) -> int:
+def _find_entry_batch(entry: int, batch_offsets: wp.array[int], dofs_per_entry: int) -> int:
     return _find_batch(entry * dofs_per_entry, batch_offsets)
 
 
@@ -2727,12 +2800,14 @@ def _find_entry_batch(entry: int, batch_offsets: wp.array(dtype=int), dofs_per_e
 def _initialize_tolerance(
     rtol: Any,
     atol: Any,
-    r_norm_sq: wp.array(dtype=Any),
-    atol_sq: wp.array(dtype=Any),
+    r_norm_sq: wp.array[Any],
+    atol_sq: wp.array[Any],
+    rhs_norm_sq: wp.array[Any],
 ):
     i = wp.tid()
     a = wp.max(rtol * wp.sqrt(r_norm_sq[i]), atol)
     atol_sq[i] = a * a
+    rhs_norm_sq[i] = r_norm_sq[i]
 
 
 def _initialize_absolute_tolerance(
@@ -2741,6 +2816,7 @@ def _initialize_absolute_tolerance(
     atol: float,
     tiled_dot: TiledDot,
     atol_sq: wp.array,
+    rhs_norm_sq: wp.array,
 ):
     scalar_type = atol_sq.dtype
     batch_count = atol_sq.shape[0]
@@ -2754,7 +2830,7 @@ def _initialize_absolute_tolerance(
         kernel=_initialize_tolerance,
         dim=batch_count,
         device=b.device,
-        inputs=[scalar_type(rtol), scalar_type(atol), b_norm_sq, atol_sq],
+        inputs=[scalar_type(rtol), scalar_type(atol), b_norm_sq, atol_sq, rhs_norm_sq],
     )
 
 
@@ -2764,10 +2840,10 @@ def _create_update_condition_kernel(batch_count: int, tile_size: int):
     def _update_condition(
         maxiter: int,
         cycle_size: int,
-        cur_iter: wp.array(dtype=int),
-        r_norm_sq: wp.array(dtype=Any),
-        atol_sq: wp.array(dtype=Any),
-        condition: wp.array(dtype=int),
+        cur_iter: wp.array[int],
+        r_norm_sq: wp.array[Any],
+        atol_sq: wp.array[Any],
+        condition: wp.array[int],
     ):
         _, lane = wp.tid()
 
@@ -2796,7 +2872,7 @@ def _run_capturable_loop(
     atol_sq: wp.array,
     callback: Callable | None,
     check_every: int,
-    use_cuda_graph: bool,
+    use_graph: bool,
     cycle_size: int = 1,
 ):
     device = atol_sq.device
@@ -2804,7 +2880,7 @@ def _run_capturable_loop(
 
     if check_every > 0:
         return _run_solver_loop(
-            do_cycle, cycle_size, r_norm_sq, maxiter, atol_sq, callback, check_every, use_cuda_graph, device
+            do_cycle, cycle_size, r_norm_sq, maxiter, atol_sq, callback, check_every, use_graph, device
         )
 
     cur_iter_and_condition.fill_(-cycle_size)
@@ -2843,7 +2919,7 @@ def _run_capturable_loop(
         if callback_launch is not None:
             callback_launch.launch()
 
-    if use_cuda_graph:
+    if use_graph:
         if device.is_capturing:
             wp.capture_while(condition, do_cycle_with_condition)
         else:
@@ -2871,7 +2947,7 @@ def _run_solver_loop(
     atol_sq: wp.array,
     callback: Callable,
     check_every: int,
-    use_cuda_graph: bool,
+    use_graph: bool,
     device,
 ):
     atol_sq_host = atol_sq.numpy()
@@ -2895,7 +2971,7 @@ def _run_solver_loop(
 
     while True:
         # Do not do graph capture at first iteration -- modules may not be loaded yet
-        if use_cuda_graph and cur_iter > 0:
+        if use_graph and cur_iter > 0:
             if graph is None:
                 with wp.ScopedCapture(device=device, force_module_load=False) as capture:
                     do_cycle()
@@ -2929,10 +3005,10 @@ def _run_solver_loop(
 
 @wp.kernel(module="unique")
 def _dense_mv_kernel(
-    A: wp.array2d(dtype=Any),
-    x: wp.array1d(dtype=Any),
-    y: wp.array1d(dtype=Any),
-    z: wp.array1d(dtype=Any),
+    A: wp.array2d[Any],
+    x: wp.array1d[Any],
+    y: wp.array1d[Any],
+    z: wp.array1d[Any],
     alpha: Any,
     beta: Any,
 ):
@@ -2954,10 +3030,10 @@ def _dense_mv_kernel(
 
 @wp.kernel(module="unique")
 def _diag_mv_kernel(
-    A: wp.array(dtype=Any),
-    x: wp.array(dtype=Any),
-    y: wp.array(dtype=Any),
-    z: wp.array(dtype=Any),
+    A: wp.array[Any],
+    x: wp.array[Any],
+    y: wp.array[Any],
+    z: wp.array[Any],
     alpha: Any,
     beta: Any,
 ):
@@ -2980,8 +3056,8 @@ def _inverse_diag_coefficient(coeff: Any, use_abs: wp.bool):
 
 @wp.kernel(module="unique")
 def _extract_inverse_diagonal_blocked(
-    diag_block: wp.array(dtype=Any),
-    inv_diag: wp.array(dtype=Any),
+    diag_block: wp.array[Any],
+    inv_diag: wp.array[Any],
     use_abs: int,
 ):
     i = wp.tid()
@@ -2995,8 +3071,8 @@ def _extract_inverse_diagonal_blocked(
 
 @wp.kernel(module="unique")
 def _extract_inverse_diagonal_scalar(
-    diag_array: wp.array(dtype=Any),
-    inv_diag: wp.array(dtype=Any),
+    diag_array: wp.array[Any],
+    inv_diag: wp.array[Any],
     use_abs: int,
 ):
     i = wp.tid()
@@ -3005,8 +3081,8 @@ def _extract_inverse_diagonal_scalar(
 
 @wp.kernel(module="unique")
 def _extract_inverse_diagonal_dense(
-    dense_matrix: wp.array2d(dtype=Any),
-    inv_diag: wp.array(dtype=Any),
+    dense_matrix: wp.array2d[Any],
+    inv_diag: wp.array[Any],
     use_abs: int,
 ):
     i = wp.tid()
@@ -3015,15 +3091,15 @@ def _extract_inverse_diagonal_dense(
 
 @wp.kernel
 def _cg_kernel_1(
-    tol: wp.array(dtype=Any),
-    resid: wp.array(dtype=Any),
-    rz_old: wp.array(dtype=Any),
-    p_Ap: wp.array(dtype=Any),
-    x: wp.array(dtype=Any),
-    r: wp.array(dtype=Any),
-    p: wp.array(dtype=Any),
-    Ap: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    tol: wp.array[Any],
+    resid: wp.array[Any],
+    rz_old: wp.array[Any],
+    p_Ap: wp.array[Any],
+    x: wp.array[Any],
+    r: wp.array[Any],
+    p: wp.array[Any],
+    Ap: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     i = wp.tid()
@@ -3038,13 +3114,13 @@ def _cg_kernel_1(
 
 @wp.kernel
 def _cg_kernel_2(
-    tol: wp.array(dtype=Any),
-    resid_new: wp.array(dtype=Any),
-    rz_old: wp.array(dtype=Any),
-    rz_new: wp.array(dtype=Any),
-    z: wp.array(dtype=Any),
-    p: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    tol: wp.array[Any],
+    resid_new: wp.array[Any],
+    rz_old: wp.array[Any],
+    rz_new: wp.array[Any],
+    z: wp.array[Any],
+    p: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     #    p = r + (rz_new / rz_old) * p;
@@ -3059,17 +3135,17 @@ def _cg_kernel_2(
 
 @wp.kernel
 def _cr_kernel_1(
-    tol: wp.array(dtype=Any),
-    resid: wp.array(dtype=Any),
-    zAz_old: wp.array(dtype=Any),
-    y_Ap: wp.array(dtype=Any),
-    x: wp.array(dtype=Any),
-    r: wp.array(dtype=Any),
-    z: wp.array(dtype=Any),
-    p: wp.array(dtype=Any),
-    Ap: wp.array(dtype=Any),
-    y: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    tol: wp.array[Any],
+    resid: wp.array[Any],
+    zAz_old: wp.array[Any],
+    y_Ap: wp.array[Any],
+    x: wp.array[Any],
+    r: wp.array[Any],
+    z: wp.array[Any],
+    p: wp.array[Any],
+    Ap: wp.array[Any],
+    y: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     i = wp.tid()
@@ -3087,15 +3163,15 @@ def _cr_kernel_1(
 
 @wp.kernel
 def _cr_kernel_2(
-    tol: wp.array(dtype=Any),
-    resid: wp.array(dtype=Any),
-    zAz_old: wp.array(dtype=Any),
-    zAz_new: wp.array(dtype=Any),
-    z: wp.array(dtype=Any),
-    p: wp.array(dtype=Any),
-    Az: wp.array(dtype=Any),
-    Ap: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    tol: wp.array[Any],
+    resid: wp.array[Any],
+    zAz_old: wp.array[Any],
+    zAz_new: wp.array[Any],
+    z: wp.array[Any],
+    p: wp.array[Any],
+    Az: wp.array[Any],
+    Ap: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     #    p = r + (rz_new / rz_old) * p;
@@ -3113,15 +3189,15 @@ def _cr_kernel_2(
 
 @wp.kernel
 def _bicgstab_kernel_1(
-    tol: wp.array(dtype=Any),
-    resid: wp.array(dtype=Any),
-    rho_old: wp.array(dtype=Any),
-    r0v: wp.array(dtype=Any),
-    x: wp.array(dtype=Any),
-    r: wp.array(dtype=Any),
-    y: wp.array(dtype=Any),
-    v: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    tol: wp.array[Any],
+    resid: wp.array[Any],
+    rho_old: wp.array[Any],
+    r0v: wp.array[Any],
+    x: wp.array[Any],
+    r: wp.array[Any],
+    y: wp.array[Any],
+    v: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     i = wp.tid()
@@ -3136,15 +3212,15 @@ def _bicgstab_kernel_1(
 
 @wp.kernel
 def _bicgstab_kernel_2(
-    tol: wp.array(dtype=Any),
-    resid: wp.array(dtype=Any),
-    st: wp.array(dtype=Any),
-    tt: wp.array(dtype=Any),
-    z: wp.array(dtype=Any),
-    t: wp.array(dtype=Any),
-    x: wp.array(dtype=Any),
-    r: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    tol: wp.array[Any],
+    resid: wp.array[Any],
+    st: wp.array[Any],
+    tt: wp.array[Any],
+    z: wp.array[Any],
+    t: wp.array[Any],
+    x: wp.array[Any],
+    r: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     i = wp.tid()
@@ -3159,16 +3235,16 @@ def _bicgstab_kernel_2(
 
 @wp.kernel
 def _bicgstab_kernel_3(
-    tol: wp.array(dtype=Any),
-    resid: wp.array(dtype=Any),
-    rho_new: wp.array(dtype=Any),
-    r0v: wp.array(dtype=Any),
-    st: wp.array(dtype=Any),
-    tt: wp.array(dtype=Any),
-    p: wp.array(dtype=Any),
-    r: wp.array(dtype=Any),
-    v: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    tol: wp.array[Any],
+    resid: wp.array[Any],
+    rho_new: wp.array[Any],
+    r0v: wp.array[Any],
+    st: wp.array[Any],
+    tt: wp.array[Any],
+    p: wp.array[Any],
+    r: wp.array[Any],
+    v: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     i = wp.tid()
@@ -3185,9 +3261,9 @@ def _bicgstab_kernel_3(
 def _gmres_solve_least_squares(
     k: int,
     pivot_tolerance: float,
-    beta: wp.array(dtype=Any),
-    H: wp.array3d(dtype=Any),
-    y: wp.array2d(dtype=Any),
+    beta: wp.array[Any],
+    H: wp.array3d[Any],
+    y: wp.array2d[Any],
 ):
     # Per-batch QR-by-Givens + back-solve of H y = (beta, 0, ..., 0).
     # H is Hessenberg of shape (batch, k+1, k); one thread per batch.
@@ -3247,9 +3323,9 @@ def make_gmres_solve_least_squares_kernel_tiled(K: int):
     def gmres_solve_least_squares_tiled(
         k: int,
         pivot_tolerance: float,
-        beta: wp.array(dtype=Any),
-        H: wp.array3d(dtype=Any),
-        y: wp.array2d(dtype=Any),
+        beta: wp.array[Any],
+        H: wp.array3d[Any],
+        y: wp.array2d[Any],
     ):
         # One CUDA block per batch, tile_size threads cooperate on that batch's LS.
         # Assumes tiles of size K, and K at least as large as highest number of columns.
@@ -3329,10 +3405,10 @@ def make_gmres_solve_least_squares_kernel_tiled(K: int):
 @wp.kernel(enable_backward=False)
 def _gmres_arnoldi_axpy_kernel(
     j: int,
-    V: wp.array2d(dtype=Any),
-    w: wp.array(dtype=Any),
-    H: wp.array3d(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    V: wp.array2d[Any],
+    w: wp.array[Any],
+    H: wp.array3d[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     tid, lane = wp.tid()
@@ -3353,11 +3429,11 @@ def _gmres_arnoldi_axpy_kernel(
 
 @wp.kernel(enable_backward=False)
 def _gmres_arnoldi_normalize_kernel(
-    x: wp.array(dtype=Any),
-    y: wp.array(dtype=Any),
-    alpha: wp.array(dtype=Any),
-    alpha_copy: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    x: wp.array[Any],
+    y: wp.array[Any],
+    alpha: wp.array[Any],
+    alpha_copy: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     tid = wp.tid()
@@ -3379,8 +3455,8 @@ def _gmres_arnoldi_normalize_kernel(
 @wp.kernel(enable_backward=False)
 def _gmres_copy_hessenberg_column(
     j: int,
-    src: wp.array2d(dtype=Any),
-    H: wp.array3d(dtype=Any),
+    src: wp.array2d[Any],
+    H: wp.array3d[Any],
 ):
     k, bid = wp.tid()
     if k <= j:
@@ -3391,10 +3467,10 @@ def _gmres_copy_hessenberg_column(
 def _gmres_update_x_kernel(
     k: int,
     scale: Any,
-    y: wp.array2d(dtype=Any),
-    V: wp.array2d(dtype=Any),
-    x: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    y: wp.array2d[Any],
+    V: wp.array2d[Any],
+    x: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     tid = wp.tid()
@@ -3410,9 +3486,9 @@ def _gmres_update_x_kernel(
 
 @wp.kernel(enable_backward=False)
 def _gmres_add_active_entries_kernel(
-    update: wp.array(dtype=Any),
-    x: wp.array(dtype=Any),
-    batch_offsets: wp.array(dtype=int),
+    update: wp.array[Any],
+    x: wp.array[Any],
+    batch_offsets: wp.array[int],
     dofs_per_entry: int,
 ):
     tid = wp.tid()
@@ -3426,11 +3502,11 @@ def _register_overloads():
     # Pre-register float32 and float64 overloads so the module can be AOT-compiled
     # without requiring a prior runtime launch.
     for dtype in (wp.float32, wp.float64):
-        a = wp.array(dtype=dtype)
-        a2 = wp.array2d(dtype=dtype)
-        a3 = wp.array3d(dtype=dtype)
+        a = wp.array[dtype]
+        a2 = wp.array2d[dtype]
+        a3 = wp.array3d[dtype]
 
-        wp.overload(_initialize_tolerance, [dtype, dtype, a, a])
+        wp.overload(_initialize_tolerance, [dtype, dtype, a, a, a])
         wp.overload(_cg_kernel_1, {"tol": a, "resid": a, "rz_old": a, "p_Ap": a, "x": a, "r": a, "p": a, "Ap": a})
         wp.overload(_cg_kernel_2, {"tol": a, "resid_new": a, "rz_old": a, "rz_new": a, "z": a, "p": a})
         wp.overload(

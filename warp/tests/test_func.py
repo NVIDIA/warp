@@ -341,6 +341,11 @@ def test_grad(test, device):
 
 
 @wp.func
+def scaled_by(op: wp.Function, x: float, scale: float):
+    return op(x) * scale
+
+
+@wp.func
 def safe_sqrt(x: float):
     return wp.sqrt(x)
 
@@ -376,6 +381,256 @@ def test_grad_in_func_grad(test, device):
 
 
 class TestFunc(unittest.TestCase):
+    def test_grad_handle_specialization_cache(self):
+        """Recompile a kernel when a saved wp.grad() handle receives a different function argument."""
+
+        def make_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                handle = wp.grad(scaled_by)
+                dx, ds = handle(op, 2.0, 3.0)
+                out[0] = dx
+                out[1] = ds
+
+            return evaluate
+
+        def make_unpacking_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                handle, _square_grad = wp.grad(scaled_by), wp.grad(square)
+                dx, ds = handle(op, 2.0, 3.0)
+                out[0] = dx
+                out[1] = ds
+
+            return evaluate
+
+        def make_handle_alias_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                handle = wp.grad(scaled_by)
+                first, _square_grad = handle, wp.grad(square)
+                second = first
+                dx, ds = second(op, 2.0, 3.0)
+                out[0] = dx
+                out[1] = ds
+
+            return evaluate
+
+        def make_target_alias_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                target = scaled_by
+                handle = wp.grad(target)
+                dx, ds = handle(op, 2.0, 3.0)
+                out[0] = dx
+                out[1] = ds
+
+            return evaluate
+
+        out = wp.empty(2, dtype=float, device="cpu")
+        for make in (make_kernel, make_unpacking_kernel, make_handle_alias_kernel, make_target_alias_kernel):
+            for op, expected in ((square, [12.0, 4.0]), (cube, [36.0, 8.0])):
+                with self.subTest(kernel=make.__name__, op=op.key):
+                    wp.launch(make(op), dim=1, inputs=[out], device="cpu")
+                    np.testing.assert_array_equal(out.numpy(), expected)
+
+    def test_function_alias_specialization_cache(self):
+        """Recompile a kernel when a call through a local function alias receives a different function argument."""
+
+        def make_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                target = scaled_by
+                alias = target
+                out[0] = alias(op, 2.0, 3.0)
+
+            return evaluate
+
+        out = wp.empty(1, dtype=float, device="cpu")
+        for op, expected in ((square, 12.0), (cube, 24.0)):
+            with self.subTest(op=op.key):
+                wp.launch(make_kernel(op), dim=1, inputs=[out], device="cpu")
+                np.testing.assert_array_equal(out.numpy(), [expected])
+
+    def test_captured_function_specialization_cache(self):
+        """Recompile a kernel when a captured function changes, also when the kernel names every candidate."""
+
+        def make_saved_handles_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                _grad_square = wp.grad(square)
+                _grad_cube = wp.grad(cube)
+                out[0] = scaled_by(op, 2.0, 1.0)
+
+            return evaluate
+
+        def make_function_argument_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                a = square(1.0)
+                b = cube(1.0)
+                out[0] = scaled_by(op, 2.0, 1.0) + 0.0 * (a + b)
+
+            return evaluate
+
+        def make_captured_call_kernel(op):
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                a = square(1.0)
+                b = cube(1.0)
+                out[0] = op(2.0) + 0.0 * (a + b)
+
+            return evaluate
+
+        def make_captured_handle_kernel(op):
+            handle = wp.grad(op)
+
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                a = square(1.0)
+                b = cube(1.0)
+                out[0] = handle(2.0) + 0.0 * (a + b)
+
+            return evaluate
+
+        out = wp.empty(1, dtype=float, device="cpu")
+        for make, expected_values in (
+            (make_saved_handles_kernel, (4.0, 8.0)),
+            (make_function_argument_kernel, (4.0, 8.0)),
+            (make_captured_call_kernel, (4.0, 8.0)),
+            (make_captured_handle_kernel, (4.0, 12.0)),
+        ):
+            for op, expected in zip((square, cube), expected_values, strict=True):
+                with self.subTest(kernel=make.__name__, op=op.key):
+                    wp.launch(make(op), dim=1, inputs=[out], device="cpu")
+                    np.testing.assert_array_equal(out.numpy(), [expected])
+
+    def test_captured_default_specialization_cache(self):
+        """Recompile a kernel when a default argument of a function it uses changes."""
+
+        def make_apply(op):
+            @wp.func(module="unique")
+            def apply(x: float, op: wp.Function = op):
+                return op(x)
+
+            return apply
+
+        def make_scaled(scale):
+            @wp.func(module="unique")
+            def scaled(x: float, scale: float = scale):
+                return x * scale
+
+            return scaled
+
+        def make_handle_kernel(op):
+            apply = make_apply(op)
+
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                handle = wp.grad(apply)
+                out[0] = handle(2.0)
+
+            return evaluate
+
+        def make_call_kernel(op):
+            apply = make_apply(op)
+
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                a = square(1.0)
+                b = cube(1.0)
+                out[0] = apply(2.0) + 0.0 * (a + b)
+
+            return evaluate
+
+        def make_value_kernel(scale):
+            scaled = make_scaled(scale)
+
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                out[0] = scaled(2.0)
+
+            return evaluate
+
+        out = wp.empty(1, dtype=float, device="cpu")
+        for make, defaults, expected_values in (
+            (make_handle_kernel, (square, cube), (4.0, 12.0)),
+            (make_call_kernel, (square, cube), (4.0, 8.0)),
+            (make_value_kernel, (3.0, 5.0), (6.0, 10.0)),
+        ):
+            for default, expected in zip(defaults, expected_values, strict=True):
+                with self.subTest(kernel=make.__name__, default=getattr(default, "key", default)):
+                    wp.launch(make(default), dim=1, inputs=[out], device="cpu")
+                    np.testing.assert_array_equal(out.numpy(), [expected])
+
+    def test_uncompilable_default_is_hashed_by_type(self):
+        """Hash a default that no call can compile in by its type, without calling its ``__repr__``."""
+
+        class Unprintable:
+            def __repr__(self):
+                raise RuntimeError("module hashing must not call __repr__")
+
+        def make_kernel(default):
+            @wp.func(module="unique")
+            def scaled(x: float, scale: float = default):
+                return x * scale
+
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                out[0] = scaled(2.0, 4.0)
+
+            return evaluate
+
+        first = make_kernel(Unprintable())
+        second = make_kernel(Unprintable())
+
+        # The two defaults live at different addresses, which must not reach the hash.
+        self.assertEqual(first.module.name, second.module.name)
+
+        out = wp.empty(1, dtype=float, device="cpu")
+        wp.launch(first, dim=1, inputs=[out], device="cpu")
+        np.testing.assert_array_equal(out.numpy(), [8.0])
+
+    def test_string_default_specialization_cache(self):
+        """Recompile a kernel when a string default of a function it uses changes."""
+
+        def make_kernel(first, second):
+            @wp.func(module="unique")
+            def report(x: float, a: str = first, b: str = second):
+                print(a)
+                print(b)
+                return x
+
+            @wp.kernel(enable_backward=False, module="unique")
+            def evaluate(out: wp.array[float]):
+                out[0] = report(1.0)
+
+            return evaluate
+
+        # The last two pairs differ only in where the first default ends: "bstr:" is the name of
+        # the second parameter followed by the tag that the hash gives a string default.
+        defaults = (("first", "z"), ("x", "ybstr:z"), ("xbstr:y", "z"))
+        kernels = [make_kernel(first, second) for first, second in defaults]
+
+        # A string default compiles into the caller as a literal, so the kernels differ.
+        self.assertEqual(len({kernel.module.name for kernel in kernels}), len(kernels))
+
+        if sys.platform == "win32":
+            # stdout capture is unreliable there
+            return
+
+        out = wp.empty(1, dtype=float, device="cpu")
+        for kernel, expected in zip(kernels, defaults, strict=True):
+            # load first, so that the capture holds only what the kernel prints
+            wp.load_module(kernel.module, device="cpu")
+            capture = StdOutCapture()
+            capture.begin()
+            try:
+                wp.launch(kernel, dim=1, inputs=[out], device="cpu")
+            finally:
+                printed = capture.end()
+            self.assertEqual(tuple(printed.split()), expected)
+
     def test_func_decorator_does_not_retain_caller(self):
         """Release unrelated caller objects without relying on cyclic collection."""
 

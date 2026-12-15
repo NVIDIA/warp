@@ -59,13 +59,13 @@ def read_state_position_kernel(src: wp.array[StateStruct], dst: wp.array[wp.vec3
 
 
 @wp.kernel
-def gh583_kernel(dst: wp.array[wp.vec3], src: wp.array[wp.float32]):
+def vec3_component_kernel(dst: wp.array[wp.vec3], src: wp.array[wp.float32]):
     i = wp.tid()
     dst[i].y = src[i]
 
 
 @wp.kernel
-def gh248_kernel(y: wp.array[wp.vec3], x: wp.array[wp.float32]):
+def vec3_sequential_components_kernel(y: wp.array[wp.vec3], x: wp.array[wp.float32]):
     tid = wp.tid()
     y[tid].x = x[tid] * 2.0
     y[tid].y = x[tid] * 3.0
@@ -73,7 +73,7 @@ def gh248_kernel(y: wp.array[wp.vec3], x: wp.array[wp.float32]):
 
 
 @wp.kernel
-def gh1174_kernel(y: wp.array[Scalar], x: wp.array[wp.float32]):
+def struct_scalar_field_kernel(y: wp.array[Scalar], x: wp.array[wp.float32]):
     i = wp.tid()
     y[i].a = x[i]
 
@@ -473,7 +473,7 @@ class TestCompositeComponentAdjoint(unittest.TestCase):
     pass
 
 
-def test_gh583_array_vec_component(test, device):
+def test_vec3_component_write(test, device):
     """Verify array vector component writes propagate scalar gradients."""
     n = 4
     src = wp.array(np.ones(n, dtype=np.float32), dtype=wp.float32, requires_grad=True, device=device)
@@ -481,7 +481,7 @@ def test_gh583_array_vec_component(test, device):
 
     tape = wp.Tape()
     with tape:
-        wp.launch(gh583_kernel, n, inputs=[dst, src], device=device)
+        wp.launch(vec3_component_kernel, n, inputs=[dst, src], device=device)
 
     dst.grad = wp.array(np.ones((n, 3), dtype=np.float32), dtype=wp.vec3, device=device)
     tape.backward()
@@ -489,7 +489,7 @@ def test_gh583_array_vec_component(test, device):
     assert_np_equal(src.grad.numpy(), np.ones(n, dtype=np.float32))
 
 
-def test_gh248_sequential_component_writes(test, device):
+def test_vec3_sequential_component_writes(test, device):
     """Verify sequential vector component writes propagate gradients."""
     n = 3
     x = wp.array(np.ones(n, dtype=np.float32), dtype=wp.float32, requires_grad=True, device=device)
@@ -497,7 +497,7 @@ def test_gh248_sequential_component_writes(test, device):
 
     tape = wp.Tape()
     with tape:
-        wp.launch(gh248_kernel, n, inputs=[y, x], device=device)
+        wp.launch(vec3_sequential_components_kernel, n, inputs=[y, x], device=device)
 
     y.grad = wp.array(np.ones((n, 3), dtype=np.float32), dtype=wp.vec3, device=device)
     tape.backward()
@@ -505,7 +505,7 @@ def test_gh248_sequential_component_writes(test, device):
     assert_np_equal(x.grad.numpy(), np.full(n, 9.0, dtype=np.float32))
 
 
-def test_gh1174_array_struct_field(test, device):
+def test_struct_scalar_field_write(test, device):
     """Verify array struct field writes propagate scalar gradients."""
     n = 3
     x = wp.array(np.ones(n, dtype=np.float32), dtype=wp.float32, requires_grad=True, device=device)
@@ -515,7 +515,7 @@ def test_gh1174_array_struct_field(test, device):
 
     tape = wp.Tape()
     with tape:
-        wp.launch(gh1174_kernel, n, inputs=[y, x], device=device)
+        wp.launch(struct_scalar_field_kernel, n, inputs=[y, x], device=device)
     tape.backward()
 
     assert_np_equal(x.grad.numpy(), np.ones(n, dtype=np.float32))
@@ -967,16 +967,16 @@ add_function_test(
     devices=devices,
 )
 add_function_test(
-    TestCompositeComponentAdjoint, "test_gh583_array_vec_component", test_gh583_array_vec_component, devices=devices
+    TestCompositeComponentAdjoint, "test_vec3_component_write", test_vec3_component_write, devices=devices
 )
 add_function_test(
     TestCompositeComponentAdjoint,
-    "test_gh248_sequential_component_writes",
-    test_gh248_sequential_component_writes,
+    "test_vec3_sequential_component_writes",
+    test_vec3_sequential_component_writes,
     devices=devices,
 )
 add_function_test(
-    TestCompositeComponentAdjoint, "test_gh1174_array_struct_field", test_gh1174_array_struct_field, devices=devices
+    TestCompositeComponentAdjoint, "test_struct_scalar_field_write", test_struct_scalar_field_write, devices=devices
 )
 add_function_test(TestCompositeComponentAdjoint, "test_mat33_element_write", test_mat33_element_write, devices=devices)
 add_function_test(

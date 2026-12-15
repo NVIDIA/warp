@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "error.h"
 #include "volume.h"
 
 #include <climits>
@@ -370,6 +371,22 @@ template <typename BuildT> size_t rebuildable_grid_size(const VolumeRebuildCapac
     return size_t(offset);
 }
 
+inline void report_point_count_failure(size_t num_points)
+{
+    wp::set_error_string(
+        "Warp error: Volume allocation needs between 1 and %d points, got %llu", INT_MAX, (unsigned long long)num_points
+    );
+}
+
+inline void report_grid_allocation_failure(size_t grid_size, const VolumeRebuildCapacities& capacities)
+{
+    wp::set_error_string(
+        "Warp error: Failed to allocate %llu bytes for a volume with capacity for %u leaf nodes, %u lower nodes, and "
+        "%u upper nodes",
+        (unsigned long long)grid_size, capacities.leaf_count, capacities.lower_count, capacities.upper_count
+    );
+}
+
 template <typename BuildT, typename DataT>
 DataT make_rebuild_data_base(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>* grid,
@@ -416,21 +433,19 @@ void allocate_rebuildable_grid_from_tiles(
     uint32_t* status
 );
 
+// Allocate a host grid sized for `capacities` with an empty topology. Rebuild it to set its topology. Its reserved
+// node storage stays uninitialized until a rebuild adds nodes.
 template <typename BuildT>
-void allocate_rebuildable_grid_from_tiles_host(
+void allocate_empty_rebuildable_grid_host(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>*& out_grid,
     size_t& out_grid_size,
-    const void* points,
-    size_t num_points,
-    bool points_in_world_space,
-    const int32_t* point_mask,
+    bool active_voxel_grid,
     const VolumeRebuildCapacities& capacities,
-    const BuildGridParams<BuildT>& params,
-    uint32_t* status
+    const BuildGridParams<BuildT>& params
 );
 
 template <typename BuildT>
-void rebuild_grid_from_tiles(
+bool rebuild_grid_from_tiles(
     nanovdb::Grid<nanovdb::NanoTree<BuildT>>* grid,
     size_t grid_size,
     const void* points,
@@ -467,19 +482,7 @@ void allocate_rebuildable_grid_from_active_voxels(
     uint32_t* status
 );
 
-void allocate_rebuildable_grid_from_active_voxels_host(
-    nanovdb::Grid<nanovdb::NanoTree<nanovdb::ValueOnIndex>>*& out_grid,
-    size_t& out_grid_size,
-    const void* points,
-    size_t num_points,
-    bool points_in_world_space,
-    const int32_t* point_mask,
-    const VolumeRebuildCapacities& capacities,
-    const BuildGridParams<nanovdb::ValueOnIndex>& params,
-    uint32_t* status
-);
-
-void rebuild_grid_from_active_voxels(
+bool rebuild_grid_from_active_voxels(
     nanovdb::Grid<nanovdb::NanoTree<nanovdb::ValueOnIndex>>* grid,
     size_t grid_size,
     const void* points,

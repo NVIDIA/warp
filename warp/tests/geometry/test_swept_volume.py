@@ -362,7 +362,6 @@ def test_resolution_argument(test, device):
     tr = _translation_transforms([[[0.0, 0.0, 0.0]]])
     field, _, _ = geo.swept_volume_field([mesh], tr, resolution=(16, 20, 24), device=device)
     test.assertEqual(field.shape, (16, 20, 24))
-    wp.synchronize_device(device)
 
 
 def test_voxel_size_gives_cubic_cells(test, device):
@@ -376,7 +375,6 @@ def test_voxel_size_gives_cubic_cells(test, device):
     upper = np.array([upper[0], upper[1], upper[2]])
     spacing = (upper - lower) / (np.array(field.shape) - 1)
     np.testing.assert_allclose(spacing, voxel_size, rtol=1e-5)
-    wp.synchronize_device(device)
 
 
 def test_positive_iso_is_not_clipped(test, device):
@@ -412,7 +410,6 @@ def test_explicit_domain_is_used_verbatim(test, device):
         test.assertAlmostEqual(out_upper[a], upper[a], places=5)
     # The padding requested is what separates the sphere from the boundary.
     np.testing.assert_allclose([lower[0], lower[1], lower[2]], [-0.8] * 3, atol=0.02)
-    wp.synchronize_device(device)
 
 
 def test_domain_inside_the_solid_keeps_its_sign(test, device):

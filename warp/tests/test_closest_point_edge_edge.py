@@ -53,7 +53,6 @@ def run_closest_point_edge_edge(p1_h, q1_h, p2_h, q2_h, device):
 
     closest_point_edge_edge_launch(p1, q1, p2, q2, epsilon, st0, c1, c2, device)
 
-    wp.synchronize()
     view = st0.numpy()
     return view
 

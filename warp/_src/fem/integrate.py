@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import ast
+import ctypes
 import inspect
+import math
 import textwrap
 import weakref
 from collections.abc import Callable
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import warp as wp
@@ -27,11 +30,22 @@ from warp._src.fem.field import (
     TrialField,
     make_restriction,
 )
+from warp._src.fem.field.bound import _BATCHED_DOF_INDEX, BoundField, _JetLayout
 from warp._src.fem.field.virtual import (
+    ElementDispatchPlan,
+    borrow_dispatch_basis_table,
+    borrow_dispatch_element_offsets,
+    evaluate_bilinear_dispatch_integrand,
+    launch_linear_element_dispatch,
     make_bilinear_dispatch_kernel,
-    make_linear_dispatch_kernel,
+    make_bilinear_element_dispatch_kernel,
+    make_linear_element_dispatch_kernel,
+    make_linear_node_sum_dispatch_kernel,
+    plan_element_dispatch,
+    supports_dispatch_basis_table,
 )
 from warp._src.fem.linalg import array_axpy, basis_coefficient
+from warp._src.fem.matrix_free import build_matrix_free_operator
 from warp._src.fem.operator import (
     Integrand,
     Operator,
@@ -53,6 +67,7 @@ from warp._src.fem.types import (
 from warp._src.fem.utils import type_zero_element
 from warp._src.logger import log_warning
 from warp._src.types import (
+    array_t,
     concrete_array_type,
     is_array,
     type_length,
@@ -74,6 +89,42 @@ from warp.sparse import (
 )
 
 __all__ = ["integrate", "interpolate"]
+
+
+def _normalize_differentiation_options(
+    differentiation: str | None, options: dict[str, Any] | None, *, trial_required: bool
+) -> dict[str, float] | None:
+    if differentiation is None:
+        if options is not None:
+            raise ValueError("differentiation_options requires a differentiation method")
+        return None
+
+    if differentiation in ("jets", "reverse_over_forward"):
+        if options:
+            raise ValueError(f"{differentiation} differentiation does not take options")
+        return None
+
+    if differentiation != "finite_difference":
+        raise ValueError(f"Unsupported FEM differentiation method: {differentiation!r}")
+    if not isinstance(options, dict):
+        raise TypeError("finite_difference requires a differentiation_options dictionary")
+
+    required = {"test_step", "trial_step"} if trial_required else {"test_step"}
+    allowed = {"test_step", "trial_step"}
+    missing = required - options.keys()
+    extra = options.keys() - allowed
+    if missing or extra:
+        raise ValueError(
+            f"finite_difference options require {sorted(required)}; missing={sorted(missing)}, extra={sorted(extra)}"
+        )
+
+    normalized = {}
+    for name, step in options.items():
+        if isinstance(step, bool) or not isinstance(step, (int, float)) or not math.isfinite(step) or step <= 0:
+            raise ValueError(f"{name} must be a positive finite number")
+        normalized[name] = float(step)
+    return normalized
+
 
 _BSR_CAPACITY_AUTO = "auto"
 _BSR_CAPACITY_REUSE = "reuse"
@@ -458,6 +509,8 @@ class IntegrandArguments(NamedTuple):
     sample_name: str
     test_name: str
     trial_name: str
+    test: TestField | None
+    trial: TrialField | None
 
 
 def _parse_integrand_arguments(
@@ -472,6 +525,8 @@ def _parse_integrand_arguments(
     sample_name = None
     test_name = None
     trial_name = None
+    test = None
+    trial = None
 
     argspec = integrand.argspec
     for arg, arg_type in argspec.annotations.items():
@@ -485,10 +540,23 @@ def _parse_integrand_arguments(
                 if test_name is not None:
                     raise ValueError(f"More than one test field argument: '{test_name}' and '{arg}'")
                 test_name = arg
+                test = field
             elif isinstance(field, TrialField):
                 if trial_name is not None:
                     raise ValueError(f"More than one trial field argument: '{trial_name}' and '{arg}'")
                 trial_name = arg
+                trial = field
+            elif isinstance(field, BoundField):
+                if field.test is not None:
+                    if test_name is not None:
+                        raise ValueError(f"More than one test field argument: '{test_name}' and '{arg}'")
+                    test_name = arg
+                    test = field.test
+                if field.trial is not None:
+                    if trial_name is not None:
+                        raise ValueError(f"More than one trial field argument: '{trial_name}' and '{arg}'")
+                    trial_name = arg
+                    trial = field.trial
             elif not isinstance(field, FieldLike):
                 raise ValueError(f"Passed field argument '{arg}' is not a proper Field")
 
@@ -511,7 +579,7 @@ def _parse_integrand_arguments(
         else:
             value_args[arg] = arg_type
 
-    return IntegrandArguments(field_args, value_args, domain_name, sample_name, test_name, trial_name)
+    return IntegrandArguments(field_args, value_args, domain_name, sample_name, test_name, trial_name, test, trial)
 
 
 def _check_field_compat(integrand: Integrand, arguments: IntegrandArguments, domain: GeometryDomain):
@@ -542,6 +610,59 @@ def _find_integrand_operators(integrand: Integrand, field_args: dict[str, FieldL
         IntegrandOperatorParser.apply(integrand, field_args, operator_callback=operator_callback)
 
         integrand.operators = operators
+
+
+def _check_local_directions(
+    integrand: Integrand,
+    arguments: IntegrandArguments,
+    test: LocalTestField,
+    trial: LocalTrialField | None,
+) -> tuple[int, int]:
+    """Fix the local layouts of dispatched directions and return their test and trial component counts."""
+    # Notifying the local fields again with the same operators later leaves their layouts unchanged
+    test.notify_operator_usage(integrand.operators.get(arguments.test_name, set()))
+    test_count = test.TAYLOR_DOF_COUNT * test.value_dof_count
+    trial_count = 0
+    if trial is not None:
+        trial.notify_operator_usage(integrand.operators.get(arguments.trial_name, set()))
+        trial_count = trial.TAYLOR_DOF_COUNT * trial.value_dof_count
+    if (trial_count if trial is not None else test_count) == 0:
+        raise ValueError(f"{integrand.name}: the energy does not evaluate its bound test or trial directions")
+    return test_count, trial_count
+
+
+def _make_batched_jet_layout(
+    arguments: IntegrandArguments,
+    test: LocalTestField,
+    trial: LocalTrialField | None,
+    test_count: int,
+    trial_count: int,
+) -> _JetLayout:
+    """Assign one jet direction to each local component of the dispatched test and trial fields."""
+    if trial is None:
+        return _JetLayout(width=test_count, test_offset=0, trial_offset=0, batched=True)
+    # The same local functions perturbing the same binding are a single set of directions
+    shared = arguments.test_name == arguments.trial_name and test.space == trial.space
+    width, trial_offset = (test_count, 0) if shared else (test_count + trial_count, test_count)
+    return _JetLayout(width=width, test_offset=0, trial_offset=trial_offset, shared=shared, batched=True)
+
+
+def _check_jet_operators(integrand: Integrand, field_args: dict[str, FieldLike]):
+    for name, field in field_args.items():
+        if not isinstance(field, BoundField):
+            continue
+        for op in integrand.operators.get(name, ()):
+            try:
+                pointer = op.resolver(field)
+            except (AttributeError, NotImplementedError):
+                # Not a field evaluation; leave the error, if any, to kernel generation
+                continue
+            if pointer is None:
+                raise NotImplementedError(
+                    f"{integrand.name}: operator `{op.func.__name__}` on bound field '{name}' cannot be evaluated "
+                    "as a jet. Residuals support scalar, vec2, vec3, mat22, mat33, mat23, and mat32 values; "
+                    "tangents support scalar, vec2, and vec3 values only."
+                )
 
 
 def _check_domain_operators(integrand: Integrand, domain: GeometryDomain, domain_argument_name: str, device):
@@ -706,6 +827,8 @@ class PassFieldArgsToIntegrand(ast.NodeTransformer):
                 attr=self._test_name,
                 ctx=ast.Load(),
             )
+            if isinstance(self._field_args[self._test_name], BoundField):
+                call = ast.Attribute(value=call, attr="test", ctx=ast.Load())
         elif callee == _get_trial_arg.__name__:
             # print(ast.dump(call, indent=4))
             call = ast.Attribute(
@@ -713,8 +836,360 @@ class PassFieldArgsToIntegrand(ast.NodeTransformer):
                 attr=self._trial_name,
                 ctx=ast.Load(),
             )
+            if isinstance(self._field_args[self._trial_name], BoundField):
+                call = ast.Attribute(value=call, attr="trial", ctx=ast.Load())
 
         return call
+
+
+def _set_fd_coefficients(fields, test_coeff, trial_coeff):
+    """Marker expanded into bound-field assignments during code generation."""
+    raise RuntimeError("Finite-difference coefficient marker must be expanded")
+
+
+def _fill_fd_caches(fields, domain_arg, sample, fillers):
+    """Marker expanded into bound-field current-value cache fills during code generation."""
+    raise RuntimeError("Finite-difference cache marker must be expanded")
+
+
+class _SetFiniteDifferenceCoefficients(ast.NodeTransformer):
+    def __init__(self, field_names: tuple[str, ...]):
+        self.field_names = field_names
+
+    def visit_Expr(self, node: ast.Expr):
+        call = node.value
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+            return self.generic_visit(node)
+        if call.func.id == _fill_fd_caches.__name__:
+            # fields.<name> = fillers.<name>(domain_arg, fields.<name>, sample)
+            fields, domain_arg, sample, fillers = call.args
+            return [
+                ast.Assign(
+                    targets=[ast.Attribute(value=fields, attr=name, ctx=ast.Store())],
+                    value=ast.Call(
+                        func=ast.Attribute(value=fillers, attr=name, ctx=ast.Load()),
+                        args=[domain_arg, ast.Attribute(value=fields, attr=name, ctx=ast.Load()), sample],
+                        keywords=[],
+                    ),
+                )
+                for name in self.field_names
+            ]
+        if call.func.id != _set_fd_coefficients.__name__:
+            return self.generic_visit(node)
+
+        return [
+            ast.Assign(
+                targets=[
+                    ast.Attribute(
+                        value=ast.Attribute(
+                            value=ast.Name(id="perturbed_fields", ctx=ast.Load()), attr=name, ctx=ast.Load()
+                        ),
+                        attr=coeff_name,
+                        ctx=ast.Store(),
+                    )
+                ],
+                value=coeff_value,
+            )
+            for name in self.field_names
+            for coeff_name, coeff_value in (("test_coeff", call.args[1]), ("trial_coeff", call.args[2]))
+        ]
+
+
+class _PassDifferentiatedIntegrandToKernel(PassFieldArgsToIntegrand):
+    def visit_Call(self, call: ast.Call):
+        if isinstance(call.func, ast.Name) and call.func.id == self._func_name:
+            call.args = [
+                ast.Name(id=self._sample_var_name, ctx=ast.Load()),
+                ast.Name(id=self._domain_var_name, ctx=ast.Load()),
+                ast.Name(id=self._domain_index_var_name, ctx=ast.Load()),
+                ast.Name(id=self._fields_var_name, ctx=ast.Load()),
+                ast.Name(id=self._values_var_name, ctx=ast.Load()),
+            ]
+            return call
+        return super().visit_Call(call)
+
+
+def _make_finite_difference_integrand(
+    integrand: Integrand,
+    integrand_func: wp.Function,
+    arguments: IntegrandArguments,
+    domain: GeometryDomain,
+    FieldStruct: Struct,
+    ValueStruct: Struct,
+):
+    bound_names = tuple(name for name, field in arguments.field_args.items() if isinstance(field, BoundField))
+    transformers = [
+        _SetFiniteDifferenceCoefficients(bound_names),
+        PassFieldArgsToIntegrand(
+            arg_names=integrand.argspec.args,
+            parsed_args=arguments,
+            integrand_func=integrand_func,
+            fields_var_name="perturbed_fields",
+        ),
+    ]
+    suffix = (
+        integrand.name,
+        tuple((name, field.name) for name, field in arguments.field_args.items()),
+        "finite_difference",
+        arguments.trial is not None,
+        domain.name,
+    )
+    SampleType = domain.geometry.sample_type
+    ScalarType = domain.geometry.scalar_type
+
+    # Field values are evaluated once per sample and shared by the perturbed energy evaluations
+    cache_fillers = SimpleNamespace(**{name: arguments.field_args[name].fill_cache for name in bound_names})
+
+    if arguments.trial is None:
+
+        @cache.dynamic_func(suffix=suffix, code_transformers=transformers)
+        def finite_difference_integrand(
+            sample: SampleType,
+            domain_arg: domain.ElementArg,
+            domain_index_arg: domain.ElementIndexArg,
+            fields: FieldStruct,
+            values: ValueStruct,
+        ):
+            perturbed_fields = fields
+            _fill_fd_caches(perturbed_fields, domain_arg, sample, cache_fillers)
+            _set_fd_coefficients(perturbed_fields, values._fd_test_step, ScalarType(0.0))
+            positive = integrand_func(sample, perturbed_fields, values)
+            _set_fd_coefficients(perturbed_fields, -values._fd_test_step, ScalarType(0.0))
+            negative = integrand_func(sample, perturbed_fields, values)
+            return (positive - negative) / (ScalarType(2.0) * values._fd_test_step)
+    else:
+
+        @cache.dynamic_func(suffix=suffix, code_transformers=transformers)
+        def finite_difference_integrand(
+            sample: SampleType,
+            domain_arg: domain.ElementArg,
+            domain_index_arg: domain.ElementIndexArg,
+            fields: FieldStruct,
+            values: ValueStruct,
+        ):
+            perturbed_fields = fields
+            _fill_fd_caches(perturbed_fields, domain_arg, sample, cache_fillers)
+            _set_fd_coefficients(perturbed_fields, values._fd_test_step, values._fd_trial_step)
+            pp = integrand_func(sample, perturbed_fields, values)
+            _set_fd_coefficients(perturbed_fields, values._fd_test_step, -values._fd_trial_step)
+            plus_minus = integrand_func(sample, perturbed_fields, values)
+            _set_fd_coefficients(perturbed_fields, -values._fd_test_step, values._fd_trial_step)
+            minus_plus = integrand_func(sample, perturbed_fields, values)
+            _set_fd_coefficients(perturbed_fields, -values._fd_test_step, -values._fd_trial_step)
+            nn = integrand_func(sample, perturbed_fields, values)
+            return (pp - plus_minus - minus_plus + nn) / (
+                ScalarType(4.0) * values._fd_test_step * values._fd_trial_step
+            )
+
+    return finite_difference_integrand
+
+
+class _RenameBindingPlaceholders(ast.NodeTransformer):
+    """Replace the ``_rof_test`` and ``_rof_trial`` placeholder members of a field struct by binding names."""
+
+    def __init__(self, test_name: str, trial_name: str):
+        self.names = {"_rof_test": test_name, "_rof_trial": trial_name}
+
+    def visit_Attribute(self, node: ast.Attribute):
+        self.generic_visit(node)
+        if node.attr in self.names:
+            node.attr = self.names[node.attr]
+        return node
+
+
+def _clear_array_gradients(value: ctypes.Structure) -> bool:
+    """Zero the gradient pointer of every array embedded in a ctypes struct; return whether any was set."""
+    if isinstance(value, array_t):
+        had_gradient = value.grad != 0
+        value.grad = 0
+        return had_gradient
+    cleared = False
+    for name, field_type in value._fields_:
+        if issubclass(field_type, ctypes.Structure):
+            cleared |= _clear_array_gradients(getattr(value, name))
+    return cleared
+
+
+def _without_array_gradients(value: Any) -> Any:
+    """Return a copy of a struct argument whose arrays have no gradient buffers, or ``value`` if it has none.
+
+    The reverse sweep that reverse-over-forward tangents run inside the kernel has no adjoint buffers for array
+    arguments, so Warp accumulates array adjoints into the arrays' own ``grad`` buffers. The tangent does not
+    depend on those adjoints, so the kernel gets arrays without gradients and leaves the user's gradients untouched.
+    """
+    if not isinstance(value, StructInstance):
+        return value
+    copy = value._cls()
+    copy.assign(value)
+    return copy if _clear_array_gradients(copy._ctype) else value
+
+
+def _make_reverse_over_forward_integrand(
+    integrand: Integrand,
+    integrand_func: wp.Function,
+    arguments: IntegrandArguments,
+    domain: GeometryDomain,
+    FieldStruct: Struct,
+    ValueStruct: Struct,
+    batched: bool,
+):
+    """Return a function giving the tangent of an energy at a quadrature point.
+
+    Under generic assembly, it returns the single entry for the sample's test and trial degrees of freedom,
+    differentiating in reverse w.r.t. one scalar coefficient. Under dispatch assembly (``batched``), it returns
+    the ``test_count x trial_count`` local tangent block, as described below.
+
+    For each local trial component ``j``, the energy is evaluated over width-1 jets whose derivative follows
+    that component, giving the directional derivative ``D_j(a)`` of the energy at ``current + sum_i a[i] * test_i``.
+    Differentiating ``D_j`` in reverse with :func:`wp.grad` w.r.t. the coefficients ``a``, at ``a = 0``, gives
+    column ``j`` of the tangent block for all local test components at once.
+    """
+    # Argument parsing allows a single binding with a test direction and a single one with a trial direction
+    test_binding = arguments.field_args[arguments.test_name]
+    trial_binding = arguments.field_args[arguments.trial_name]
+    SampleType = domain.geometry.sample_type
+    ScalarType = domain.geometry.scalar_type
+    rename = _RenameBindingPlaceholders(arguments.test_name, arguments.trial_name)
+
+    suffix = (
+        integrand.name,
+        tuple((name, field.name) for name, field in arguments.field_args.items()),
+        "reverse_over_forward",
+        domain.name,
+    )
+
+    @cache.dynamic_func(
+        suffix=suffix,
+        code_transformers=[
+            PassFieldArgsToIntegrand(
+                arg_names=integrand.argspec.args,
+                parsed_args=arguments,
+                integrand_func=integrand_func,
+            )
+        ],
+    )
+    def directional_derivative(
+        sample: SampleType,
+        domain_arg: domain.ElementArg,
+        domain_index_arg: domain.ElementIndexArg,
+        fields: FieldStruct,
+        values: ValueStruct,
+    ):
+        # Derivative coefficient of the width-1 energy jet: the energy's variation along the trial component
+        return integrand_func(sample, fields, values).grad[0]
+
+    if not batched:
+        # Field and direction values are gathered once per sample, outside the differentiated function
+        bound_names = tuple(name for name, field in arguments.field_args.items() if isinstance(field, BoundField))
+        cache_fillers = SimpleNamespace(**{name: arguments.field_args[name].fill_cache for name in bound_names})
+
+        @cache.dynamic_func(
+            suffix=suffix,
+            code_transformers=[_SetFiniteDifferenceCoefficients(bound_names), rename],
+        )
+        def pair_integrand(
+            sample: SampleType,
+            domain_arg: domain.ElementArg,
+            domain_index_arg: domain.ElementIndexArg,
+            fields: FieldStruct,
+            values: ValueStruct,
+        ):
+            seeded_fields = fields
+            _fill_fd_caches(seeded_fields, domain_arg, sample, cache_fillers)
+            seeded_fields._rof_test.test_coeff = ScalarType(0.0)
+            _adj_sample, _adj_domain, _adj_domain_index, adj_fields, _adj_values = wp.grad(directional_derivative)(
+                sample, domain_arg, domain_index_arg, seeded_fields, values
+            )
+            return adj_fields._rof_test.test_coeff
+
+        return pair_integrand
+
+    test_count = test_binding.test_direction_count
+    trial_count = trial_binding.trial_direction_count
+    CoefficientsType = test_binding.EvalArg.vars["a"].type
+    TangentType = cache.cached_mat_type(shape=(test_count, trial_count), dtype=ScalarType)
+
+    @cache.dynamic_func(suffix=suffix, code_transformers=[rename])
+    def reverse_over_forward_integrand(
+        sample: SampleType,
+        domain_arg: domain.ElementArg,
+        domain_index_arg: domain.ElementIndexArg,
+        fields: FieldStruct,
+        values: ValueStruct,
+    ):
+        tangent = TangentType()
+        for trial_dof in range(trial_count):
+            seeded_fields = fields
+            seeded_fields._rof_trial.trial_index = trial_dof
+            seeded_fields._rof_test.a = CoefficientsType()
+            _adj_sample, _adj_domain, _adj_domain_index, adj_fields, _adj_values = wp.grad(directional_derivative)(
+                sample, domain_arg, domain_index_arg, seeded_fields, values
+            )
+            column = adj_fields._rof_test.a
+            for test_dof in range(test_count):
+                tangent[test_dof, trial_dof] = ScalarType(column[test_dof])
+        return tangent
+
+    return reverse_over_forward_integrand
+
+
+def _make_jet_integrand(
+    integrand: Integrand,
+    integrand_func: wp.Function,
+    arguments: IntegrandArguments,
+    domain: GeometryDomain,
+    FieldStruct: Struct,
+    ValueStruct: Struct,
+    batched: bool,
+):
+    transformers = [
+        PassFieldArgsToIntegrand(
+            arg_names=integrand.argspec.args,
+            parsed_args=arguments,
+            integrand_func=integrand_func,
+        ),
+    ]
+    suffix = (
+        integrand.name,
+        tuple((name, field.name) for name, field in arguments.field_args.items()),
+        "jets",
+        arguments.trial is not None,
+        batched,
+        domain.name,
+    )
+    SampleType = domain.geometry.sample_type
+
+    # Batched integrands return every derivative; per-pair ones the single entry for the sample's directions
+    if arguments.trial is None:
+
+        @cache.dynamic_func(suffix=suffix, code_transformers=transformers)
+        def jet_integrand(
+            sample: SampleType,
+            domain_arg: domain.ElementArg,
+            domain_index_arg: domain.ElementIndexArg,
+            fields: FieldStruct,
+            values: ValueStruct,
+        ):
+            if wp.static(batched):
+                return integrand_func(sample, fields, values).grad
+            else:
+                return integrand_func(sample, fields, values).grad[0]
+    else:
+
+        @cache.dynamic_func(suffix=suffix, code_transformers=transformers)
+        def jet_integrand(
+            sample: SampleType,
+            domain_arg: domain.ElementArg,
+            domain_index_arg: domain.ElementIndexArg,
+            fields: FieldStruct,
+            values: ValueStruct,
+        ):
+            if wp.static(batched):
+                return integrand_func(sample, fields, values).hess
+            else:
+                return integrand_func(sample, fields, values).hess[0, 1]
+
+    return jet_integrand
 
 
 _INTEGRATE_CONSTANT_TILE_SIZE = 256
@@ -961,6 +1436,126 @@ def get_integrate_linear_local_kernel(
         sample = SampleType(element_index, qp_coords, qp_index, qp_weight, test_dof_index, trial_dof_index)
         val = integrand_func(sample, fields, values)
         result[qp_eval_index, taylor_dof, test_dof] = qp_weight * vol * local_scalar_type(val)
+
+    return integrate_kernel_fn
+
+
+def get_integrate_linear_batched_local_kernel(
+    integrand_func: wp.Function,
+    domain: GeometryDomain,
+    quadrature: Quadrature,
+    FieldStruct: Struct,
+    ValueStruct: Struct,
+    test: LocalTestField,
+    test_offset: int,
+):
+    """Evaluate a differentiated energy once per quadrature point and store its derivative along every local test component.
+
+    The integrand returns a vector indexed by ``test_offset + taylor_dof * value_dof_count + value_dof``.
+    """
+    SampleType = domain.geometry.sample_type
+    local_scalar_type = domain.geometry.scalar_type
+    TEST_TAYLOR_DOF_COUNT = test.TAYLOR_DOF_COUNT
+    TEST_VALUE_DOF_COUNT = test.value_dof_count
+    TEST_OFFSET = test_offset
+
+    def integrate_kernel_fn(
+        qp_arg: quadrature.Arg,
+        qp_element_index_arg: quadrature.ElementIndexArg,
+        domain_arg: domain.ElementArg,
+        domain_index_arg: domain.ElementIndexArg,
+        fields: FieldStruct,
+        values: ValueStruct,
+        result: wp.array3d(dtype=local_scalar_type),
+    ):
+        qp_eval_index = wp.tid()
+        domain_element_index, qp = quadrature.evaluation_point_element_index(qp_element_index_arg, qp_eval_index)
+
+        if domain_element_index == NULL_ELEMENT_INDEX:
+            return
+
+        element_index = domain.element_index(domain_index_arg, domain_element_index)
+        if element_index == NULL_ELEMENT_INDEX:
+            return
+
+        qp_coords = quadrature.point_coords(domain_arg, qp_arg, domain_element_index, element_index, qp)
+        qp_weight = quadrature.point_weight(domain_arg, qp_arg, domain_element_index, element_index, qp)
+        qp_index = quadrature.point_index(domain_arg, qp_arg, domain_element_index, element_index, qp)
+
+        qp_vol = qp_weight * domain.element_measure(domain_arg, make_free_sample(element_index, qp_coords))
+
+        sample = SampleType(element_index, qp_coords, qp_index, qp_weight, _BATCHED_DOF_INDEX, NULL_DOF_INDEX)
+        gradient = integrand_func(sample, fields, values)
+        for taylor_dof in range(TEST_TAYLOR_DOF_COUNT):
+            for test_dof in range(TEST_VALUE_DOF_COUNT):
+                direction = TEST_OFFSET + taylor_dof * TEST_VALUE_DOF_COUNT + test_dof
+                result[qp_eval_index, taylor_dof, test_dof] = qp_vol * local_scalar_type(gradient[direction])
+
+    return integrate_kernel_fn
+
+
+def get_integrate_bilinear_batched_local_kernel(
+    integrand_func: wp.Function,
+    domain: GeometryDomain,
+    quadrature: Quadrature,
+    FieldStruct: Struct,
+    ValueStruct: Struct,
+    test: LocalTestField,
+    trial: LocalTrialField,
+    test_offset: int,
+    trial_offset: int,
+):
+    """Evaluate a differentiated energy once per quadrature point and store its second derivatives over the local test and trial components.
+
+    The integrand returns a matrix whose rows and columns are indexed like the vector of
+    :func:`get_integrate_linear_batched_local_kernel`, from ``test_offset`` and ``trial_offset``.
+    """
+    SampleType = domain.geometry.sample_type
+    local_scalar_type = domain.geometry.scalar_type
+    TEST_TAYLOR_DOF_COUNT = test.TAYLOR_DOF_COUNT
+    TEST_VALUE_DOF_COUNT = test.value_dof_count
+    TRIAL_TAYLOR_DOF_COUNT = trial.TAYLOR_DOF_COUNT
+    TRIAL_VALUE_DOF_COUNT = trial.value_dof_count
+    TEST_OFFSET = test_offset
+    TRIAL_OFFSET = trial_offset
+
+    def integrate_kernel_fn(
+        qp_arg: quadrature.Arg,
+        qp_element_index_arg: quadrature.ElementIndexArg,
+        domain_arg: domain.ElementArg,
+        domain_index_arg: domain.ElementIndexArg,
+        fields: FieldStruct,
+        values: ValueStruct,
+        result: wp.array4d(dtype=local_scalar_type),
+    ):
+        qp_eval_index = wp.tid()
+        domain_element_index, qp = quadrature.evaluation_point_element_index(qp_element_index_arg, qp_eval_index)
+
+        if domain_element_index == NULL_ELEMENT_INDEX:
+            return
+
+        element_index = domain.element_index(domain_index_arg, domain_element_index)
+        if element_index == NULL_ELEMENT_INDEX:
+            return
+
+        qp_coords = quadrature.point_coords(domain_arg, qp_arg, domain_element_index, element_index, qp)
+        qp_weight = quadrature.point_weight(domain_arg, qp_arg, domain_element_index, element_index, qp)
+        qp_index = quadrature.point_index(domain_arg, qp_arg, domain_element_index, element_index, qp)
+
+        qp_vol = qp_weight * domain.element_measure(domain_arg, make_free_sample(element_index, qp_coords))
+
+        sample = SampleType(element_index, qp_coords, qp_index, qp_weight, _BATCHED_DOF_INDEX, _BATCHED_DOF_INDEX)
+        hessian = integrand_func(sample, fields, values)
+        for test_taylor_dof in range(TEST_TAYLOR_DOF_COUNT):
+            for trial_taylor_dof in range(TRIAL_TAYLOR_DOF_COUNT):
+                taylor_dof = test_taylor_dof * TRIAL_TAYLOR_DOF_COUNT + trial_taylor_dof
+                for test_dof in range(TEST_VALUE_DOF_COUNT):
+                    row = TEST_OFFSET + test_taylor_dof * TEST_VALUE_DOF_COUNT + test_dof
+                    for trial_dof in range(TRIAL_VALUE_DOF_COUNT):
+                        col = TRIAL_OFFSET + trial_taylor_dof * TRIAL_VALUE_DOF_COUNT + trial_dof
+                        result[test_dof, trial_dof, qp_eval_index, taylor_dof] = qp_vol * local_scalar_type(
+                            hessian[row, col]
+                        )
 
     return integrate_kernel_fn
 
@@ -1235,9 +1830,16 @@ def _generate_integrate_kernel(
     output_dtype: type,
     accumulate_dtype: type,
     fused_mapped_atomic: bool,
+    differentiation: str | None = None,
+    jet_layout: _JetLayout | None = None,
+    batched_local: bool = False,
     kernel_options: dict[str, Any] | None = None,
 ) -> wp.Kernel:
     output_dtype = type_scalar_type(output_dtype)
+
+    if differentiation == "reverse_over_forward":
+        # The reverse sweeps run inside the kernel; the kernel itself is never differentiated
+        kernel_options = {"enable_backward": False, **(kernel_options or {})}
 
     _notify_operator_usage(integrand, arguments.field_args)
 
@@ -1248,6 +1850,7 @@ def _generate_integrate_kernel(
         field_names,
         cache.pod_type_key(output_dtype),
         cache.pod_type_key(accumulate_dtype),
+        differentiation if differentiation is not None else "ordinary",
         fused_mapped_atomic,
     )
 
@@ -1263,7 +1866,12 @@ def _generate_integrate_kernel(
         return kernel, field_arg_values, value_struct_values
 
     FieldStruct = _gen_field_struct(arguments.field_args)
-    ValueStruct = cache.get_argument_struct(arguments.value_args)
+    value_types = arguments.value_args.copy()
+    if differentiation == "finite_difference":
+        value_types["_fd_test_step"] = domain.geometry.scalar_type
+        if trial is not None:
+            value_types["_fd_trial_step"] = domain.geometry.scalar_type
+    ValueStruct = cache.get_argument_struct(value_types)
 
     # Not found in cache, transform integrand and generate kernel
     _check_field_compat(integrand, arguments, domain)
@@ -1271,6 +1879,22 @@ def _generate_integrate_kernel(
     integrand_func = IntegrandTransformer.apply(
         integrand, arguments.field_args, sample_type=domain.geometry.sample_type
     )
+
+    # Reverse-over-forward returns the local tangent block alone, without jet offsets
+    test_offset, trial_offset = (jet_layout.test_offset, jet_layout.trial_offset) if jet_layout else (0, 0)
+
+    if differentiation == "finite_difference":
+        integrand_func = _make_finite_difference_integrand(
+            integrand, integrand_func, arguments, domain, FieldStruct, ValueStruct
+        )
+    elif differentiation == "jets":
+        integrand_func = _make_jet_integrand(
+            integrand, integrand_func, arguments, domain, FieldStruct, ValueStruct, batched=batched_local
+        )
+    elif differentiation == "reverse_over_forward":
+        integrand_func = _make_reverse_over_forward_integrand(
+            integrand, integrand_func, arguments, domain, FieldStruct, ValueStruct, batched=batched_local
+        )
 
     nodal = quadrature is None
 
@@ -1293,6 +1917,10 @@ def _generate_integrate_kernel(
                 test=test,
                 output_dtype=output_dtype,
                 accumulate_dtype=accumulate_dtype,
+            )
+        elif batched_local:
+            integrate_kernel_fn = get_integrate_linear_batched_local_kernel(
+                integrand_func, domain, quadrature, FieldStruct, ValueStruct, test=test, test_offset=test_offset
             )
         elif isinstance(test, LocalTestField):
             integrate_kernel_fn = get_integrate_linear_local_kernel(
@@ -1326,6 +1954,18 @@ def _generate_integrate_kernel(
                 accumulate_dtype=accumulate_dtype,
                 fused_mapped_atomic=fused_mapped_atomic,
             )
+        elif batched_local:
+            integrate_kernel_fn = get_integrate_bilinear_batched_local_kernel(
+                integrand_func,
+                domain,
+                quadrature,
+                FieldStruct,
+                ValueStruct,
+                test=test,
+                trial=trial,
+                test_offset=test_offset,
+                trial_offset=trial_offset,
+            )
         elif isinstance(test, LocalTestField):
             integrate_kernel_fn = get_integrate_bilinear_local_kernel(
                 integrand_func,
@@ -1356,7 +1996,7 @@ def _generate_integrate_kernel(
         suffix=kernel_suffix,
         kernel_options=kernel_options,
         code_transformers=[
-            PassFieldArgsToIntegrand(
+            (_PassDifferentiatedIntegrandToKernel if differentiation is not None else PassFieldArgsToIntegrand)(
                 arg_names=integrand.argspec.args, parsed_args=arguments, integrand_func=integrand_func
             )
         ],
@@ -1367,6 +2007,86 @@ def _generate_integrate_kernel(
     return kernel, FieldStruct(), ValueStruct()
 
 
+def _plan_element_dispatch(
+    test: LocalTestField,
+    trial: LocalTrialField,
+    quadrature: Quadrature,
+    device,
+):
+    """Return launch parameters for the per-element dispatch kernel, or ``None`` to use the pair kernel."""
+
+    if not device.is_cuda or test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT == 0:
+        return None
+
+    # With fewer (test node, trial node) pairs per element than a hexahedron of degree 1 (where both kernels
+    # perform about the same), a block has too few work items and the pair kernel is preferred
+    pair_count = test.space.topology.MAX_NODES_PER_ELEMENT * trial.space.topology.MAX_NODES_PER_ELEMENT
+    if pair_count < _ELEMENT_DISPATCH_MIN_NODE_PAIRS:
+        return None
+
+    # The per-element kernel runs one block per element: with few elements, most of the device stays idle,
+    # while the pair kernel spreads node pairs (and, with tiles, quadrature points) over all threads
+    if test.domain.element_count() < _ELEMENT_DISPATCH_MIN_BLOCKS_PER_SM * device.sm_count:
+        return None
+
+    # Shared memory is allocated dynamically by tile kernels, so blocks may use up to the device's opt-in limit.
+    # Staying well below it keeps several blocks resident per multiprocessor; larger elements are chunked.
+    return plan_element_dispatch(
+        test,
+        trial,
+        quadrature,
+        use_test_table=supports_dispatch_basis_table(test, quadrature),
+        use_trial_table=supports_dispatch_basis_table(trial, quadrature),
+        shared_budget=min(_ELEMENT_DISPATCH_SHARED_BUDGET, device.max_shared_memory_per_block),
+    )
+
+
+_ELEMENT_DISPATCH_SHARED_BUDGET = 48 * 1024
+_ELEMENT_DISPATCH_MIN_NODE_PAIRS = 64
+_ELEMENT_DISPATCH_MIN_BLOCKS_PER_SM = 1
+
+_DISPATCH_TILE_SIZE = 32
+"""Number of threads sharing the quadrature points of a node pair (bilinear) or element node (linear)."""
+_DISPATCH_TILE_MIN_POINTS = 3 * _DISPATCH_TILE_SIZE
+"""Average number of quadrature points per element above which tiles are considered."""
+_LINEAR_DISPATCH_TILE_MAX_WORK_PER_SM = 256
+"""Number of (element, test node, node dof) items per multiprocessor below which linear dispatch uses tiles."""
+
+
+def _linear_dispatch_tile_size(test: LocalTestField, quadrature: Quadrature, device) -> int:
+    """Number of threads per (element, test node) for :func:`make_linear_element_dispatch_kernel`."""
+
+    if not device.is_cuda:
+        return 1
+
+    # One thread per (element, node) is best whenever there is enough work to fill the device. With little work
+    # but many quadrature points per element, splitting the points over the threads of a tile keeps the device
+    # busy. Tiles are whole blocks, so they are wasteful otherwise.
+    element_count = test.domain.element_count()
+    if quadrature.evaluation_point_count() < _DISPATCH_TILE_MIN_POINTS * element_count:
+        return 1
+    work = element_count * test.space.topology.MAX_NODES_PER_ELEMENT * test.node_dof_count
+    if work >= _LINEAR_DISPATCH_TILE_MAX_WORK_PER_SM * device.sm_count:
+        return 1
+    return _DISPATCH_TILE_SIZE
+
+
+class _DispatchKernels(NamedTuple):
+    """Kernels of the second stage of dispatched assembly, which sums quadrature point values into nodes."""
+
+    dispatch_kernel: wp.Kernel | None
+    """Bilinear (test node, trial node) pair kernel, or ``None`` when the bilinear element kernel is used.
+    For linear forms, kernel adding up the per (element, node) sums of ``element_kernel`` for each node."""
+    tile_size: int
+    """Number of threads per node pair of ``dispatch_kernel`` (bilinear forms) or per (element, node) of
+    ``element_kernel`` (linear forms)."""
+    element_kernel: wp.Kernel | None = None
+    """Bilinear kernel processing each element in one block, or linear kernel summing over each element's
+    quadrature points for each of its nodes."""
+    element_plan: ElementDispatchPlan | None = None
+    """Launch parameters of the bilinear ``element_kernel``."""
+
+
 def _generate_auxiliary_kernels(
     quadrature: Quadrature,
     test: TestField | None,
@@ -1375,42 +2095,83 @@ def _generate_auxiliary_kernels(
     fused_mapped_atomic: bool,
     device,
     kernel_options: dict[str, Any] | None = None,
-) -> list[tuple[wp.Kernel, int]]:
+) -> _DispatchKernels | None:
     if test is None or not isinstance(test, LocalTestField):
-        return ()
+        return None
 
     # For dispatched assembly, generate additional kernels
-    # heuristic to use tiles for "long" quadratures
-    dispatch_tile_size = 32
-    qp_eval_count = quadrature.evaluation_point_count()
 
     if trial is None:
-        if (
-            not device.is_cuda
-            or qp_eval_count * test.space_restriction.total_node_element_count()
-            < 3 * dispatch_tile_size * test.space_restriction.node_count() * test.domain.element_count()
-        ):
-            dispatch_tile_size = 1
-        dispatch_kernel = make_linear_dispatch_kernel(
-            test, quadrature, accumulate_dtype, dispatch_tile_size, kernel_options
-        )
-    else:
-        if not device.is_cuda or qp_eval_count < 3 * dispatch_tile_size * test.domain.element_count():
-            dispatch_tile_size = 1
-        dispatch_kernel = make_bilinear_dispatch_kernel(
-            test,
-            trial,
-            quadrature,
-            accumulate_dtype,
-            dispatch_tile_size,
-            kernel_options=kernel_options,
-            fused_mapped_atomic=fused_mapped_atomic,
+        # Sums over each element's quadrature points for each of its test nodes, then over each node's elements
+        use_test_table = supports_dispatch_basis_table(test, quadrature)
+        tile_size = _linear_dispatch_tile_size(test, quadrature, device)
+        return _DispatchKernels(
+            dispatch_kernel=make_linear_node_sum_dispatch_kernel(test, accumulate_dtype, kernel_options),
+            tile_size=tile_size,
+            element_kernel=make_linear_element_dispatch_kernel(
+                test, quadrature, accumulate_dtype, use_test_table, tile_size, kernel_options
+            ),
         )
 
-    return ((dispatch_kernel, dispatch_tile_size),)
+    # Heuristic to use tiles for "long" quadratures
+    dispatch_tile_size = _DISPATCH_TILE_SIZE
+    if (
+        not device.is_cuda
+        or quadrature.evaluation_point_count() < _DISPATCH_TILE_MIN_POINTS * test.domain.element_count()
+    ):
+        dispatch_tile_size = 1
+
+    element_plan = _plan_element_dispatch(test, trial, quadrature, device)
+    if element_plan is not None:
+        return _DispatchKernels(
+            dispatch_kernel=None,
+            tile_size=1,
+            element_kernel=make_bilinear_element_dispatch_kernel(
+                test,
+                trial,
+                quadrature,
+                accumulate_dtype,
+                element_plan,
+                kernel_options=kernel_options,
+                fused_mapped_atomic=fused_mapped_atomic,
+            ),
+            element_plan=element_plan,
+        )
+
+    dispatch_kernel = make_bilinear_dispatch_kernel(
+        test,
+        trial,
+        quadrature,
+        accumulate_dtype,
+        dispatch_tile_size,
+        kernel_options=kernel_options,
+        fused_mapped_atomic=fused_mapped_atomic,
+    )
+    return _DispatchKernels(dispatch_kernel, dispatch_tile_size)
 
 
-def _as_2d_array(array, shape, dtype):
+def _release_temporaries(*temporaries):
+    for temporary in temporaries:
+        if temporary is not None:
+            temporary.release()
+
+
+def _fill_integrand_arguments(
+    integrand: Integrand,
+    fields: dict[str, Any],
+    values: dict[str, Any],
+    field_arg_values: StructInstance,
+    value_struct_values: StructInstance,
+    device,
+):
+    """Fill the field and value argument structs of an integrand kernel."""
+    for k, v in fields.items():
+        if not isinstance(v, GeometryDomain):
+            v.fill_eval_arg(getattr(field_arg_values, k), device=device)
+    cache.populate_argument_struct(value_struct_values, values, func_name=integrand.name)
+
+
+def _array_view(array, shape, dtype):
     return wp.array(
         data=None,
         ptr=array.ptr,
@@ -1418,7 +2179,7 @@ def _as_2d_array(array, shape, dtype):
         device=array.device,
         shape=shape,
         dtype=dtype,
-        grad=None if array.grad is None else _as_2d_array(array.grad, shape, dtype),
+        grad=None if array.grad is None else _array_view(array.grad, shape, dtype),
     )
 
 
@@ -1486,7 +2247,7 @@ def _count_integrate_bsr_rows_from_sorted_rows(
 def _launch_integrate_kernel(
     integrand: Integrand,
     kernel: wp.Kernel,
-    auxiliary_kernels: list[tuple[wp.Kernel, int]],
+    auxiliary_kernels: _DispatchKernels | None,
     field_arg_values: StructInstance,
     value_struct_values: StructInstance,
     domain: GeometryDomain,
@@ -1495,6 +2256,8 @@ def _launch_integrate_kernel(
     trial: TrialField | None,
     fields: dict[str, FieldLike],
     values: dict[str, Any],
+    differentiation_options: dict[str, float] | None,
+    batched_local: bool,
     accumulate_dtype: type,
     temporary_store: cache.TemporaryStore | None,
     output_dtype: type,
@@ -1502,6 +2265,9 @@ def _launch_integrate_kernel(
     add_to_output: bool,
     bsr_options: dict[str, Any] | None,
     device,
+    kernel_options: dict[str, Any] | None,
+    reverse_over_forward: bool = False,
+    matrix_free: bool = False,
 ):
     # Set-up launch arguments
     domain_elt_arg = domain.element_arg_value(device=device)
@@ -1510,11 +2276,18 @@ def _launch_integrate_kernel(
     if quadrature is not None:
         qp_arg = quadrature.arg_value(device=device)
 
-    for k, v in fields.items():
-        if not isinstance(v, GeometryDomain):
-            v.fill_eval_arg(getattr(field_arg_values, k), device=device)
+    if differentiation_options is not None:
+        values = values | {"_fd_test_step": differentiation_options["test_step"]}
+        if trial is not None:
+            values["_fd_trial_step"] = differentiation_options["trial_step"]
+    _fill_integrand_arguments(integrand, fields, values, field_arg_values, value_struct_values, device)
 
-    cache.populate_argument_struct(value_struct_values, values, func_name=integrand.name)
+    if reverse_over_forward:
+        # Arguments of the function that the kernel differentiates in reverse
+        domain_elt_arg = _without_array_gradients(domain_elt_arg)
+        domain_elt_index_arg = _without_array_gradients(domain_elt_index_arg)
+        field_arg_values = _without_array_gradients(field_arg_values)
+        value_struct_values = _without_array_gradients(value_struct_values)
 
     # Constant form
     if test is None and trial is None:
@@ -1625,7 +2398,7 @@ def _launch_integrate_kernel(
         output_view = (
             output
             if output.ndim == 2
-            else _as_2d_array(
+            else _array_view(
                 output,
                 shape=(test.space_partition.node_count(), test.node_dof_count),
                 dtype=type_scalar_type(output_dtype),
@@ -1658,7 +2431,7 @@ def _launch_integrate_kernel(
 
             wp.launch(
                 kernel=kernel,
-                dim=local_result.shape,
+                dim=local_result.shape[0] if batched_local else local_result.shape,
                 inputs=[
                     qp_arg,
                     quadrature.element_index_arg_value(device),
@@ -1678,23 +2451,61 @@ def _launch_integrate_kernel(
                     stacklevel=2,
                 )
             else:
-                dispatch_kernel, dispatch_tile_size = auxiliary_kernels[0]
-                wp.launch(
-                    kernel=dispatch_kernel,
-                    dim=(test.space_restriction.node_count(), dispatch_tile_size),
-                    block_dim=dispatch_tile_size if dispatch_tile_size > 1 else None,
-                    inputs=[
+                test_table = (
+                    borrow_dispatch_basis_table(
+                        test,
+                        quadrature,
                         qp_arg,
                         domain_elt_arg,
                         domain_elt_index_arg,
-                        test_arg,
-                        test.space.basis.basis_arg_value(device),
-                        test.space.topology.topo_arg_value(device),
-                        local_result,
-                        output_view,
-                    ],
+                        temporary_store,
+                        device,
+                        kernel_options,
+                    )
+                    if supports_dispatch_basis_table(test, quadrature)
+                    else None
+                )
+                element_offsets = borrow_dispatch_element_offsets(
+                    test, test_arg, temporary_store, device, kernel_options
+                )
+
+                node_sums = cache.borrow_temporary(
+                    temporary_store,
+                    shape=(test.space_restriction.total_node_element_count(),),
+                    dtype=cache.cached_vec_type(length=test.node_dof_count, dtype=accumulate_dtype),
+                    requires_grad=output.requires_grad,
                     device=device,
                 )
+
+                # One (Taylor dof, test value dof) matrix per evaluation point
+                qp_values = _array_view(
+                    local_result,
+                    shape=(local_result.shape[0],),
+                    dtype=cache.cached_mat_type(
+                        shape=(test.TAYLOR_DOF_COUNT, test.value_dof_count), dtype=local_scalar_type
+                    ),
+                )
+
+                launch_linear_element_dispatch(
+                    auxiliary_kernels.element_kernel,
+                    auxiliary_kernels.dispatch_kernel,
+                    auxiliary_kernels.tile_size,
+                    test,
+                    qp_arg,
+                    domain_elt_arg,
+                    domain_elt_index_arg,
+                    test_arg,
+                    test.space.basis.basis_arg_value(device),
+                    test.space.topology.topo_arg_value(device),
+                    element_offsets,
+                    test_table,
+                    qp_values,
+                    node_sums,
+                    output_view,
+                    device,
+                )
+
+                _release_temporaries(node_sums, element_offsets, test_table)
 
             local_result.release()
 
@@ -1717,6 +2528,43 @@ def _launch_integrate_kernel(
         return output
 
     # Bilinear form
+
+    if isinstance(test, LocalTestField):
+        # First stage of dispatched assembly, shared with matrix-free operators
+        local_result = evaluate_bilinear_dispatch_integrand(
+            kernel,
+            field_arg_values,
+            value_struct_values,
+            quadrature,
+            test,
+            trial,
+            temporary_store,
+            device,
+            batched=batched_local,
+            domain_arg=domain_elt_arg,
+            domain_index_arg=domain_elt_index_arg,
+        )
+
+        if matrix_free:
+            if test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT == 0:
+                log_warning(
+                    f"Test and/or trial fields are never evaluated in integrand '{integrand.name}', operator will be zero",
+                    category=UserWarning,
+                    stacklevel=2,
+                )
+            # The operator sums in the geometry's scalar type, regardless of accumulate_dtype
+            return build_matrix_free_operator(
+                local_result=local_result,
+                domain=domain,
+                quadrature=quadrature,
+                test=test,
+                trial=trial,
+                output_dtype=output_dtype,
+                device=device,
+                kernel_options=kernel_options,
+                temporary_store=temporary_store,
+                test_tile_size=_linear_dispatch_tile_size(test, quadrature, device),
+            )
 
     if test.node_dof_count == 1 and trial.node_dof_count == 1:
         block_type = output_dtype
@@ -1894,41 +2742,6 @@ def _launch_integrate_kernel(
             device=device,
         )
     elif isinstance(test, LocalTestField):
-        local_scalar_type = domain.geometry.scalar_type
-        qp_eval_count = quadrature.evaluation_point_count()
-        local_result = cache.borrow_temporary(
-            temporary_store=temporary_store,
-            device=device,
-            requires_grad=False,
-            shape=(
-                test.value_dof_count,
-                trial.value_dof_count,
-                qp_eval_count,
-                test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT,
-            ),
-            dtype=local_scalar_type,
-        )
-
-        wp.launch(
-            kernel=kernel,
-            dim=(
-                qp_eval_count,
-                test.value_dof_count,
-                trial.value_dof_count,
-                trial.TAYLOR_DOF_COUNT,
-            ),
-            inputs=[
-                qp_arg,
-                quadrature.element_index_arg_value(device),
-                domain_elt_arg,
-                domain_elt_index_arg,
-                field_arg_values,
-                value_struct_values,
-                local_result,
-            ],
-            device=device,
-        )
-
         if test.TAYLOR_DOF_COUNT * trial.TAYLOR_DOF_COUNT == 0:
             log_warning(
                 f"Test and/or trial fields are never evaluated in integrand '{integrand.name}', result will be zero",
@@ -1942,35 +2755,74 @@ def _launch_integrate_kernel(
             if triplet_cols is not None:
                 triplet_cols.fill_(-1)
         else:
-            dispatch_kernel, dispatch_tile_size = auxiliary_kernels[0]
             trial_partition_arg = trial.space_partition.partition_arg_value(device)
-            wp.launch(
-                kernel=dispatch_kernel,
-                dim=(
-                    test.space_restriction.total_node_element_count(),
-                    trial.space.topology.MAX_NODES_PER_ELEMENT,
-                    dispatch_tile_size,
-                ),
-                block_dim=dispatch_tile_size if dispatch_tile_size > 1 else None,
-                inputs=[
-                    qp_arg,
-                    domain_elt_arg,
-                    domain_elt_index_arg,
+
+            # Arguments shared by the element and pair kernels
+            field_inputs = [
+                qp_arg,
+                domain_elt_arg,
+                domain_elt_index_arg,
+                test_arg,
+                test.space.basis.basis_arg_value(device),
+                test.space.topology.topo_arg_value(device),
+                trial_partition_arg,
+                trial.space.basis.basis_arg_value(device),
+                trial.space.topology.topo_arg_value(device),
+            ]
+            triplet_outputs = [
+                triplet_rows,
+                triplet_cols,
+                triplet_map._triplet_blocks if fused_mapped_atomic else None,
+                triplet_values,
+            ]
+            max_trial_nodes = trial.space.topology.MAX_NODES_PER_ELEMENT
+
+            if auxiliary_kernels.element_kernel is not None:
+                plan = auxiliary_kernels.element_plan
+
+                # Element-independent weights, tabulated once
+                basis_tables = [
+                    borrow_dispatch_basis_table(
+                        field,
+                        quadrature,
+                        qp_arg,
+                        domain_elt_arg,
+                        domain_elt_index_arg,
+                        temporary_store,
+                        device,
+                        kernel_options,
+                    )
+                    if use_table
+                    else None
+                    for field, use_table in ((test, plan.use_test_table), (trial, plan.use_trial_table))
+                ]
+                element_offsets = borrow_dispatch_element_offsets(
+                    test,
                     test_arg,
-                    test.space.basis.basis_arg_value(device),
-                    test.space.topology.topo_arg_value(device),
-                    trial_partition_arg,
-                    trial.space.basis.basis_arg_value(device),
-                    trial.space.topology.topo_arg_value(device),
-                    trial.space.topology.MAX_NODES_PER_ELEMENT,
-                    local_result,
-                    triplet_rows,
-                    triplet_cols,
-                    triplet_map._triplet_blocks if fused_mapped_atomic else None,
-                    triplet_values,
-                ],
-                device=device,
-            )
+                    temporary_store,
+                    device,
+                    kernel_options,
+                    max_trial_nodes=max_trial_nodes,
+                    triplet_rows=triplet_rows,
+                    triplet_cols=triplet_cols,
+                )
+                wp.launch(
+                    kernel=auxiliary_kernels.element_kernel,
+                    dim=(domain.element_count(), plan.block_dim),
+                    block_dim=plan.block_dim,
+                    inputs=[*field_inputs, element_offsets, local_result, *basis_tables, *triplet_outputs],
+                    device=device,
+                )
+                _release_temporaries(element_offsets, *basis_tables)
+            else:
+                dispatch_tile_size = auxiliary_kernels.tile_size
+                wp.launch(
+                    kernel=auxiliary_kernels.dispatch_kernel,
+                    dim=(test.space_restriction.total_node_element_count(), max_trial_nodes, dispatch_tile_size),
+                    block_dim=dispatch_tile_size if dispatch_tile_size > 1 else None,
+                    inputs=[*field_inputs, max_trial_nodes, local_result, *triplet_outputs],
+                    device=device,
+                )
 
         local_result.release()
 
@@ -2064,7 +2916,7 @@ _NODE_OPERATORS = {
 
 def _pick_assembly_strategy(assembly: str | None, operators: dict[str, set[Operator]], arguments: IntegrandArguments):
     if assembly is not None:
-        if assembly not in ("generic", "nodal", "dispatch"):
+        if assembly not in ("generic", "nodal", "dispatch", "matrix_free"):
             raise ValueError(f"Invalid assembly strategy'{assembly}'")
         return assembly
 
@@ -2074,6 +2926,32 @@ def _pick_assembly_strategy(assembly: str | None, operators: dict[str, set[Opera
     uses_virtual_node_operator = _NODE_OPERATORS & (test_operators | trial_operators)
 
     return "generic" if uses_virtual_node_operator else "dispatch"
+
+
+def _check_matrix_free_arguments(
+    integrand: Integrand,
+    arguments: IntegrandArguments,
+    trial: TrialField | None,
+    output: Any,
+    add: bool,
+    bsr_options: dict[str, Any] | None,
+):
+    if trial is None:
+        raise ValueError("assembly='matrix_free' requires a bilinear form, with both test and trial fields")
+    if output is not None or add:
+        raise ValueError("assembly='matrix_free' returns a new linear operator and does not accept 'output' or 'add'")
+    if bsr_options is not None:
+        raise ValueError("assembly='matrix_free' does not build a sparse matrix and does not accept 'bsr_options'")
+
+    test_operators = integrand.operators.get(arguments.test_name, set())
+    trial_operators = integrand.operators.get(arguments.trial_name, set())
+    node_operators = _NODE_OPERATORS & (test_operators | trial_operators)
+    if node_operators:
+        names = ", ".join(sorted(op.name for op in node_operators))
+        raise ValueError(
+            f"assembly='matrix_free' cannot evaluate node operators ({names}) on test or trial fields in integrand "
+            f"'{integrand.name}'; use 'generic' or 'nodal' assembly instead"
+        )
 
 
 def integrate(
@@ -2091,15 +2969,21 @@ def integrate(
     assembly: str | None = None,
     add: bool = False,
     bsr_options: dict[str, Any] | None = None,
+    differentiation: str | None = None,
+    differentiation_options: dict[str, Any] | None = None,
 ):
     """
     Integrates a constant, linear or bilinear form, and returns a scalar, array, or sparse matrix, respectively.
+
+    With ``assembly="matrix_free"``, bilinear forms are returned as a :class:`warp.optim.linear.LinearOperator`
+    instead of a sparse matrix. Rebuild the operator when the integrand inputs, geometry, spaces, or quadrature
+    change. Applications reuse the same scratch storage and must run serially when using CUDA streams.
 
     Args:
         integrand: Form to be integrated, must have :func:`integrand` decorator
         domain: Integration domain. If None, deduced from fields
         quadrature: Quadrature formula. If None, deduced from domain and fields degree.
-        fields: Discrete, test, and trial fields to be passed to the integrand. Keys in the dictionary must match integrand parameter names.
+        fields: Discrete, test, trial, and bound fields to be passed to the integrand. Keys in the dictionary must match integrand parameter names.
         values: Additional variable values to be passed to the integrand, can be of any type accepted by warp kernel launches. Keys in the dictionary must match integrand parameter names.
         temporary_store: shared pool from which to allocate temporary arrays
         accumulate_dtype: Scalar type to be used for accumulating integration samples
@@ -2111,6 +2995,7 @@ def integrate(
             - "nodal": For linear or bilinear forms, use the test function nodes as the quadrature points. Assumes Lagrange interpolation functions are used, and no differential or DG operator is evaluated on the test or trial functions.
             - "generic": Single-pass integration and shape-function evaluation. Makes no assumption about the integrand's content, but may lead to many redundant computations.
             - "dispatch": For linear or bilinear forms, first evaluate the form at quadrature points then dispatch to nodes in a second pass. More efficient for integrands that are expensive to evaluate. Incompatible with `at_node` and `node_index` operators on test or trial functions.
+            - "matrix_free": For bilinear forms only, evaluate the form at quadrature points as in "dispatch", but instead of assembling a sparse matrix, return a :class:`warp.optim.linear.LinearOperator` that applies the form to vectors (for instance in :func:`warp.optim.linear.cg`). The operator has the same shape and accepts the same vectors as the matrix that "dispatch" would assemble, and stores the per-quadrature-point values for its whole lifetime. Sums are computed in the geometry's scalar type, regardless of ``accumulate_dtype``. The operator must be rebuilt when the geometry, spaces, quadrature, fields or values change; it must not be applied concurrently on several CUDA streams, and if built during CUDA graph capture, it may only be used within that capture. Has the same restrictions as "dispatch", and cannot be combined with ``output``, ``add`` or ``bsr_options``.
             - `None` (default): Automatically picks a suitable assembly strategy (either "generic" or "dispatch")
         add: If True and `output` is provided, add the integration result to `output` instead of replacing its content
         bsr_options: Additional options to be passed to the sparse matrix construction algorithm.
@@ -2143,6 +3028,22 @@ def integrate(
           the mapped assembly strategy must remain unchanged. Non-mapped FEM writes invalidate the cached map,
           but in-place changes made by custom kernels or external libraries cannot be detected; violating this
           requirement has undefined behavior.
+        differentiation: Method for differentiating an energy with bound fields, one of
+            ``"finite_difference"``, ``"jets"``, or ``"reverse_over_forward"``. Jets evaluate the bound fields as
+            forward-mode :func:`warp.JetSpace` values, so the energy and any function it calls must accept jets, for
+            instance by using ``Any`` argument types. For tangent matrices, the FEM field evaluator constructs
+            :func:`warp.JetSpace2` jets for scalar, ``vec2``, and ``vec3`` operator values.
+            ``"reverse_over_forward"`` computes residuals like ``"jets"``. Tangent matrices instead use
+            first-order jets along each local trial component and differentiate them in reverse with
+            :func:`warp.grad`, so matrix values are supported and the state per quadrature point grows linearly,
+            not quadratically, with the number of local components. Generic assembly differentiates one test and
+            trial pair at a time. These tangents cannot be recorded on a :class:`warp.Tape`, and leave the
+            gradient buffers of the arrays they read untouched.
+        differentiation_options: Method-specific options. ``"jets"`` and ``"reverse_over_forward"`` take no options. For ``"finite_difference"``,
+            ``test_step`` is required and ``trial_step`` is required for a tangent matrix.
+            Any supplied steps must be positive finite numbers. The steps
+            are applied at runtime and do not affect kernel specialization. Centered second
+            differences can lose accuracy through cancellation, especially with float32 fields.
     """
     if fields is None:
         fields = {}
@@ -2157,15 +3058,47 @@ def integrate(
 
     # test, test_name, trial, trial_name = _get_test_and_trial_fields(fields)
     arguments = _parse_integrand_arguments(integrand, fields)
+    differentiation_options = _normalize_differentiation_options(
+        differentiation, differentiation_options, trial_required=arguments.trial is not None
+    )
 
-    test = None
-    if arguments.test_name:
-        test = arguments.field_args[arguments.test_name]
-    trial = None
-    if arguments.trial_name:
+    bound_fields = [field for field in arguments.field_args.values() if isinstance(field, BoundField)]
+    if bound_fields and differentiation is None:
+        raise ValueError("Bound fields require an explicit differentiation method")
+    if differentiation is not None:
+        if not bound_fields:
+            raise ValueError("Energy differentiation requires at least one bound field")
+        if any(isinstance(field, (TestField, TrialField)) for field in arguments.field_args.values()):
+            raise ValueError("Differentiated energy forms cannot mix bound and unbound test or trial fields")
+    if differentiation == "reverse_over_forward" and arguments.trial is None:
+        # Residuals are one forward pass; reverse mode only enters for tangents
+        differentiation = "jets"
+    if differentiation == "finite_difference":
+        reserved = {"_fd_test_step", "_fd_trial_step"}
+        if reserved.intersection(values) or reserved.intersection(arguments.value_args):
+            raise ValueError("Integrand parameters and values cannot use reserved finite-difference step names")
+    elif differentiation == "reverse_over_forward":
+        if wp._src.context.runtime.tape is not None:
+            raise RuntimeError(
+                "reverse_over_forward tangents cannot be recorded on a wp.Tape, since their kernels run a reverse "
+                "sweep internally and have no backward pass"
+            )
+        # Tangents only; the reverse sweep needs an output to differentiate, and residuals need none
+        for name, field in arguments.field_args.items():
+            if isinstance(field, BoundField):
+                arguments.field_args[name] = field._with_reverse_over_forward()
+    elif differentiation == "jets":
+        # First-order jets give residuals; tangents need the mixed second derivative
+        jet_order = 1 if arguments.trial is None else 2
+        for name, field in arguments.field_args.items():
+            if isinstance(field, BoundField):
+                arguments.field_args[name] = field._with_jets(jet_order)
+
+    test = arguments.test
+    trial = arguments.trial
+    if trial is not None:
         if test is None:
             raise ValueError("A trial field cannot be provided without a test field")
-        trial = arguments.field_args[arguments.trial_name]
         if test.domain != trial.domain:
             raise ValueError("Incompatible test and trial domains")
 
@@ -2188,17 +3121,47 @@ def integrate(
 
     _find_integrand_operators(integrand, arguments.field_args)
     _check_domain_operators(integrand, domain, arguments.domain_name, device)
+    if differentiation == "jets":
+        _check_jet_operators(integrand, arguments.field_args)
 
+    if bound_fields and assembly == "nodal":
+        raise NotImplementedError("Bound-field differentiation supports generic and dispatch assembly only")
     assembly = _pick_assembly_strategy(assembly, arguments=arguments, operators=integrand.operators)
     # print("assembly for ", integrand.name, ":", strategy)
+
+    jet_layout = None
+    # Jets and reverse-over-forward evaluate dispatched energies once per quadrature point
+    batched_local = False
+
+    matrix_free = assembly == "matrix_free"
+    if matrix_free:
+        _check_matrix_free_arguments(integrand, arguments, trial, output, add, bsr_options)
+        assembly = "dispatch"
 
     if assembly == "dispatch":
         if test is not None:
             test = LocalTestField(test)
-            arguments.field_args[arguments.test_name] = test
         if trial is not None:
             trial = LocalTrialField(trial)
-            arguments.field_args[arguments.trial_name] = trial
+        if bound_fields:
+            if differentiation in ("jets", "reverse_over_forward"):
+                batched_local = True
+                test_count, trial_count = _check_local_directions(integrand, arguments, test, trial)
+                if differentiation == "jets":
+                    jet_layout = _make_batched_jet_layout(arguments, test, trial, test_count, trial_count)
+            # Directions live inside bindings, which keep evaluating the current field
+            for name, field in arguments.field_args.items():
+                if isinstance(field, BoundField):
+                    arguments.field_args[name] = field._rebind(
+                        test if field.test is not None else None,
+                        trial if field.trial is not None else None,
+                        jet_layout,
+                    )
+        else:
+            if test is not None:
+                arguments.field_args[arguments.test_name] = test
+            if trial is not None:
+                arguments.field_args[arguments.trial_name] = trial
 
     if assembly == "nodal":
         if quadrature is not None:
@@ -2257,19 +3220,26 @@ def integrate(
         test=test,
         trial=trial,
         accumulate_dtype=accumulate_dtype,
+        differentiation=differentiation,
+        jet_layout=jet_layout,
+        batched_local=batched_local,
         output_dtype=output_dtype,
         fused_mapped_atomic=integrate_kernel_fused_atomic,
         kernel_options=kernel_options,
     )
 
-    auxiliary_kernels = _generate_auxiliary_kernels(
-        quadrature=quadrature,
-        test=test,
-        trial=trial,
-        accumulate_dtype=accumulate_dtype,
-        fused_mapped_atomic=fused_mapped_atomic,
-        device=device,
-        kernel_options=kernel_options,
+    auxiliary_kernels = (
+        None
+        if matrix_free
+        else _generate_auxiliary_kernels(
+            quadrature=quadrature,
+            test=test,
+            trial=trial,
+            accumulate_dtype=accumulate_dtype,
+            fused_mapped_atomic=fused_mapped_atomic,
+            device=device,
+            kernel_options=kernel_options,
+        )
     )
 
     return _launch_integrate_kernel(
@@ -2284,6 +3254,8 @@ def integrate(
         trial=trial,
         fields=arguments.field_args,
         values=values,
+        differentiation_options=differentiation_options,
+        batched_local=batched_local,
         accumulate_dtype=accumulate_dtype,
         temporary_store=temporary_store,
         output_dtype=output_dtype,
@@ -2291,6 +3263,9 @@ def integrate(
         add_to_output=add,
         bsr_options=bsr_options,
         device=device,
+        kernel_options=kernel_options,
+        reverse_over_forward=differentiation == "reverse_over_forward",
+        matrix_free=matrix_free,
     )
 
 
@@ -3169,10 +4144,7 @@ def _launch_interpolate_kernel(
     dest_values_require_grad = isinstance(dest, BsrMatrix) and dest.values.requires_grad
     row_compress_bsr = construction_policy in (_BSR_CONSTRUCTION_ROW_COMPRESS, _BSR_CONSTRUCTION_AUTO)
 
-    for k, v in fields.items():
-        if not isinstance(v, GeometryDomain):
-            v.fill_eval_arg(getattr(field_arg_values, k), device=device)
-    cache.populate_argument_struct(value_struct_values, values, func_name=integrand.name)
+    _fill_integrand_arguments(integrand, fields, values, field_arg_values, value_struct_values, device)
 
     if space_restriction is not None:
         dest_space_restriction_arg = space_restriction.node_arg_value(device=device)

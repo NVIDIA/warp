@@ -1278,7 +1278,6 @@ def test_module_mark_modified(test, device):
         k.module.mark_modified()
 
         wp.launch(k, dim=1, inputs=[42])
-        wp.synchronize_device()
 
 
 # =======================================================================

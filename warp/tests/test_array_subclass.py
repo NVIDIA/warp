@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for passing user-defined subclasses of the Warp array classes to Warp APIs (GH-1723).
+"""Tests for passing user-defined subclasses of the Warp array classes to Warp APIs.
 
 A subclass instance is treated as its native array family (``wp.array``, ``wp.indexedarray``,
 ``wp.fabricarray`` or ``wp.indexedfabricarray``) wherever the parent class is accepted, while the

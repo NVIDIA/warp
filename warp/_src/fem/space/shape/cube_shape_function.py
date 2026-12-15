@@ -77,6 +77,7 @@ class CubeTripolynomialShapeFunctions(CubeShapeFunction):
 
         lobatto_coords, lobatto_weight = quadrature_1d(point_count=degree + 1, family=family)
         lagrange_scale = lagrange_scales(lobatto_coords)
+        self._tensor_product_nodes_1d = np.asarray(lobatto_coords, dtype=np.float64)
 
         NodeVec = cache.cached_vec_type(length=degree + 1, dtype=scalar_type)
         self.LOBATTO_COORDS = wp.constant(NodeVec(lobatto_coords))
@@ -95,6 +96,9 @@ class CubeTripolynomialShapeFunctions(CubeShapeFunction):
     def name(self) -> str:
         suffix = self._precision_suffix
         return f"Cube_Q{self.ORDER}_{self.family}{suffix}"
+
+    def tensor_product_nodes_1d(self) -> np.ndarray | None:
+        return self._tensor_product_nodes_1d
 
     @wp.func
     def _vertex_coords_f(vidx_in_cell: int):

@@ -119,7 +119,7 @@ The native active-state pointer is thread-local. The Python runtime also keeps t
 Recording is device-scoped:
 
 - Host hooks see an active state only for a CPU capture.
-- CUDA hooks see an active state only for a CUDA capture.
+- CUDA hooks see an active state only for a CUDA capture, and only for an operation on a stream in that capture: the capture stream or a stream that joined it. An operation on any other stream runs normally and is not recorded, as it is not in the live graph either. Python call sites ask the same native predicate through ``_get_apic_capture_for_device()``.
 - A host helper invoked during CUDA capture, or a CUDA helper invoked during CPU capture, executes normally and is not inserted into the other device's stream.
 - Kernel and array tracking call sites additionally compare the operation's device with the active ``APICapture``.
 

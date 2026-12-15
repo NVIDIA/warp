@@ -858,7 +858,7 @@ uint64_t wp_bvh_create_host(vec3* lowers, vec3* uppers, int num_items, int const
 // capture); returns true if it was recorded (and therefore should NOT execute
 // eagerly). During capture the update is deferred so replay re-runs it against
 // the replay-time lowers/uppers; executing it now would leave the tree frozen
-// at the capture-time bounds when the graph is later replayed (GH-1665).
+// at the capture-time bounds when the graph is later replayed.
 static bool apic_capture_bvh_refit_host(uint64_t id)
 {
     APICState* state = wp_apic_get_recording_state();

@@ -275,6 +275,105 @@ def test_bvh_query_ray(test, device):
     test_bvh(test, "ray", device)
 
 
+@wp.kernel
+def mesh_winding_number_signs(mesh_id: wp.uint64, points: wp.array[wp.vec3], signs: wp.array[float]):
+    i = wp.tid()
+    query = wp.mesh_query_point_sign_winding_number(mesh_id, points[i], 1.0e6)
+    signs[i] = query.sign
+
+
+@wp.kernel
+def count_mesh_aabb_hits(mesh_id: wp.uint64, lower: wp.vec3, upper: wp.vec3, hit_counts: wp.array[int]):
+    query = wp.mesh_query_aabb(mesh_id, lower, upper)
+    face = int(0)
+
+    while wp.mesh_query_aabb_next(query, face):
+        wp.atomic_add(hit_counts, face, 1)
+
+
+# Unit cube with outward-facing triangles; each group holds three of its sides.
+CUBE_POINTS = np.array(
+    [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], dtype=np.float32
+)
+CUBE_FACES = np.array(
+    [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [3, 7, 6],
+        [3, 6, 2],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
+    ],
+    dtype=np.int32,
+)
+CUBE_GROUPS = np.repeat(np.arange(2, dtype=np.int32), 6)
+
+
+def grouped_cube_constructors(device):
+    return ("sah", "median") if device.is_cpu else ("sah", "median", "lbvh")
+
+
+def test_grouped_mesh_winding_number_sign(test, device):
+    points = wp.array([[0.5, 0.5, 0.5], [2.0, 0.5, 0.5]], dtype=wp.vec3, device=device)
+
+    for constructor in grouped_cube_constructors(device):
+        with test.subTest(constructor=constructor):
+            mesh = wp.Mesh(
+                wp.array(CUBE_POINTS, dtype=wp.vec3, device=device),
+                wp.array(CUBE_FACES.ravel(), dtype=int, device=device),
+                support_winding_number=True,
+                bvh_constructor=constructor,
+                bvh_leaf_size=1,
+                groups=wp.array(CUBE_GROUPS, dtype=int, device=device),
+            )
+            signs = wp.zeros(2, dtype=float, device=device)
+            wp.launch(mesh_winding_number_signs, dim=2, inputs=[mesh.id, points, signs], device=device)
+            signs = signs.numpy()
+
+            test.assertEqual(signs[0], -1.0)
+            test.assertEqual(signs[1], 1.0)
+
+
+def test_grouped_mesh_refit_with_winding_number(test, device):
+    offset = np.array([10.0, 0.0, 0.0], dtype=np.float32)
+
+    for constructor in grouped_cube_constructors(device):
+        with test.subTest(constructor=constructor):
+            mesh = wp.Mesh(
+                wp.array(CUBE_POINTS, dtype=wp.vec3, device=device),
+                wp.array(CUBE_FACES.ravel(), dtype=int, device=device),
+                support_winding_number=True,
+                bvh_constructor=constructor,
+                bvh_leaf_size=1,
+                groups=wp.array(CUBE_GROUPS, dtype=int, device=device),
+            )
+            mesh.points.assign(CUBE_POINTS + offset)
+            mesh.refit()
+
+            hit_counts = wp.zeros(len(CUBE_FACES), dtype=int, device=device)
+            wp.launch(
+                count_mesh_aabb_hits,
+                dim=1,
+                inputs=[mesh.id, wp.vec3(offset - 0.25), wp.vec3(offset + 1.25), hit_counts],
+                device=device,
+            )
+            assert_np_equal(hit_counts.numpy(), np.ones(len(CUBE_FACES), dtype=int))
+
+            points = wp.array([offset + 0.5, offset + np.array([2.0, 0.5, 0.5])], dtype=wp.vec3, device=device)
+            signs = wp.zeros(2, dtype=float, device=device)
+            wp.launch(mesh_winding_number_signs, dim=2, inputs=[mesh.id, points, signs], device=device)
+            signs = signs.numpy()
+
+            test.assertEqual(signs[0], -1.0)
+            test.assertEqual(signs[1], 1.0)
+
+
 def test_heterogeneous_group_sizes(test, device):
     rng = np.random.default_rng(123)
 
@@ -401,6 +500,97 @@ def test_sparse_group_root_isolation(test, device):
                     device=device,
                 )
                 test.assertEqual(int(face.numpy()[0]), expected_face)
+
+
+def test_mixed_sign_group_root_isolation(test, device):
+    """Find each group's root when group ids mix negative and non-negative values."""
+    if device.is_cpu:
+        constructors = ["sah", "median"]
+    else:
+        constructors = ["sah", "median", "lbvh"]
+
+    leaf_sizes = [1, 4]
+
+    # eight unit boxes along x, each with one triangle on its bottom face
+    num_items = 8
+    box_x = 2.0 * np.arange(num_items, dtype=np.float32)
+    lowers_np = np.zeros((num_items, 3), dtype=np.float32)
+    lowers_np[:, 0] = box_x
+    points_np = np.repeat(lowers_np, 3, axis=0)
+    points_np[1::3, 0] += 1.0
+    points_np[2::3, 1] += 1.0
+
+    lowers = wp.array(lowers_np, dtype=wp.vec3, device=device)
+    uppers = wp.array(lowers_np + 1.0, dtype=wp.vec3, device=device)
+    points = wp.array(points_np, dtype=wp.vec3, device=device)
+    indices = wp.array(np.arange(3 * num_items, dtype=np.int32), dtype=int, device=device)
+
+    int32_info = np.iinfo(np.int32)
+    for group_ids in ((-2, -1, 0, 1), (int32_info.min, -1, 0, int32_info.max)):
+        # two items per group, not in the order of the groups
+        groups_np = np.array(group_ids, dtype=np.int32)[[2, 0, 3, 1, 0, 2, 1, 3]]
+        groups = wp.array(groups_np, dtype=int, device=device)
+
+        for leaf_size, constructor in itertools.product(leaf_sizes, constructors):
+            bvh = wp.Bvh(lowers, uppers, groups=groups, constructor=constructor, leaf_size=leaf_size)
+            mesh = wp.Mesh(
+                points,
+                indices,
+                groups=groups,
+                bvh_constructor=constructor,
+                bvh_leaf_size=leaf_size,
+            )
+
+            # An in-place rebuild sorts the leaves again, on CUDA devices always with the LBVH constructor.
+            # It is checked at leaf size 1 only, at which a rebuilt "sah" or "median" tree keeps its group roots.
+            for rebuilt in (False, True) if leaf_size == 1 else (False,):
+                if rebuilt:
+                    bvh.rebuild()
+
+                for group_id in group_ids:
+                    with test.subTest(
+                        group_ids=group_ids,
+                        constructor=constructor,
+                        leaf_size=leaf_size,
+                        rebuilt=rebuilt,
+                        group_id=group_id,
+                    ):
+                        hits = wp.zeros(num_items, dtype=int, device=device)
+                        wp.launch(
+                            bvh_query_aabb_group,
+                            dim=1,
+                            inputs=[
+                                bvh.id,
+                                wp.vec3(-10.0, -10.0, -10.0),
+                                wp.vec3(200.0, 10.0, 10.0),
+                                wp.array([group_id], dtype=int, device=device),
+                            ],
+                            outputs=[hits],
+                            device=device,
+                        )
+                        np.testing.assert_array_equal(hits.numpy(), (groups_np == group_id).astype(int))
+
+            # a ray through a triangle hits it only when the query starts from the root of the triangle's group
+            for group_id in group_ids:
+                with test.subTest(group_ids=group_ids, constructor=constructor, leaf_size=leaf_size, group_id=group_id):
+                    in_group = groups_np == group_id
+                    inside = int(np.flatnonzero(in_group)[0])
+                    outside = int(np.flatnonzero(~in_group)[0])
+                    for target, expected_face in ((inside, inside), (outside, -1)):
+                        face = wp.full(1, -1, dtype=int, device=device)
+                        wp.launch(
+                            mesh_query_ray_group,
+                            dim=1,
+                            inputs=[
+                                mesh.id,
+                                wp.vec3(float(box_x[target]) + 0.2, 0.2, -1.0),
+                                wp.vec3(0.0, 0.0, 1.0),
+                                group_id,
+                            ],
+                            outputs=[face],
+                            device=device,
+                        )
+                        test.assertEqual(int(face.numpy()[0]), expected_face)
 
 
 def test_ray_hits_single_bound(test, device):
@@ -668,6 +858,18 @@ add_function_test(TestGroupedBvh, "test_grouped_bvh_ray", test_bvh_query_ray, de
 add_function_test(TestGroupedBvh, "test_grouped_ray_hits_single_bound", test_ray_hits_single_bound, devices=devices)
 add_function_test(TestGroupedBvh, "test_heterogeneous_group_sizes", test_heterogeneous_group_sizes, devices=devices)
 add_function_test(TestGroupedBvh, "test_sparse_group_root_isolation", test_sparse_group_root_isolation, devices=devices)
+add_function_test(
+    TestGroupedBvh, "test_mixed_sign_group_root_isolation", test_mixed_sign_group_root_isolation, devices=devices
+)
+add_function_test(
+    TestGroupedBvh, "test_grouped_mesh_winding_number_sign", test_grouped_mesh_winding_number_sign, devices=devices
+)
+add_function_test(
+    TestGroupedBvh,
+    "test_grouped_mesh_refit_with_winding_number",
+    test_grouped_mesh_refit_with_winding_number,
+    devices=devices,
+)
 
 add_function_test(
     TestGroupedBvh,

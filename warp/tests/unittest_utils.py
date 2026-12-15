@@ -186,6 +186,46 @@ def get_test_devices(mode: str | None = None):
     return devices
 
 
+CUTILE_SKIP_REASON = "Requires cuda.tile_preview and a supported tileiras"
+"""Skip message shared by every test that needs the cuTile foreign-function toolchain."""
+
+CUTILE_WINDOWS_SKIP_REASON = "cuTile compiles fail intermittently on Windows while cleaning up temporary toolkit links"
+"""Skip message for tests that compile cuTile kernels on Windows.
+
+On Windows, ``cuda.tile_preview`` works around ``tileiras`` not finding nvJitLink in the pip CUDA
+toolkit by hard-linking the toolkit into a temporary directory for every compile. Deleting that
+directory can fail while a linked executable such as ``ptxas.exe`` is still in use, and the error
+fails the compile. Remove these skips once ``cuda.tile_preview`` tolerates that cleanup failure.
+"""
+
+
+@functools.cache
+def cutile_available() -> bool:
+    """Return True if ``cuda.tile`` and ``cuda.tile_preview`` are importable (no GPU or ``tileiras`` needed)."""
+    try:
+        return all(importlib.util.find_spec(m) is not None for m in ("cuda.tile", "cuda.tile_preview"))
+    except (ImportError, ValueError):
+        return False
+
+
+@functools.cache
+def cutile_toolchain_available() -> bool:
+    """Return True if ``cuda.tile_preview`` is importable and a supported ``tileiras`` is findable.
+
+    ``tileiras`` is resolved the way the bridge resolves it (``WARP_TILEIR_TOOLCHAIN``, the
+    ``nvidia-cuda-tileiras`` wheel, then ``PATH``) and must meet the bridge's release floor.
+    """
+    if not cutile_available():
+        return False
+    import warp._src.cutile as _cutile  # noqa: PLC0415
+
+    try:
+        _cutile._check_tileiras_release(_cutile._find_tileiras())
+    except RuntimeError:
+        return False
+    return True
+
+
 def get_cuda_test_devices(mode=None):
     devices = get_test_devices(mode=mode)
     return [d for d in devices if d.is_cuda]
@@ -272,6 +312,68 @@ def get_selected_cuda_test_devices_with_mempool(mode: str | None = None):
     support is required for in-capture allocation on CUDA.
     """
     return [d for d in get_selected_cuda_test_devices(mode) if d.is_mempool_supported]
+
+
+def _require_limited_native_pool(test, device):
+    """Skip ``test`` unless ``device`` supports the bounded pools of :func:`_limited_native_pool`.
+
+    Call this before :func:`run_test_in_subprocess`, so that the skip is reported by the parent.
+    """
+    if not device.is_mempool_supported:
+        test.skipTest("CUDA memory pools are not supported")
+    if wp._src.context.runtime.driver_version < (13, 0):
+        test.skipTest("Limited-size CUDA memory pools require driver 13.0")
+
+
+@contextlib.contextmanager
+def _limited_native_pool(test, device, max_bytes):
+    """Replace the device's current CUDA memory pool with one limited to ``max_bytes`` bytes.
+
+    Stream-ordered allocations, by Warp's memory-pool allocator and by native scratch
+    allocations, then fail once the bounded pool is full. The original pool is restored
+    on exit.
+    """
+    _require_limited_native_pool(test, device)
+
+    class PoolProps(ctypes.Structure):
+        # CUmemPoolProps
+        _fields_ = (
+            ("alloc_type", ctypes.c_int),
+            ("handle_types", ctypes.c_int),
+            ("location_type", ctypes.c_int),
+            ("location_id", ctypes.c_int),
+            ("win32_security_attributes", ctypes.c_void_p),
+            ("max_size", ctypes.c_size_t),
+            ("usage", ctypes.c_ushort),
+            ("reserved", ctypes.c_ubyte * 54),
+        )
+
+    driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+    driver.cuDeviceGet.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    driver.cuDeviceGetMemPool.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    driver.cuDeviceSetMemPool.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    driver.cuMemPoolCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(PoolProps)]
+    driver.cuMemPoolDestroy.argtypes = [ctypes.c_void_p]
+    cu_device = ctypes.c_int()
+    original = ctypes.c_void_p()
+    pool = ctypes.c_void_p()
+    test.assertEqual(driver.cuDeviceGet(ctypes.byref(cu_device), device.ordinal), 0)
+    test.assertEqual(driver.cuDeviceGetMemPool(ctypes.byref(original), cu_device), 0)
+    # CU_MEM_ALLOCATION_TYPE_PINNED on CU_MEM_LOCATION_TYPE_DEVICE
+    props = PoolProps(alloc_type=1, location_type=1, location_id=cu_device.value, max_size=max_bytes)
+    test.assertEqual(driver.cuMemPoolCreate(ctypes.byref(pool), ctypes.byref(props)), 0)
+    try:
+        wp.synchronize_device(device)
+        test.assertEqual(driver.cuDeviceSetMemPool(cu_device, pool), 0)
+        try:
+            yield
+        finally:
+            try:
+                wp.synchronize_device(device)
+            finally:
+                test.assertEqual(driver.cuDeviceSetMemPool(cu_device, original), 0)
+    finally:
+        test.assertEqual(driver.cuMemPoolDestroy(pool), 0)
 
 
 class StreamCapture:
@@ -490,6 +592,40 @@ def run_python_subprocess(
         raise
 
 
+def _get_importable_test_id(test: unittest.TestCase) -> str:
+    """Return the test ID with a ``__main__`` module replaced by its importable name.
+
+    Running a test file by path names its module ``__main__``, which a child
+    interpreter cannot import. Recover the module name from ``python -m`` or
+    from the file's location relative to the directory holding the ``warp``
+    package. Return the test ID unchanged when neither is available.
+    """
+    test_id = test.id()
+    main_prefix = "__main__."
+    if not test_id.startswith(main_prefix):
+        return test_id
+
+    main_module = sys.modules["__main__"]
+    main_spec = getattr(main_module, "__spec__", None)
+    if main_spec is not None and main_spec.name:
+        module_name = main_spec.name
+    else:
+        main_file = getattr(main_module, "__file__", None)
+        if main_file is None:
+            return test_id
+        package_parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        try:
+            relative_path = os.path.relpath(os.path.abspath(main_file), package_parent)
+        except ValueError:
+            # Windows paths on different drives have no relative path.
+            return test_id
+        if relative_path.startswith(os.pardir):
+            return test_id
+        module_name = os.path.splitext(relative_path)[0].replace(os.sep, ".")
+
+    return f"{module_name}.{test_id[len(main_prefix) :]}"
+
+
 def run_test_in_subprocess(
     test: unittest.TestCase,
     *,
@@ -516,7 +652,7 @@ def run_test_in_subprocess(
         so the caller can execute the test body there.
     """
 
-    test_id = test.id()
+    test_id = _get_importable_test_id(test)
     isolation_env = "WARP_ISOLATED_TEST_ID"
     if os.environ.get(isolation_env) == test_id:
         return False

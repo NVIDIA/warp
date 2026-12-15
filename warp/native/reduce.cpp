@@ -211,19 +211,27 @@ void wp_array_sum_double_host(uint64_t a, uint64_t out, int count, int byte_stri
 }
 
 #if !WP_ENABLE_CUDA
-void wp_array_inner_float_device(
+bool wp_array_inner_float_device(
     uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_length
 )
 {
+    return false;
 }
 
-void wp_array_inner_double_device(
+bool wp_array_inner_double_device(
     uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_length
 )
 {
+    return false;
 }
 
-void wp_array_sum_float_device(uint64_t a, uint64_t out, int count, int byte_stride_a, int type_length) { }
+bool wp_array_sum_float_device(uint64_t a, uint64_t out, int count, int byte_stride_a, int type_length)
+{
+    return false;
+}
 
-void wp_array_sum_double_device(uint64_t a, uint64_t out, int count, int byte_stride_a, int type_length) { }
+bool wp_array_sum_double_device(uint64_t a, uint64_t out, int count, int byte_stride_a, int type_length)
+{
+    return false;
+}
 #endif

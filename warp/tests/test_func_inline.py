@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import platform
 import re
 import tempfile
 import unittest
@@ -35,6 +36,37 @@ def test_noinline_func_runs(test, device):
     values = wp.empty(128, dtype=float, device=device)
     wp.launch(apply_scale, dim=values.shape, inputs=[values], device=device)
     assert_np_equal(values.numpy(), np.arange(128, dtype=np.float32) * 2.0)
+
+
+# The generic x86-64 target keeps code generation independent of the host CPU. AVX-512
+# targets have enough caller-saved registers that the helper below would not need the
+# registers its caller keeps values in.
+X86_64_CLEARANCE_FLAGS = "-target-cpu x86-64 -mllvm=-undef-reg-clearance=4294967295"
+
+
+@wp.func(inline=False)
+def product_out_of_line(
+    a: wp.float64, b: wp.float64, c: wp.float64, d: wp.float64, e: wp.float64, f: wp.float64, n: wp.int64
+):
+    r = (a + e) * (b + f) * (c + e) * (d + f)
+    return r * wp.float64(n)
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"cpu_compiler_flags": X86_64_CLEARANCE_FLAGS})
+def sum_across_out_of_line_call(x: wp.array[wp.float64], n: wp.array[wp.int64], out: wp.array[wp.float64]):
+    i = wp.tid()
+    p0 = x[0] * x[1]
+    p1 = x[1] + x[2]
+    p2 = x[2] - x[3]
+    p3 = x[3] * x[4]
+    p4 = x[4] + x[5]
+    p5 = x[5] - x[6]
+    p6 = x[6] * x[7]
+    p7 = x[7] + x[8]
+    p8 = x[8] - x[9]
+    p9 = x[9] * x[0]
+    h = product_out_of_line(x[0], x[1], x[2], x[3], x[4], x[5], n[i])
+    out[i] = h + p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9
 
 
 class TestFuncInline(unittest.TestCase):
@@ -199,6 +231,24 @@ class TestFuncInline(unittest.TestCase):
         defined, called = self._out_of_line(ptx, "forced_inline")
         self.assertFalse(defined, "inline=True helper was left out of line")
         self.assertFalse(called, "inline=True helper is still called out of line")
+
+    @unittest.skipUnless(platform.machine().lower() in ("x86_64", "amd64"), "requires an x86-64 CPU")
+    @unittest.skipUnless(wp.is_cpu_available(), "requires CPU support")
+    def test_noinline_call_preserves_caller_values(self):
+        """Keep the values that a CPU kernel holds across a non-inlined call.
+
+        The kernel holds ten values across the call, enough to fill every XMM register
+        that the Windows x64 convention preserves. When the helper converts an integer,
+        every register that the convention lets it overwrite holds an argument or an
+        intermediate result, and the module compiles with Warp's x86-64 setting for
+        unused conversion operands.
+        """
+        x = wp.array(np.arange(1.0, 11.0), dtype=wp.float64, device="cpu")
+        n = wp.array([3], dtype=wp.int64, device="cpu")
+        out = wp.zeros(1, dtype=wp.float64, device="cpu")
+        wp.launch(sum_across_out_of_line_call, dim=1, inputs=[x, n], outputs=[out], device="cpu")
+        # (1 + 5) * (2 + 6) * (3 + 5) * (4 + 6) * 3 = 11520, and p0 through p9 add up to 118.
+        self.assertEqual(out.numpy()[0], 11638.0)
 
     def test_inline_macros_defined_in_builtin_header(self):
         """Define the inline macros for every backend in the shared native header."""

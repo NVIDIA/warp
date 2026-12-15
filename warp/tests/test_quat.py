@@ -1980,7 +1980,6 @@ def test_quat_backward(test, device):
         wp.launch(quat_grad, dim=1, inputs=(q,), device=device)
 
     tape.backward()
-    wp.synchronize_device(device)
 
 
 @wp.kernel(enable_backward=False)
@@ -2343,7 +2342,6 @@ def test_quat_indexing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize_device(device)
     fn()
 
 
@@ -2406,7 +2404,6 @@ def test_quat_slicing_assign(test, device):
         fn()
 
     wp.launch(kernel, 1, device=device)
-    wp.synchronize_device(device)
     fn()
 
 

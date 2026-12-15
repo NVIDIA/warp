@@ -237,7 +237,6 @@ def run_bool_vec_assign():
 
 def test_bool_vec_assign(test, device):
     wp.launch(run_bool_vec_assign, 1, device=device)
-    wp.synchronize_device(device)
     bool_vec_assign()
 
 

@@ -81,9 +81,10 @@ template <typename Type> void hash_grid_rem_descriptor(uint64_t id)
 
 // implemented in hashgrid.cu
 template <typename Type>
-void hash_grid_rebuild_device(
+bool hash_grid_rebuild_device(
     const HashGrid_t<Type>& grid, const wp::array_t<vec_t<3, Type>>& points, const wp::array_t<int>* groups
 );
+template <typename Type> bool hash_grid_write_device_descriptor(HashGrid_t<Type>* dst, const HashGrid_t<Type>& grid);
 
 }  // namespace wp
 
@@ -266,55 +267,57 @@ template <typename Type> void hash_grid_destroy_device_impl(uint64_t id)
 }
 
 
-template <typename Type> void hash_grid_reserve_device_impl(uint64_t id, int num_points, bool with_groups)
+template <typename Type> bool hash_grid_reserve_device_impl(uint64_t id, int num_points, bool with_groups)
 {
     static const char* tag = "(native:hashgrid)";
     HashGrid_t<Type> grid;
 
     if (!hash_grid_get_descriptor(id, grid))
-        return;
+        return false;
 
     ContextGuard guard(grid.context);
-    bool resized = false;
+    const bool resize_points = num_points > grid.max_points;
+    const bool resize_keys = with_groups && num_points > grid.max_keys;
+    if (!resize_points && !resize_keys)
+        return true;
 
-    if (num_points > grid.max_points) {
-        wp_free_device(WP_CURRENT_CONTEXT, grid.point_cells);
-        wp_free_device(WP_CURRENT_CONTEXT, grid.point_ids);
-
-        const int num_to_alloc = num_points * 3 / 2;
+    // Keep the previous descriptor valid if any replacement allocation fails.
+    const HashGrid_t<Type> previous = grid;
+    const int num_to_alloc = num_points * 3 / 2;
+    if (resize_points) {
         grid.point_cells = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, 2 * num_to_alloc * sizeof(int), tag);
         grid.point_ids = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, 2 * num_to_alloc * sizeof(int), tag);
         grid.max_points = num_to_alloc;
-
-        resized = true;
     }
-
-    if (with_groups && num_points > grid.max_keys) {
-        wp_free_device(WP_CURRENT_CONTEXT, grid.point_keys);
-
-        // 2x for radix sort auxiliary buffers, matching point_cells/point_ids above
-        const int num_to_alloc = num_points * 3 / 2;
+    if (resize_keys) {
+        // 2x for radix sort auxiliary buffers, matching point_cells/point_ids above.
         grid.point_keys = (uint64_t*)wp_alloc_device(WP_CURRENT_CONTEXT, 2 * num_to_alloc * sizeof(uint64_t), tag);
         grid.max_keys = num_to_alloc;
-
-        resized = true;
     }
 
-    if (resized) {
-        // update device side grid descriptor, todo: this is
-        // slightly redundant since it is performed again
-        // inside hash_grid_update_device_impl(), but since
-        // reserve can be called from Python we need to make
-        // sure it is consistent
-        wp_memcpy_h2d(WP_CURRENT_CONTEXT, (HashGrid_t<Type>*)id, &grid, sizeof(HashGrid_t<Type>));
-
-        // update host side grid descriptor
-        hash_grid_add_descriptor(id, grid);
+    if ((resize_points && (!grid.point_cells || !grid.point_ids)) || (resize_keys && !grid.point_keys)
+        || !hash_grid_write_device_descriptor((HashGrid_t<Type>*)id, grid)) {
+        if (resize_points) {
+            wp_free_device(WP_CURRENT_CONTEXT, grid.point_cells);
+            wp_free_device(WP_CURRENT_CONTEXT, grid.point_ids);
+        }
+        if (resize_keys)
+            wp_free_device(WP_CURRENT_CONTEXT, grid.point_keys);
+        return false;
     }
+
+    if (resize_points) {
+        wp_free_device(WP_CURRENT_CONTEXT, previous.point_cells);
+        wp_free_device(WP_CURRENT_CONTEXT, previous.point_ids);
+    }
+    if (resize_keys)
+        wp_free_device(WP_CURRENT_CONTEXT, previous.point_keys);
+
+    // Publish the new buffers only after all replacements are ready.
+    hash_grid_add_descriptor(id, grid);
+    return true;
 }
 
-// Note: For device update, we use a static local variable for CUDA graph compatibility.
-// We need separate static variables for each type to avoid aliasing issues.
 template <typename Type>
 void hash_grid_update_device_impl(
     uint64_t id, Type cell_width, const wp::array_t<vec_t<3, Type>>* points, const wp::array_t<int>* groups
@@ -323,15 +326,11 @@ void hash_grid_update_device_impl(
     // array dtypes, shapes, and devices are validated by HashGrid.build() before reaching native code
     const int num_points = points->shape[0];
 
-    // host grid must be static so that we can
-    // perform host->device memcpy from this variable
-    // and have it safely recorded inside CUDA graphs
-    static HashGrid_t<Type> grid;
+    HashGrid_t<Type> grid;
 
     if (hash_grid_get_descriptor(id, grid)) {
-        hash_grid_reserve_device_impl<Type>(id, num_points, groups != nullptr);
-
-        if (!hash_grid_get_descriptor(id, grid)) {
+        if (!hash_grid_reserve_device_impl<Type>(id, num_points, groups != nullptr)
+            || !hash_grid_get_descriptor(id, grid)) {
             return;
         }
 
@@ -342,10 +341,9 @@ void hash_grid_update_device_impl(
         grid.cell_width_inv = Type(1) / cell_width;
         grid.has_groups = groups ? 1 : 0;
 
-        hash_grid_rebuild_device(grid, *points, groups);
-
-        // update device side grid descriptor
-        wp_memcpy_h2d(WP_CURRENT_CONTEXT, (HashGrid_t<Type>*)id, &grid, sizeof(HashGrid_t<Type>));
+        if (!hash_grid_rebuild_device(grid, *points, groups)
+            || !hash_grid_write_device_descriptor((HashGrid_t<Type>*)id, grid))
+            return;
 
         // update host side grid descriptor
         hash_grid_add_descriptor(id, grid);
@@ -540,19 +538,25 @@ void wp_hash_grid_reserve_device(uint64_t id, int type, int num_points, bool wit
 
 namespace wp {
 
+template <typename Type> bool hash_grid_write_device_descriptor(HashGrid_t<Type>*, const HashGrid_t<Type>&)
+{
+    return false;
+}
+
 template <typename Type>
-void hash_grid_rebuild_device(
+bool hash_grid_rebuild_device(
     const HashGrid_t<Type>& grid, const wp::array_t<vec_t<3, Type>>& points, const wp::array_t<int>* groups
 )
 {
+    return false;
 }
 
 // Explicit instantiations
-template void
+template bool
 hash_grid_rebuild_device<half>(const HashGrid_t<half>&, const wp::array_t<vec_t<3, half>>&, const wp::array_t<int>*);
-template void
+template bool
 hash_grid_rebuild_device<float>(const HashGrid_t<float>&, const wp::array_t<vec_t<3, float>>&, const wp::array_t<int>*);
-template void hash_grid_rebuild_device<double>(
+template bool hash_grid_rebuild_device<double>(
     const HashGrid_t<double>&, const wp::array_t<vec_t<3, double>>&, const wp::array_t<int>*
 );
 
