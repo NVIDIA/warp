@@ -207,6 +207,40 @@ def _quat_rotate_parts(qx: Any, qy: Any, qz: Any, qw: Any, x0: Any, x1: Any, x2:
     )
 
 
+# The spectral gap rules operate on either plain values or first-order jets:
+# differentiating the same rule supplies the curvature of the second-order factors.
+def _svd_epsilon(dtype):
+    return 1.0e-12 if dtype == wp.float64 else 1.0e-6
+
+
+@wp.func
+def _svd3_weights(si: Any, sj: Any, one: Any, eps: Any):
+    inv_gap = one / wp.min(sj * sj - si * si, -eps)
+    return inv_gap * sj, inv_gap * si
+
+
+@wp.func
+def _svd2_angles(p01: Any, p10: Any, total: Any, diff: Any, eps: Any, zero: Any, two: Any):
+    skew = zero
+    sym = zero
+    if wp.value(total) > wp.value(zero):
+        skew = (p01 - p10) / (two * total)
+    if wp.value(diff) > eps * wp.value(total):
+        sym = (p01 + p10) / (two * diff)
+    return skew - sym, -skew - sym
+
+
+@wp.func
+def _eig3_gap(x: Any, floor: Any, zero: Any):
+    # Match adj_eig3's gap floor, including a finite forward derivative at an
+    # exactly repeated eigenvalue. A clamped gap is locally constant.
+    if wp.abs(wp.value(x)) < wp.value(floor):
+        if wp.value(x) < zero:
+            return -floor
+        return floor
+    return x
+
+
 def _make_jet_space(width: int, dtype):
     _check_space_args(width, dtype)
 
@@ -2123,7 +2157,7 @@ def _make_jet_space(width: int, dtype):
     # than differentiating the iterations.
     # ------------------------------------------------------------------
 
-    svd_epsilon = 1.0e-12 if dtype == wp.float64 else 1.0e-6
+    svd_epsilon = _svd_epsilon(dtype)
 
     @wp.func
     def jet_svd3(A: JetMat33):
@@ -2136,32 +2170,12 @@ def _make_jet_space(width: int, dtype):
         sx = Compute(sigma[0])
         sy = Compute(sigma[1])
         sz = Compute(sigma[2])
-        f01 = Compute(1.0) / wp.min(sy * sy - sx * sx, -eps)
-        f02 = Compute(1.0) / wp.min(sz * sz - sx * sx, -eps)
-        f12 = Compute(1.0) / wp.min(sz * sz - sy * sy, -eps)
+        u01, v01 = _svd3_weights(sx, sy, Compute(1.0), eps)
+        u02, v02 = _svd3_weights(sx, sz, Compute(1.0), eps)
+        u12, v12 = _svd3_weights(sy, sz, Compute(1.0), eps)
         zero = dtype(0.0)
-        Fu = NativeMat33(
-            zero,
-            dtype(f01 * sy),
-            dtype(f02 * sz),
-            dtype(-f01 * sx),
-            zero,
-            dtype(f12 * sz),
-            dtype(-f02 * sx),
-            dtype(-f12 * sy),
-            zero,
-        )
-        Fv = NativeMat33(
-            zero,
-            dtype(f01 * sx),
-            dtype(f02 * sx),
-            dtype(-f01 * sy),
-            zero,
-            dtype(f12 * sy),
-            dtype(-f02 * sz),
-            dtype(-f12 * sz),
-            zero,
-        )
+        Fu = NativeMat33(zero, dtype(u01), dtype(u02), dtype(-v01), zero, dtype(u12), dtype(-v02), dtype(-v12), zero)
+        Fv = NativeMat33(zero, dtype(v01), dtype(v02), dtype(-u01), zero, dtype(v12), dtype(-u02), dtype(-u12), zero)
         UT = wp.transpose(U)
         dU = GradMat9()
         dsigma = GradVec3()
@@ -2193,9 +2207,11 @@ def _make_jet_space(width: int, dtype):
         # is well defined unless A = 0, and drop only the symmetric one at nearly repeated
         # singular values, so that derivatives of U V^T stay exact there.
         U, sigma, V = wp.svd2(A.value)
-        eps = dtype(svd_epsilon)
-        s_sum = sigma[0] + sigma[1]
-        s_diff = sigma[0] - sigma[1]
+        # Form the angles in float32 for float16: s0 + s1 and the doubled denominators
+        # overflow for singular values that are themselves representable.
+        eps = Compute(svd_epsilon)
+        s_sum = Compute(sigma[0]) + Compute(sigma[1])
+        s_diff = Compute(sigma[0]) - Compute(sigma[1])
         UT = wp.transpose(U)
         dU = GradMat4()
         dsigma = GradVec2()
@@ -2206,14 +2222,11 @@ def _make_jet_space(width: int, dtype):
                 for c in range(2):
                     dA[r, c] = A.grad[r * 2 + c, q]
             P = UT * dA * V
-            skew = dtype(0.0)
-            if s_sum > dtype(0.0):
-                skew = (P[0, 1] - P[1, 0]) / (dtype(2.0) * s_sum)
-            sym = dtype(0.0)
-            if s_diff > eps * s_sum:
-                sym = (P[0, 1] + P[1, 0]) / (dtype(2.0) * s_diff)
-            alpha = skew - sym
-            beta = -skew - sym
+            wide_alpha, wide_beta = _svd2_angles(
+                Compute(P[0, 1]), Compute(P[1, 0]), s_sum, s_diff, eps, Compute(0.0), Compute(2.0)
+            )
+            alpha = dtype(wide_alpha)
+            beta = dtype(wide_beta)
             dUq = U * NativeMat22(dtype(0.0), alpha, -alpha, dtype(0.0))
             dVq = V * NativeMat22(dtype(0.0), beta, -beta, dtype(0.0))
             for r in range(2):
@@ -2224,23 +2237,11 @@ def _make_jet_space(width: int, dtype):
         return JetMat22(U, dU), JetVec2(sigma, dsigma), JetMat22(V, dV)
 
     @wp.func
-    def _eigen_gap(x: dtype) -> dtype:
-        # adj_eig3 keeps eigenvalue gaps at least 1e-6 in magnitude. It leaves an
-        # exact zero alone, which forward mode cannot afford: without knowing
-        # whether dQ is used, it would turn dQ into inf or NaN at every matrix
-        # with a repeated eigenvalue, such as the identity.
-        if x < dtype(0.0) and x > dtype(-1.0e-6):
-            return dtype(-1.0e-6)
-        if x >= dtype(0.0) and x < dtype(1.0e-6):
-            return dtype(1.0e-6)
-        return x
-
-    @wp.func
     def jet_eig3(A: JetMat33):
         Q, d = wp.eig3(A.value)
-        f01 = dtype(1.0) / _eigen_gap(d[1] - d[0])
-        f02 = dtype(1.0) / _eigen_gap(d[2] - d[0])
-        f12 = dtype(1.0) / _eigen_gap(d[2] - d[1])
+        f01 = dtype(1.0) / _eig3_gap(d[1] - d[0], dtype(1.0e-6), dtype(0.0))
+        f02 = dtype(1.0) / _eig3_gap(d[2] - d[0], dtype(1.0e-6), dtype(0.0))
+        f12 = dtype(1.0) / _eig3_gap(d[2] - d[1], dtype(1.0e-6), dtype(0.0))
         zero = dtype(0.0)
         F = NativeMat33(zero, f01, f02, -f01, zero, f12, -f02, -f12, zero)
         QT = wp.transpose(Q)
@@ -2900,9 +2901,13 @@ def _build_slot_helpers(base, kinds, width: int, dtype, second_order: bool, incl
     for s, kind in enumerate(kinds):
         components = _slot_components(kind)
         if second_order and kind != "scalar":
-            # A second-order vector jet is one scalar jet per component.
-            scalars = ", ".join(f"variable(v{s}[{k}], {offset + k})" for k in range(len(components)))
-            lines.append(f"    j{s} = Jet_{kind}({scalars})")
+            entries = [
+                f"variable(v{s}[{', '.join(map(str, index))}], {offset + k})" for k, index in enumerate(components)
+            ]
+            if len(_SLOT_SHAPES[kind]) == 2:
+                cols = _SLOT_SHAPES[kind][1]
+                entries = [f"Jet_vec{cols}({', '.join(entries[i : i + cols])})" for i in range(0, len(entries), cols)]
+            lines.append(f"    j{s} = Jet_{kind}({', '.join(entries)})")
         else:
             lines.append(f"    c{s} = Grad_{kind}()")
             for k, _ in enumerate(components):
@@ -3117,7 +3122,7 @@ def JetSpace(slots, dtype=None, *, width=None):
 # state is O(k^2), so this is a small-k strategy: register pressure grows
 # quadratically where the first-order jet's grows linearly.
 #
-# Scalars, plus vec2/vec3 built from one scalar jet per component; no matrices.
+# Compound jets hold one scalar jet per component.
 # ==========================================================================
 
 
@@ -3671,23 +3676,6 @@ def _make_jet_space2(width: int, dtype):
     @wp.func
     def jet_mul(a: Jet2Scalar, b: NativeVec3) -> Jet2Vec3:
         return Jet2Vec3(a * b[0], a * b[1], a * b[2])
-
-    # A plain matrix times a vector jet, one row at a time.
-
-    NativeMat22 = matrix((2, 2), dtype)
-    NativeMat33 = matrix((3, 3), dtype)
-
-    @wp.func
-    def jet_mul(a: NativeMat22, b: Jet2Vec2) -> Jet2Vec2:
-        return Jet2Vec2(a[0, 0] * b.x + a[0, 1] * b.y, a[1, 0] * b.x + a[1, 1] * b.y)
-
-    @wp.func
-    def jet_mul(a: NativeMat33, b: Jet2Vec3) -> Jet2Vec3:
-        return Jet2Vec3(
-            a[0, 0] * b.x + a[0, 1] * b.y + a[0, 2] * b.z,
-            a[1, 0] * b.x + a[1, 1] * b.y + a[1, 2] * b.z,
-            a[2, 0] * b.x + a[2, 1] * b.y + a[2, 2] * b.z,
-        )
 
     # Division by a jet takes one reciprocal and multiplies, rather than dividing
     # every component.
@@ -4333,6 +4321,9 @@ def _make_jet_space2(width: int, dtype):
     _register("smoothstep", jet_smoothstep)
     _register("assign_copy", jet_assign_copy)
 
+    from warp._src.jet_matrix import make_matrix_types  # noqa: PLC0415
+
+    matrices = make_matrix_types(width, dtype, Jet2Scalar, Jet2Vec2, Jet2Vec3, vec2_constant, vec3_constant)
     return SimpleNamespace(
         width=width,
         dtype=dtype,
@@ -4356,7 +4347,9 @@ def _make_jet_space2(width: int, dtype):
         make_quat=quat_from_scalars,
         constant_quat=quat_constant,
         exp_map=quat_exp_map,
+        **matrices,
         _slot_jet_types={
+            **{kind: (matrices[kind], None) for kind in ("mat22", "mat23", "mat32", "mat33")},
             "scalar": (Jet2Scalar, Grad),
             "vec2": (Jet2Vec2, None),
             "vec3": (Jet2Vec3, None),
@@ -4381,16 +4374,17 @@ def JetSpace2(slots, dtype=None):
     Args:
         slots: The inputs differentiated with respect to. Either an integer
             ``n``, meaning ``n`` scalar inputs, or a sequence of types, one per
-            input: ``wp.float32``, ``wp.vec2``, ``wp.vec3`` or ``wp.quat``. A
-            spring over two nodes is ``(wp.vec3, wp.vec3)``, with width 6.
+            input. Accepts the same scalar, vector, quaternion, and matrix
+            types as :func:`warp.JetSpace`. A spring over two nodes is
+            ``(wp.vec3, wp.vec3)``, with width 6.
         dtype: Scalar type the jets are built on. Inferred from ``slots`` when
             they are Warp types; ``wp.float32`` when ``slots`` is an integer
             or contains only Python ``float``.
 
     Returns:
         A namespace holding the generated jet types (``scalar``, ``vec2``,
-        ``vec3``, ``quat``), the types of a scalar jet's ``grad`` and ``hess``
-        fields (``grad_type_scalar``, ``hess_type_scalar``), the helpers that
+        ``vec3``, ``quat``, ``mat22``, ``mat23``, ``mat32``, ``mat33``), the types of a
+        scalar jet's ``grad`` and ``hess`` fields (``grad_type_scalar``, ``hess_type_scalar``), the helpers that
         construct jets, including ``exp_map``, and ``jet_type(t)``, which looks a jet type up by the
         Warp type of the value as in :func:`warp.JetSpace`.
 
@@ -4416,7 +4410,10 @@ def JetSpace2(slots, dtype=None):
     ``spring_energy`` also runs on :func:`warp.JetSpace` jets. A second-order
     vector jet is one scalar jet per component, so it carries the same state as
     the function written out per component. ``variable(x, direction)`` seeds a
-    single scalar, for use in a loop.
+    single scalar, for use in a loop. For a matrix jet, ``F[i, j]`` accesses
+    the scalar jet for entry ``(i, j)``. Matrix slots seed entries in row-major
+    order. To construct a matrix from vector jets, pass its columns to
+    ``make_mat22``, ``make_mat23``, ``make_mat32``, or ``make_mat33``.
 
     A second-order jet carries the Hessian forward, so a kernel that only uses
     second-order jets needs no reverse-mode code. Declare it with
@@ -4432,11 +4429,6 @@ def JetSpace2(slots, dtype=None):
     :func:`warp.grad`), which reaches the same Hessian with linear state.
     """
     kinds, dtype = _normalize_slots(slots, dtype)
-    if any(kind not in ("scalar", "vec2", "vec3", "quat") for kind in kinds):
-        raise TypeError(
-            "Second-order jets support scalar, vec2, vec3 and quat slots, not matrix slots. Pass a matrix as its "
-            "columns or scalar components, or use a first-order JetSpace with a reverse sweep."
-        )
     width = sum(len(_slot_components(kind)) for kind in kinds)
 
     key = (width, dtype)

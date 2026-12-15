@@ -55,8 +55,7 @@ assembly step.
 | R7  | Matrix jets: `determinant`, `trace`, `transpose`, `inverse`, matmul                | Should   | Square `mat22`/`mat33` and rectangular `mat32`/`mat23` for deformation gradients |
 | R8  | Second-order jets giving a dense local Hessian in one forward pass                  | Should   | `wp.JetSpace2`; no tape required                 |
 
-**Non-goals**: second-order jets for matrix payloads
-([GH-2185](https://github.com/NVIDIA/warp/issues/2185)); a native symmetric matrix type for the
+**Non-goals**: a native symmetric matrix type for the
 Hessian; comparison operators dispatching through the overload table so
 `a < b` works on a jet ([GH-2184](https://github.com/NVIDIA/warp/issues/2184)); assembling the sparse
 global Hessian from the local blocks; choosing a sparsity pattern or a linear
@@ -161,8 +160,8 @@ J = wp.JetSpace(4)  # four scalar slots
 ```
 
 Supported slot types are scalars, `vec2`, `vec3`, `quat`, and the matrix
-shapes the matrix jets cover (second-order spaces take scalars, `vec2`, `vec3`
-and `quat`). A `quat` slot carries four directions, one per component, without
+shapes `mat22`, `mat23`, `mat32`, and `mat33`, in first-order and second-order
+spaces alike. A `quat` slot carries four directions, one per component, without
 the unit-norm constraint; `J.exp_map()` maps a `vec3` rotation-vector jet to a
 unit quaternion jet, for derivatives along rotations. A first-order jet
 quaternion holds a `4 x width` gradient, and a second-order one is four scalar
@@ -217,10 +216,10 @@ codegen can read it back, and cached by `(width, dtype, slots)`. All layouts of
 one width and dtype share the same jet types and arithmetic, so a space declared
 as `(wp.vec3, wp.vec3)` and one declared as `6` interoperate.
 
-**Second-order spaces** take scalar, `vec2` and `vec3` slots
-(`wp.JetSpace2((wp.vec3, wp.vec3))`), but not matrix slots. `seed(*values)` is
-available and builds a vector slot from one `variable` per component;
-`directional` is not, because a second-order jet is seeded along coordinates.
+**Second-order spaces** accept the same slot types as first-order spaces.
+`seed(*values)` seeds one coordinate direction per component, in row-major
+order for matrices. A matrix jet stores one vector jet per row, so indexing
+an entry yields its scalar value, gradient, and Hessian.
 
 ### Why registration on builtins is necessary
 
@@ -289,9 +288,9 @@ into Warp, where builtin registration is available and needs neither.
 This was originally deferred -- it does not reuse Warp's reverse-mode autodiff
 the way first-order jets do, and the state grows quadratically in the width --
 but the tradeoff is worth it for small local energies, so it was added as
-`wp.JetSpace2`, with scalar and vector payloads. See
-[Second-order jets](#second-order-jets) below. Matrix payloads are left as a
-non-goal ([GH-2185](https://github.com/NVIDIA/warp/issues/2185)).
+`wp.JetSpace2`, first with scalar and vector payloads and then with matrix
+payloads ([GH-2185](https://github.com/NVIDIA/warp/issues/2185)). See
+[Second-order jets](#second-order-jets) below.
 
 ### Key Implementation Details
 
@@ -469,40 +468,58 @@ scalars or vectors. Its point is that one function generic over its argument
 types serves every Hessian route, so the vector-form energies used with
 first-order jets no longer need scalar-form twins for `JetSpace2`.
 
-Matrix payloads are left out
-([GH-2185](https://github.com/NVIDIA/warp/issues/2185)). The same componentwise
-construction would apply, but the matrix overload surface (matmul, transpose,
-determinant, inverse, …) is much larger, and a matrix input can be passed as
-its columns or components in the meantime.
+**Matrix payloads.** `Jet2Mat22`, `Jet2Mat23`, `Jet2Mat32`, and `Jet2Mat33`
+([GH-2185](https://github.com/NVIDIA/warp/issues/2185)) are structs of one
+second-order vector jet per row. Entry and row access, arithmetic, `cw_mul`,
+`cw_div`, the products with matrices and vectors, `transpose`, `trace`, `ddot`,
+`outer`, `diag`, `get_diag`, `skew`, and the 2×2 determinant are composed from
+the vector overloads, as the vector operations are composed from the scalar
+ones. `inverse` divides the cofactor matrix by the determinant. `J.make_mat22()`
+and its three siblings build a matrix intermediate from jet-valued columns. Two
+kinds of operation have rules of their own:
+
+- The 3×3 determinant uses `d det(F) = Σᵢⱼ cof(F)ᵢⱼ dFᵢⱼ`. One cofactor row
+  gives the value, and all three rows contribute to the gradient and the
+  Hessian. Grouping the contributions by row lets the compiler reuse each
+  cofactor.
+- `svd2`, `svd3`, and `eig3` evaluate the first-order factor derivatives on a
+  first-order jet of `dA/dq`, whose gradient is one row of `A`'s Hessian, so
+  each direction `q` yields one Hessian row of every factor. First- and
+  second-order jets call the same gap helpers (`_svd3_weights`, `_svd2_angles`,
+  `_eig3_gap`), so both orders treat nearly repeated singular values and
+  eigenvalues by one rule.
 
 ## Coverage
 
 First-order (`wp.JetSpace`) and second-order (`wp.JetSpace2`) support, by
 operation family.
 
-| Family                                                                             | 1st-order scalar | 1st-order vec2/vec3 | 1st-order matrix   | 2nd-order scalar | 2nd-order vec2/vec3 |
-| ---------------------------------------------------------------------------------- | :--------------: | :-----------------: | :----------------: | :--------------: | :-----------------: |
-| Arithmetic (`+ - * / ** neg pos`)                                                  |        ✓         |          ✓          |         ✓          |        ✓         |          ✓          |
-| Transcendental (`sin cos tan exp log sqrt`)                                        |        ✓         |          –          |         –          |        ✓         |          –          |
-| Inverse-trig (`asin acos atan atan2`)                                              |        ✓         |          –          |         –          |        ✓         |          –          |
-| Branching (`min max clamp where abs sign`)                                         |        ✓         |          –          |         –          |        ✓         |          –          |
-| Indexing (`v[i]`, `extract`)                                                       |        ✓         |          ✓          |         ✓          |        –         |          ✓          |
-| Geometry (`dot length length_sq normalize cross`)                                  |        ✓         |          ✓          |         –          |        –         |          ✓          |
-| Component-wise (`cw_mul cw_div`)                                                   |        –         |          ✓          |         –          |        –         |          ✓          |
-| Matrix (`transpose trace determinant inverse`, matmul)                             |        –         |          –          | ✓ (mat22/33/32/23) |        –         |          –          |
-| Matrix (`F[i, j]` `F[i]` `ddot outer diag get_diag skew`, scalar-jet scaling)      |        –         |          ✓          | ✓ (mat22/33/32/23) |        –         |          –          |
-| More scalar functions (`sinh cosh tanh log2 log10 cbrt erf floor lerp smoothstep`) |        ✓         |          –          |         –          |        ✓         |          –          |
-| Subscript assignment (`v[i] = s`, `F[i, j] = s`), incl. reverse mode               |        –         |          ✓          |         ✓          |        –         |          ✓          |
-| Decompositions (`svd3 svd2 eig3`)                                                  |        –         |          –          |    ✓ (mat22/33)    |        –         |          –          |
-| Reverse-over-jet Hessian via `wp.Tape`                                             |        ✓         |          ✓          |         ✓          |       n/a        |         n/a         |
-| Reverse-over-jet Hessian via in-kernel `wp.grad` (no tape)                         |        ✓         |          ✓          |         ✓          |       n/a        |         n/a         |
-| Pure-forward Hessian (no tape, no reverse)                                         |       n/a        |         n/a         |        n/a         |        ✓         |          ✓          |
-| Quaternions (`+ - * neg`, `quat_rotate quat_rotate_inv quat_inverse quat_from_axis_angle dot length normalize`, `q[i]`, `exp_map`) | – | ✓ (quat) | – | – | ✓ (quat) |
+| Family                                                                             | 1st-order scalar | 1st-order vec2/vec3 | 1st-order matrix   | 2nd-order scalar | 2nd-order vec2/vec3 |  2nd-order matrix  |
+| ---------------------------------------------------------------------------------- | :--------------: | :-----------------: | :----------------: | :--------------: | :-----------------: | :----------------: |
+| Arithmetic (`+ - * / ** neg pos`)                                                  |        ✓         |          ✓          |         ✓          |        ✓         |          ✓          |         ✓          |
+| Transcendental (`sin cos tan exp log sqrt`)                                        |        ✓         |          –          |         –          |        ✓         |          –          |         –          |
+| Inverse-trig (`asin acos atan atan2`)                                              |        ✓         |          –          |         –          |        ✓         |          –          |         –          |
+| Branching (`min max clamp where abs sign`)                                         |        ✓         |          –          |         –          |        ✓         |          –          |         –          |
+| Indexing (`v[i]`, `extract`)                                                       |        ✓         |          ✓          |         ✓          |        –         |          ✓          |         ✓          |
+| Geometry (`dot length length_sq normalize cross`)                                  |        ✓         |          ✓          |         –          |        –         |          ✓          |         –          |
+| Component-wise (`cw_mul cw_div`)                                                   |        –         |          ✓          |         ✓          |        –         |          ✓          |         ✓          |
+| Matrix (`transpose trace determinant inverse`, matmul)                             |        –         |          –          | ✓ (mat22/33/32/23) |        –         |          –          | ✓ (mat22/33/32/23) |
+| Matrix (`F[i, j]` `F[i]` `ddot outer diag get_diag skew`, scalar-jet scaling)      |        –         |          ✓          | ✓ (mat22/33/32/23) |        –         |          ✓          | ✓ (mat22/33/32/23) |
+| More scalar functions (`sinh cosh tanh log2 log10 cbrt erf floor lerp smoothstep`) |        ✓         |          –          |         –          |        ✓         |          –          |         –          |
+| Subscript assignment (`v[i] = s`, `F[i, j] = s`), incl. reverse mode               |        –         |          ✓          |         ✓          |        –         |          ✓          |         ✓          |
+| Decompositions (`svd3 svd2 eig3`)                                                  |        –         |          –          |    ✓ (mat22/33)    |        –         |          –          |    ✓ (mat22/33)    |
+| Reverse-over-jet Hessian via `wp.Tape`                                             |        ✓         |          ✓          |         ✓          |       n/a        |         n/a         |        n/a         |
+| Reverse-over-jet Hessian via in-kernel `wp.grad` (no tape)                         |        ✓         |          ✓          |         ✓          |       n/a        |         n/a         |        n/a         |
+| Pure-forward Hessian (no tape, no reverse)                                         |       n/a        |         n/a         |        n/a         |        ✓         |          ✓          |         ✓          |
+| Quaternions (`+ - * neg`, `quat_rotate quat_rotate_inv quat_inverse quat_from_axis_angle dot length normalize`, `q[i]`, `exp_map`) | – | ✓ (quat) | – | – | ✓ (quat) |         –          |
 
-Not covered: second-order matrix jets ([GH-2185](https://github.com/NVIDIA/warp/issues/2185)); a native symmetric
-matrix type for the Hessian; overloaded comparisons ([GH-2184](https://github.com/NVIDIA/warp/issues/2184)).
+Not covered: a native symmetric matrix type for the Hessian; overloaded
+comparisons ([GH-2184](https://github.com/NVIDIA/warp/issues/2184)).
 Quaternion jets are checked in `test_jet_quat.py` against native reverse mode,
-with Hessians against finite differences of it, on CPU and CUDA.
+with Hessians against finite differences of it, on CPU and CUDA. Second-order
+matrix jets are checked in `test_jet_matrix.py` against the same energies
+written with scalar jets, and against finite differences of first-order jet
+gradients.
 
 ## Testing Strategy
 

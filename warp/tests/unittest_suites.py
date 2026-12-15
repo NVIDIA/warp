@@ -248,6 +248,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.test_intersect import TestIntersect
     from warp.tests.test_iter import TestIter
     from warp.tests.test_jet import TestJet, TestJetSpace
+    from warp.tests.test_jet_matrix import TestJetMatrix
     from warp.tests.test_jet_ops import TestJetOps
     from warp.tests.test_jet_quat import TestJetQuat
     from warp.tests.test_kernel_cache import TestKernelCache
@@ -455,6 +456,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestJetSpace,
         TestJetQuat,
         TestJetOps,
+        TestJetMatrix,
         TestKernelAttributes,
         TestKernelCache,
         TestLarge,

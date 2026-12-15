@@ -585,11 +585,10 @@ class TestJetSpace(unittest.TestCase):
         self.assertIs(spring.scalar.vars["grad"].type, spring.grad_type_scalar)
         self.assertIs(spring.scalar.vars["hess"].type, spring.hess_type_scalar)
         self.assertFalse(hasattr(spring, "grad_type"))
-        with self.assertRaises(TypeError):
-            spring.jet_type(wp.mat22)
+        self.assertIs(spring.jet_type(wp.mat22), spring.mat22)
 
     def test_jet_space2_slots(self):
-        """Check second-order spaces take scalar, vec2 and vec3 slots but not matrices."""
+        """Check second-order slot widths and precision."""
         self.assertIs(wp.JetSpace2((wp.float32, wp.float32)), wp.JetSpace2(2))
         self.assertEqual(wp.JetSpace2(3).width, 3)
 
@@ -600,8 +599,9 @@ class TestJetSpace(unittest.TestCase):
         self.assertEqual(wp.JetSpace2((wp.vec3, wp.float32, wp.vec2)).width, 6)
         self.assertIs(wp.JetSpace2(wp.vec3d).dtype, wp.float64)
 
-        with self.assertRaisesRegex(TypeError, "matrix"):
-            wp.JetSpace2((wp.vec3, wp.mat33))
+        self.assertEqual(wp.JetSpace2((wp.vec3, wp.mat33)).width, 12)
+        with self.assertRaises(TypeError):
+            wp.JetSpace2(wp.mat44)
 
 
 # ===========================================================================

@@ -95,8 +95,8 @@ Add a `unittest` FEM module and register it in `default_suite`. Use independentl
 
 Limitations:
 
-- The energy and any helper function it calls must accept jet types, for example with `Any` annotations. Jets overload arithmetic, transcendental functions, `dot`, `length`, `transpose`, `trace`, `determinant`, `inverse`, and componentwise operations, but not `ddot` or `outer`.
-- `JetSpace2` has scalar, `vec2`, and `vec3` types only. Tangents of energies that evaluate a matrix, such as the gradient of a vector field, are rejected before code generation with a `NotImplementedError` naming the operator and field. Second-order matrix jets could be built from rows of second-order vector jets, since products, transposes, determinants, and traces reduce to existing `dot`, `cross`, and `extract` overloads. An in-kernel `wp.grad` over first-order jets is an alternative that avoids new jet types.
+- The energy and any helper function it calls must accept jet types, for example with `Any` annotations. Jets overload arithmetic, transcendental functions, `dot`, `length`, `transpose`, `trace`, `determinant`, `inverse`, `ddot`, `outer`, and componentwise operations.
+- The second-order field evaluator constructs scalar, `vec2`, and `vec3` jets. It rejects matrix-valued operators such as the gradient of a vector field before code generation.
 
 With dispatch assembly, jets are batched: instead of one call per pair of local
 components, the jet directions are all local value and gradient components of the
@@ -119,11 +119,11 @@ Local Gauss–Newton and Hessian projection operators remain separate API decisi
 
 `differentiation="reverse_over_forward"` takes no options and consumes the same `fem.bind()` objects. Residuals are a single forward pass and use the jet backend unchanged. Tangents support generic and dispatch assembly. Dispatch goes through the batched local bilinear kernel that the jet backend also uses; generic assembly differentiates one test/trial pair at a time (see below).
 
-It removes the limitation of `JetSpace2`, which has no matrix types: only first-order jets are needed, and they exist for scalar, vector, and matrix values. Tangents of energies that use `fem.grad` of a vector field work. It also avoids the `K x K` Hessian state of a second-order jet, with `K` local components. The state per quadrature point is `O(K)` plus the `K x K` output block, and compile time does not grow with `K^2`.
+The first-order field evaluator supports scalar, vector, and matrix values, including `fem.grad` of a vector field. This backend also avoids the `K x K` Hessian state of a second-order jet, with `K` local components. The state per quadrature point is `O(K)` plus the `K x K` output block, and compile time does not grow with `K^2`.
 
 At a quadrature point, `_RofBoundField` evaluates `current + sum_i a[i] * test_i` as the value of a width-1 jet whose derivative is the local trial component `j` selected by `trial_index`; `a` is a coefficient vector with one entry per local test component. For each `j`, `directional_derivative` returns the jet's derivative coefficient `D_j(a)`, and `wp.grad` of that function returns the adjoint of `a` at `a = 0`, which is column `j` of the local tangent block `H[i, j]` for all test components `i` at once. The wrapper `reverse_over_forward_integrand` loops over `j`, fills a `K_test x K_trial` block, and returns it to the existing kernel with zero offsets, which scatters it as for jets. Argument parsing allows one binding with a test direction and one with a trial direction, which may be the same binding.
 
-Under generic assembly each thread has a single test and a single trial direction, so `a` is one scalar, the jet follows the sample's trial degree of freedom, and one forward and reverse pass returns that pair's entry. This is what lets generic assembly handle matrix-valued operators, which second-order jets cannot.
+Under generic assembly each thread has a single test and a single trial direction, so `a` is one scalar, the jet follows the sample's trial degree of freedom, and one forward and reverse pass returns that pair's entry. The first-order field evaluator supplies the jets for matrix-valued operators.
 
 ### Measured cost
 

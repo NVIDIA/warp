@@ -201,12 +201,9 @@ are computed:
   so the derivatives are exact up to rounding. The energy, and any ``@wp.func`` it
   calls with field values, must accept jets: annotate such arguments with ``Any``.
   Residuals support scalar, ``vec2``, ``vec3``, and 2x2, 3x3, 2x3, and 3x2 matrix
-  field values; ``wp.ddot`` and
-  ``wp.outer`` have no jet overloads, so write, for instance,
-  ``wp.trace(wp.transpose(F) * F)`` instead of ``wp.ddot(F, F)``. Tangents use
-  second-order jets (see :func:`warp.JetSpace2`), which support scalar, ``vec2``,
-  and ``vec3`` values but not matrices, so tangents of energies of a vector field's
-  gradient are not yet available with jets.
+  field values. For tangents, the FEM field evaluator constructs scalar, ``vec2``, and ``vec3``
+  second-order jets (see :func:`warp.JetSpace2`). Use ``"reverse_over_forward"`` for tangents of
+  energies that evaluate a vector field's gradient.
 - ``"reverse_over_forward"`` computes the same exact residuals as ``"jets"``. Tangents
   evaluate the energy with first-order jets along a trial direction, and differentiate
   that directional derivative in reverse mode with :func:`warp.grad` with respect to the test

@@ -222,7 +222,7 @@ Construct jets from components
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Use jet-space helpers to construct jets from components. For example, use ``J.make_vec3(a, b, c)`` with three scalar
-jets or ``J.make_mat33()`` with three column jets in a first-order space. The ordinary ``wp.vec3()`` and ``wp.mat33()``
+jets or ``J.make_mat33(c0, c1, c2)`` with three column jets in either jet order. The ordinary ``wp.vec3()`` and ``wp.mat33()``
 constructors expect plain values. You can also assign components of an existing jet, as in ``v[i] = s`` or ``F[i, j] = s``.
 
 Width and directional
@@ -372,8 +372,18 @@ You can also compute the Hessian one row at a time by combining first-order jets
 with :class:`wp.Tape <Tape>` or :func:`wp.grad <grad>`. Reverse mode alone gives first derivatives in Warp.
 
 Pass the input types to :func:`wp.JetSpace2 <JetSpace2>` and seed one value per slot as you would with
-:func:`wp.JetSpace <JetSpace>`. Second-order slots can be scalars, ``vec2``, ``vec3``, or ``quat``. The total number
-of scalar components in the slots sets the width. ``JetSpace2`` has no ``width`` argument or ``directional()`` helper.
+:func:`wp.JetSpace <JetSpace>`. Second-order slots can be scalars, ``vec2``, ``vec3``, ``quat``, or matrices of shape
+2×2, 2×3, 3×2, or 3×3. Matrix entries occupy consecutive directions in row-major order. For example,
+``J2 = wp.JetSpace2(wp.mat33)`` gives ``wp.determinant(J2.seed(F)).hess`` shape 9×9 inside a kernel.
+To build a matrix from vector intermediates, pass its columns to ``J2.make_mat22``, ``J2.make_mat23``,
+``J2.make_mat32``, or ``J2.make_mat33``. Indexing a matrix jet as ``F[i, j]`` returns a scalar jet with
+its own ``value``, ``grad``, and ``hess``. Matrix jets support ``svd2``, ``svd3``, and, for symmetric
+matrices, ``eig3``. At nearly repeated singular values or eigenvalues these operations differentiate the
+same clamped gap formulas as the first-order jets. Individual singular vectors and eigenvectors have
+no unique derivative at a repeated value.
+
+The total number of scalar components in the slots sets the width. ``JetSpace2`` has no ``width`` argument or
+``directional()`` helper.
 
 For a second-order scalar jet, the types of the gradient ``grad`` and dense Hessian ``hess`` are
 ``J2.grad_type_scalar`` and ``J2.hess_type_scalar``. The following kernel reads both fields and the energy value
@@ -749,9 +759,6 @@ To stay clear of these limits:
 Current gaps
 ^^^^^^^^^^^^
 
-* ``JetSpace2`` has no matrix jet types. Split a matrix input into columns or scalars and express the matrix
-  computation in terms of those components. To use the supported matrix operations directly, combine first-order
-  matrix jets with reverse mode.
 * Warp does not support forward-over-reverse. A :func:`wp.grad <grad>` call can compile with a jet input. The returned
   adjoints describe sensitivities to the fields of the input jet. They do not give the forward derivative of the
   gradient. For second derivatives, see :ref:`jets_hessians`.

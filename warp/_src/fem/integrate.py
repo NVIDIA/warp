@@ -3031,8 +3031,8 @@ def integrate(
         differentiation: Method for differentiating an energy with bound fields, one of
             ``"finite_difference"``, ``"jets"``, or ``"reverse_over_forward"``. Jets evaluate the bound fields as
             forward-mode :func:`warp.JetSpace` values, so the energy and any function it calls must accept jets, for
-            instance by using ``Any`` argument types. Tangent matrices use :func:`warp.JetSpace2`, which
-            supports scalar and vector values but not matrices, such as the gradient of a vector field.
+            instance by using ``Any`` argument types. For tangent matrices, the FEM field evaluator constructs
+            :func:`warp.JetSpace2` jets for scalar, ``vec2``, and ``vec3`` operator values.
             ``"reverse_over_forward"`` computes residuals like ``"jets"``. Tangent matrices instead use
             first-order jets along each local trial component and differentiate them in reverse with
             :func:`warp.grad`, so matrix values are supported and the state per quadrature point grows linearly,
