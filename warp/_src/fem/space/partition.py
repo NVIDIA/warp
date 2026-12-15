@@ -709,14 +709,17 @@ class NodePartition(SpacePartition):
             cache.synchronize_event(copy_event)  # Transfer to host must be finished to access node_count()
 
         # Copy to shrunk-to-fit array
-        if self._node_indices is None or self._node_indices.shape[0] != self.node_count():
+        partition_node_count = self.node_count()
+        if self._node_indices is None or self._node_indices.shape[0] != partition_node_count:
             if self._node_indices is not None:
                 self._node_indices.release()
             self._node_indices = cache.borrow_temporary(
-                temporary_store, shape=(self.node_count(),), dtype=int, device=device
+                temporary_store, shape=(partition_node_count,), dtype=int, device=device
             )
 
-        wp.copy(dest=self._node_indices, src=node_indices, count=self.node_count())
+        # A zero count tells wp.copy to copy the entire source.
+        if partition_node_count > 0:
+            wp.copy(dest=self._node_indices, src=node_indices, count=partition_node_count)
         node_indices.release()
 
     @wp.kernel
