@@ -690,6 +690,15 @@ class Function:
                 sig = warp._src.types.get_signature(
                     list(overload_annotations.values()), func_name=self.key, arg_names=list(overload_annotations.keys())
                 )
+                # Tile and tile_stack parameters are emitted as C++ template parameters, so
+                # instantiations that differ only in tile types would otherwise have identical
+                # C++ function signatures and be ambiguous or redefined.
+                if any(
+                    warp._src.types.is_tile(t) or warp._src.types.is_tile_stack(t)
+                    for t in (warp._src.types.strip_reference(v) for v in overload_annotations.values())
+                ):
+                    sig_hash = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:12]
+                    ovl.native_func = f"{f.native_func}_{sig_hash}"
                 self.user_overloads[sig] = ovl
 
                 return ovl
