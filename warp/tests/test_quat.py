@@ -1324,6 +1324,19 @@ def test_slerp_grad(test, device, dtype, register_kernels=False):
     if register_kernels:
         return
 
+    # The composition through axis-angle is singular at identity. Check the
+    # smooth interpolation directly, also for the other sign of the endpoint.
+    q0 = wp.array([[0, 0, 0, 1]] * 4, dtype=quat_type, device=device, requires_grad=True)
+    q1 = wp.array([[0, 0, 0, 1]] * 3 + [[0, 0, 0, -1]], dtype=quat_type, device=device, requires_grad=True)
+    t = wp.array([0.0, 0.5, 1.0, 0.5], dtype=wptype, device=device, requires_grad=True)
+    loss = wp.zeros(1, dtype=wptype, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(slerp_kernel, dim=4, inputs=(q0, q1, t, loss, 0), device=device)
+    tape.backward(loss=loss)
+    np.testing.assert_array_equal(q0.grad.numpy()[:, 0], [1.0, 0.5, 0.0, 0.5])
+    np.testing.assert_array_equal(q1.grad.numpy()[:, 0], [0.0, 0.5, 1.0, -0.5])
+    np.testing.assert_array_equal(t.grad.numpy(), np.zeros(4))
+
     rng = np.random.default_rng(123)
     N = 50
 
