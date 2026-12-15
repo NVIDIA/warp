@@ -5717,7 +5717,10 @@ class Adjoint:
 
     def _tile_subscript_type_probe(adj, node):
         target_type = adj._tile_type_probe(node.value)
-        if target_type is None or not is_tile(target_type):
+        if target_type is None:
+            return None
+        target_type = strip_reference(target_type)
+        if not is_tile(target_type):
             return None
 
         target_shape = target_type.shape
@@ -5738,7 +5741,9 @@ class Adjoint:
         result_shape = []
         result_strides = [] if target_strides is not None else None
         has_index_tile = False
-        approximate = getattr(target_type, "_tile_probe_approximate", False)
+        has_non_full_axis = False
+        target_approximate = getattr(target_type, "_tile_probe_approximate", False)
+        approximate = target_approximate
 
         for dim, index_node in enumerate(index_nodes):
             if dim >= len(target_shape):
@@ -5760,10 +5765,17 @@ class Adjoint:
                     length = len(range(s_start, s_stop, s_step))
                     if length == 0:
                         return None
+                    if target_approximate:
+                        is_full_slice = index_node.lower is None and index_node.upper is None and s_step == 1
+                    else:
+                        is_full_slice = s_start == 0 and s_step == 1 and length == target_shape[dim]
+                    if not is_full_slice:
+                        has_non_full_axis = True
                     result_shape.append(length)
                     if result_strides is not None:
                         result_strides.append(target_strides[dim] * s_step)
                 else:
+                    has_non_full_axis = True
                     result_shape.append(1)
                     result_strides = None
                     approximate = True
@@ -5773,15 +5785,28 @@ class Adjoint:
             if index_type is None:
                 return None
             index_type = strip_reference(index_type)
+            if is_slice(index_type) or index_type is slice_t:
+                return None
             if is_tile(index_type):
+                if has_index_tile or not warp._src.types.type_is_int(index_type.dtype):
+                    return None
                 has_index_tile = True
                 if getattr(index_type, "_tile_probe_approximate", False):
                     approximate = True
-                index_shape = index_type.shape if isinstance(index_type.shape, (tuple, list)) else (1,)
-                if len(index_shape) != 1:
+                index_shape = index_type.shape if isinstance(index_type.shape, (tuple, list)) else None
+                if index_shape is None or len(index_shape) != 1:
+                    return None
+                if not isinstance(index_shape[0], builtins.int) or index_shape[0] <= 0:
                     return None
                 result_shape.append(index_shape[0])
                 result_strides = None
+                continue
+            if not warp._src.types.type_is_int(index_type):
+                return None
+            has_non_full_axis = True
+
+        if has_index_tile and has_non_full_axis:
+            return None
 
         result_shape.extend(target_shape[len(index_nodes) :])
         if result_strides is not None:
@@ -5858,7 +5883,7 @@ class Adjoint:
         for n in group:
             if isinstance(n, Var):
                 n_type = strip_reference(n.type)
-                if is_slice(n_type) or is_tile(n_type):
+                if is_slice(n_type) or n_type is slice_t or is_tile(n_type):
                     return True
                 continue
             if isinstance(n, ast.Slice):
@@ -5867,7 +5892,7 @@ class Adjoint:
                 v = adj.symbols[n.id]
                 if isinstance(v, Var):
                     v_type = strip_reference(v.type)
-                    if is_slice(v_type) or is_tile(v_type):
+                    if is_slice(v_type) or v_type is slice_t or is_tile(v_type):
                         return True
                     continue
             n_type = adj._tile_type_probe(n)
@@ -5875,7 +5900,7 @@ class Adjoint:
                 unknown = True
             else:
                 n_type = strip_reference(n_type)
-                if is_slice(n_type) or is_tile(n_type):
+                if is_slice(n_type) or n_type is slice_t or is_tile(n_type):
                     return True
         return None if unknown else False
 
