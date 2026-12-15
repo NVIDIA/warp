@@ -214,6 +214,39 @@ def test_seg_rounding_cases(test, device):
     check_segments(test, device, np.asarray(points), expected)
 
 
+@wp.kernel(enable_backward=False)
+def intersect_seg_tri_zero_tol(points: wp.array2d[Any], hits: wp.array[bool]):
+    i = wp.tid()
+    # The default plane tolerance would snap the shortest segments to the plane.
+    hits[i] = wp.geometry.intersect_seg_tri(
+        points[i, 0], points[i, 1], points[i, 2], points[i, 3], points[i, 4], tol=0.0
+    )
+
+
+wp.overload(intersect_seg_tri_zero_tol, [wp.array2d[wp.vec3], wp.array[bool]])
+wp.overload(intersect_seg_tri_zero_tol, [wp.array2d[wp.vec3d], wp.array[bool]])
+
+
+def test_seg_extreme_coordinates(test, device):
+    """Cross the plane at the edge and on either side at both scaling limits."""
+    tri = ((-0.5, 0, 0), (0.5, 0, 0), (0, 1, 0))
+    for dtype, exponent in ((wp.vec3, 126), (wp.vec3d, 1022)):
+        points, expected = [], []
+        # The major direction is 2*h. A nonzero x component avoids the axial shortcut.
+        # At y=0 the projected edge function vanishes, triggering exact reprojection.
+        for h in (2.0 ** (-exponent - 2), 2.0**exponent):
+            dx = min(h, 0.25)
+            for y in (0.0, -0.125, 0.125):
+                for order in permutations(tri):
+                    points.append(((-dx, y, -h), (dx, y, h), *order))
+                    expected.append(y >= 0)
+        with test.subTest(dtype=dtype):
+            data = wp.array(np.asarray(points), dtype=dtype, device=device)
+            hits = wp.empty(len(points), dtype=bool, device=device)
+            wp.launch(intersect_seg_tri_zero_tol, dim=len(points), inputs=[data, hits], device=device)
+            np.testing.assert_array_equal(hits.numpy(), expected)
+
+
 def test_seg_shared_edge_no_gap(test, device):
     """A segment crossing an edge shared by two folded triangles hits at least one of them."""
     rng = np.random.default_rng(123)
@@ -578,6 +611,7 @@ for name, function in (
     ("test_tri_tolerance", test_tri_tolerance),
     ("test_seg_shared_edge", test_seg_shared_edge),
     ("test_seg_rounding_cases", test_seg_rounding_cases),
+    ("test_seg_extreme_coordinates", test_seg_extreme_coordinates),
     ("test_seg_shared_edge_no_gap", test_seg_shared_edge_no_gap),
     ("test_seg_contacts", test_seg_contacts),
     ("test_seg_random", test_seg_random),
