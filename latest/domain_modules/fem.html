@@ -781,12 +781,9 @@ are computed:</p>
 so the derivatives are exact up to rounding. The energy, and any <code class="docutils literal notranslate"><span class="pre">&#64;wp.func</span></code> it
 calls with field values, must accept jets: annotate such arguments with <code class="docutils literal notranslate"><span class="pre">Any</span></code>.
 Residuals support scalar, <code class="docutils literal notranslate"><span class="pre">vec2</span></code>, <code class="docutils literal notranslate"><span class="pre">vec3</span></code>, and 2x2, 3x3, 2x3, and 3x2 matrix
-field values; <code class="docutils literal notranslate"><span class="pre">wp.ddot</span></code> and
-<code class="docutils literal notranslate"><span class="pre">wp.outer</span></code> have no jet overloads, so write, for instance,
-<code class="docutils literal notranslate"><span class="pre">wp.trace(wp.transpose(F)</span> <span class="pre">*</span> <span class="pre">F)</span></code> instead of <code class="docutils literal notranslate"><span class="pre">wp.ddot(F,</span> <span class="pre">F)</span></code>. Tangents use
-second-order jets (see <a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.JetSpace2()</span></code></a>), which support scalar, <code class="docutils literal notranslate"><span class="pre">vec2</span></code>,
-and <code class="docutils literal notranslate"><span class="pre">vec3</span></code> values but not matrices, so tangents of energies of a vector field’s
-gradient are not yet available with jets.</p></li>
+field values. For tangents, the FEM field evaluator constructs scalar, <code class="docutils literal notranslate"><span class="pre">vec2</span></code>, and <code class="docutils literal notranslate"><span class="pre">vec3</span></code>
+second-order jets (see <a class="reference internal" href="../api_reference/_generated/warp.JetSpace2.html#warp.JetSpace2" title="warp.JetSpace2"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.JetSpace2()</span></code></a>). Use <code class="docutils literal notranslate"><span class="pre">&quot;reverse_over_forward&quot;</span></code> for tangents of
+energies that evaluate a vector field’s gradient.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;reverse_over_forward&quot;</span></code> computes the same exact residuals as <code class="docutils literal notranslate"><span class="pre">&quot;jets&quot;</span></code>. Tangents
 evaluate the energy with first-order jets along a trial direction, and differentiate
 that directional derivative in reverse mode with <a class="reference internal" href="../api_reference/_generated/warp.grad.html#warp.grad" title="warp.grad"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.grad()</span></code></a> with respect to the test
