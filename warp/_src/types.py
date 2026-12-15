@@ -7013,6 +7013,7 @@ class Bvh:
               Valid choices are ``"sah"``, ``"median"``, ``"lbvh"``, ``"cubql"``, or ``None``.
               When ``None``, the default constructor will be used (see the note).
             groups: Optional array of group indices of data type :class:`warp.int32`.
+              Any ``int32`` value is a valid group index, negative values included.
             leaf_size: The number of primitives (AABBs) stored in each leaf node. The optimal value depends on the primary
               use case. For intersection queries (e.g., AABB query), a small value like 1 (the default) is generally
               recommended for optimal performance. For closest point queries, a larger value like 4 or 8 can be more
@@ -7327,7 +7328,8 @@ class Mesh:
             bvh_leaf_size: The number of primitives (AABBs) stored in each leaf node
               (see the docstring of :class:`Bvh` for more details). If ``None`` the default
               value based on the ``bvh_constructor`` will be used.
-            groups: Optional array of triangle group indices of data type :class:`warp.int32`.
+            groups: Optional array of triangle group indices of data type :class:`warp.int32`. Any ``int32`` value
+              is a valid group index, negative values included.
               Should be a 1D array with shape ``(num_tris)``.
 
         Raises:

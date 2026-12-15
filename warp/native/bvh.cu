@@ -205,9 +205,10 @@ __global__ void compute_morton_codes(
         vec3 local = cw_mul((center - grid_lower[0]), grid_inv_edges[0]);
 
         // 10-bit Morton codes stored in lower 30bits (1024^3 effective resolution)
-        // Group stored in upper 32 bits
+        // Group stored in upper 32 bits. The keys are sorted as unsigned integers, so the sign bit of the group id
+        // is flipped to order the groups as signed integers, like the group root lookup and the CPU builders do.
         uint64_t morton_code = static_cast<uint64_t>(morton3<1024>(local[0], local[1], local[2]));
-        const uint64_t group = item_groups ? static_cast<uint32_t>(item_groups[index]) : 0u;
+        const uint64_t group = item_groups ? (static_cast<uint32_t>(item_groups[index]) ^ 0x80000000u) : 0u;
         const uint64_t key = (group << 32) | morton_code;
 
         indices[index] = index;
