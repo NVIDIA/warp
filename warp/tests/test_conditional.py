@@ -456,6 +456,81 @@ def test_short_circuit_or_grad(test: unittest.TestCase, device):
     np.testing.assert_allclose(tape.gradients[x].numpy(), [1.0, 3.0, 1.0, 1.0])
 
 
+@wp.func
+def _write_and_return(x: wp.array[float], out: wp.array[float], i: int, result: bool) -> bool:
+    out[i] = 2.0 * x[i]
+    return result
+
+
+@wp.kernel
+def short_circuit_operand_grad(x: wp.array[float], out: wp.array[float]):
+    # The middle operand ends each chain, so only its write should receive a gradient.
+    _ = (x[0] > 0.0) and _write_and_return(x, out, 0, False) and _write_and_return(x, out, 1, True)
+    _ = (x[2] < 0.0) or _write_and_return(x, out, 2, True) or _write_and_return(x, out, 3, False)
+
+
+def test_short_circuit_operand_grad(test: unittest.TestCase, device):
+    """Differentiate the operand that short-circuits each expression."""
+    x = wp.ones(4, dtype=float, device=device, requires_grad=True)
+    out = wp.zeros_like(x, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(short_circuit_operand_grad, dim=1, inputs=[x], outputs=[out], device=device)
+
+    np.testing.assert_array_equal(out.numpy(), [2.0, 0.0, 2.0, 0.0])
+    tape.backward(grads={out: wp.ones_like(out)})
+    np.testing.assert_array_equal(x.grad.numpy(), [2.0, 0.0, 2.0, 0.0])
+
+
+@wp.kernel
+def short_circuit_predicate_grad(x: wp.array[float], flag: bool, out: wp.array[float]):
+    if flag and wp.cbrt(x[0]) < -1.0:
+        out[0] = 3.0 * x[0]
+    else:
+        out[0] = 2.0 * x[0]
+
+
+@wp.func
+def _predicate_cbrt(value: float) -> float:
+    return wp.cbrt(value)
+
+
+@wp.func
+def _write_and_compare(x: wp.array[float], out: wp.array[float]) -> bool:
+    out[1] = _predicate_cbrt(x[1])
+    return _predicate_cbrt(x[0]) < -1.0
+
+
+@wp.kernel
+def short_circuit_predicate_helper_grad(x: wp.array[float], flag: bool, out: wp.array[float]):
+    if flag and _write_and_compare(x, out):
+        out[0] = 3.0 * x[0]
+    else:
+        out[0] = 2.0 * x[0]
+
+
+def test_short_circuit_predicate_grad(test: unittest.TestCase, device):
+    """Keep a singular derivative in the predicate out of the branch gradient."""
+    x = wp.zeros(1, dtype=float, device=device, requires_grad=True)
+    out = wp.zeros_like(x, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(short_circuit_predicate_grad, dim=1, inputs=[x, True], outputs=[out], device=device)
+
+    tape.backward(grads={out: wp.ones_like(out)})
+    np.testing.assert_array_equal(x.grad.numpy(), [2.0])
+
+
+def test_short_circuit_predicate_helper_grad(test: unittest.TestCase, device):
+    """Differentiate a write inside a predicate helper that also evaluates a singular function."""
+    x = wp.array([0.0, 8.0], dtype=float, device=device, requires_grad=True)
+    out = wp.zeros_like(x, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(short_circuit_predicate_helper_grad, dim=1, inputs=[x, True], outputs=[out], device=device)
+
+    np.testing.assert_array_equal(out.numpy(), [0.0, 2.0])
+    tape.backward(grads={out: wp.ones_like(out)})
+    np.testing.assert_allclose(x.grad.numpy(), [2.0, 1.0 / 12.0])
+
+
 def _run_ifexp_reference_branch_grad(kernel, flag: bool, device):
     arr_np = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
     term_np = np.full(4, 2.0, dtype=np.float32)
@@ -770,6 +845,16 @@ add_function_test(TestConditional, "test_short_circuit_and", test_short_circuit_
 add_function_test(TestConditional, "test_short_circuit_or", test_short_circuit_or, devices=devices)
 add_function_test(TestConditional, "test_short_circuit_and_grad", test_short_circuit_and_grad, devices=devices)
 add_function_test(TestConditional, "test_short_circuit_or_grad", test_short_circuit_or_grad, devices=devices)
+add_function_test(TestConditional, "test_short_circuit_operand_grad", test_short_circuit_operand_grad, devices=devices)
+add_function_test(
+    TestConditional, "test_short_circuit_predicate_grad", test_short_circuit_predicate_grad, devices=devices
+)
+add_function_test(
+    TestConditional,
+    "test_short_circuit_predicate_helper_grad",
+    test_short_circuit_predicate_helper_grad,
+    devices=devices,
+)
 add_function_test(
     TestConditional, "test_ifexp_reference_branch_grad", test_ifexp_reference_branch_grad, devices=devices
 )

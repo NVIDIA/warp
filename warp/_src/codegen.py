@@ -1256,6 +1256,9 @@ class Block:
         self.body_forward = []
         self.body_replay = []
         self.body_reverse = []
+        # Alternate reverse statements for functions called from a short-circuit operand.
+        self.guarded_reverse = {}
+        self.guarded_reverse_calls = set()
         # Track the calls that actually execute during backward so validation
         # catches unsafe mutations without rejecting forward-only calls protected
         # by custom callbacks. Each edge is (function, call_adjoint). Keeping edges
@@ -2424,7 +2427,7 @@ class Adjoint:
 
     # generate function ssa form and adjoint
     @synchronized(_codegen_lock)
-    def build(adj, builder, default_builder_options=None, callable_arg_values=None):
+    def build(adj, builder, default_builder_options=None, callable_arg_values=None, *, track_guarded_reverse=False):
         # arg Var read/write flags are held during module rebuilds, so we reset here before rebuilding
         for arg in adj.args:
             arg.is_read = False
@@ -2451,6 +2454,8 @@ class Adjoint:
         adj.symbols = {}  # map from symbols to adjoint variables
         adj.variables = []  # list of local variables (in order)
         adj.deferred_static_expressions = []
+        adj.in_bool_operand = False
+        adj.track_guarded_reverse = track_guarded_reverse
         # A constant range above max_unroll can justify a linear/contiguous
         # CPU source specialization. LLVM's loop vectorizer runs independently
         # at O2/O3; this flag does not restrict which loops it may vectorize.
@@ -2768,13 +2773,17 @@ class Adjoint:
                 adj.blocks[-1].body_replay.append(adj.indentation + statement)
 
     # append a statement to the reverse pass
-    def add_reverse(adj, statement: str) -> None:
+    def add_reverse(adj, statement: str, *, guarded_statement=None, guarded_callee=None) -> None:
         """Append a statement to the reverse pass."""
 
-        adj.blocks[-1].body_reverse.append(adj.indentation + statement)
+        block = adj.blocks[-1]
+        line = adj.indentation + statement
+        block.body_reverse.append(line)
+        if guarded_statement is not None:
+            block.guarded_reverse[line] = (adj.indentation + guarded_statement, guarded_callee)
 
         if line_directive := adj.get_line_directive(statement, adj.lineno):
-            adj.blocks[-1].body_reverse.append(line_directive)
+            block.body_reverse.append(line_directive)
 
     def array_slot_adjoint(adj, root: Var) -> str:
         """Resolve gradient storage for a component update without rebinding descriptors.
@@ -3475,7 +3484,12 @@ class Adjoint:
                 reverse_call = f"{func.namespace}adj_{adj_func_name}({arg_str});"
                 if adj.deterministic.enabled and func_is_builtin and func.key == "address":
                     reverse_call = adj.deterministic.adjoint_address_call(fwd_args, output_list, reverse_call)
-                adj.add_reverse(reverse_call)
+                if adj.in_bool_operand or adj.track_guarded_reverse:
+                    adj.add_guardable_reverse_call(
+                        func, func_is_builtin, external_builtin, fwd_args, output_list, reverse_call, arg_str
+                    )
+                else:
+                    adj.add_reverse(reverse_call)
                 if not func_is_builtin:
                     adj.blocks[-1].reverse_calls.add((func, True))
                 for target in callable_args:
@@ -3492,6 +3506,32 @@ class Adjoint:
         adj.alloc_shared_extra_backward(extra_shared_memory * 2)
 
         return return_value(output)
+
+    def add_guardable_reverse_call(adj, func, func_is_builtin, external_builtin, inputs, outputs, statement, arg_str):
+        guarded_statement = guarded_callee = None
+        if (
+            func_is_builtin
+            and not external_builtin
+            and len(outputs) == 1
+            and type_is_float(outputs[0].type)
+            # These adjoints only copy, add, or subtract the incoming adjoint.
+            and func.key not in ("add", "sub", "neg", "pos", "copy")
+            and all(isinstance(arg, Var) and type_is_scalar(arg.type) for arg in inputs)
+        ):
+            # Predicate-only math has a zero incoming adjoint, which can
+            # produce NaN when multiplied by a singular derivative.
+            result = outputs[0]
+            guarded_statement = f"if ({result.emit_adj()} != {result.ctype()}(0)) {{ {statement} }}"
+        elif not func_is_builtin and func.adj.blocks[0].guarded_reverse:
+            guarded_statement = f"{func.namespace}adj_{guarded_adjoint_name(func.native_func)}({arg_str});"
+            guarded_callee = func
+
+        if adj.in_bool_operand and guarded_statement is not None:
+            adj.add_reverse(guarded_statement)
+            if guarded_callee is not None:
+                adj.blocks[-1].guarded_reverse_calls.add(guarded_callee)
+        else:
+            adj.add_reverse(statement, guarded_statement=guarded_statement, guarded_callee=guarded_callee)
 
     def add_builtin_call(adj, func_name, args, min_outputs=None, return_value_used=True):
         func = warp._src.context.builtin_functions[func_name]
@@ -3868,6 +3908,8 @@ class Adjoint:
 
         adj.blocks[-1].body_reverse.extend(reversed(reverse))
         adj.blocks[-1].reverse_calls.update(body_block.replay_calls | body_block.reverse_calls)
+        adj.blocks[-1].guarded_reverse.update(body_block.guarded_reverse)
+        adj.blocks[-1].guarded_reverse_calls.update(body_block.guarded_reverse_calls)
 
         # An enclosing loop must also zero this loop's adjoints at each of its reverse iterations:
         # a later sibling loop that reassigns one of these vars reads its adjoint via adj_assign.
@@ -3944,6 +3986,8 @@ class Adjoint:
         adj.blocks[-1].body_reverse.extend(reversed(reverse))
         adj.blocks[-1].reverse_calls.update(body_block.replay_calls | body_block.reverse_calls)
         adj.blocks[-1].reverse_calls.update(cond_block.replay_calls)
+        adj.blocks[-1].guarded_reverse.update(body_block.guarded_reverse)
+        adj.blocks[-1].guarded_reverse_calls.update(body_block.guarded_reverse_calls)
 
     def emit_FunctionDef(adj, node):
         adj.fun_def_lineno = node.lineno
@@ -4103,34 +4147,35 @@ class Adjoint:
         else:
             raise WarpCodegenKeyError(f"Op {op} is not supported")
 
+        def eval_operand(expr):
+            was_in_bool_operand = adj.in_bool_operand
+            adj.in_bool_operand = True
+            try:
+                return adj.load(adj.eval(expr))
+            finally:
+                adj.in_bool_operand = was_in_bool_operand
+
         # Short-circuit evaluation: only evaluate subsequent operands
         # if the result so far permits it (true for 'and', false for 'or').
         output = adj.add_var(builtins.bool)
-        first = adj.eval(node.values[0])
-        first = adj.load(first)
+        first = eval_operand(node.values[0])
         adj.add_forward(f"{output.emit()} = {first.emit()};")
 
+        op_str = "&&" if is_and else "||"
+        guard = output.emit() if is_and else f"!{output.emit()}"
         for expr in node.values[1:]:
-            # Guard: only evaluate next operand if short-circuit condition holds
-            if is_and:
-                adj.add_forward(f"if ({output.emit()}) {{")
-                adj.add_reverse("}")
-            else:
-                adj.add_forward(f"if (!{output.emit()}) {{")
-                adj.add_reverse("}")
+            # Save the guard during replay before the operand can change the result.
+            entered = adj.add_var(builtins.bool)
+            adj.add_forward(f"if ({guard}) {{", replay=f"{entered.emit()} = {guard}; if ({entered.emit()}) {{")
+            adj.add_reverse("}")
             adj.indent()
 
-            val = adj.eval(expr)
-            val = adj.load(val)
-            op_str = "&&" if is_and else "||"
+            val = eval_operand(expr)
             adj.add_forward(f"{output.emit()} = {output.emit()} {op_str} {val.emit()};")
 
             adj.dedent()
             adj.add_forward("}")
-            if is_and:
-                adj.add_reverse(f"if ({output.emit()}) {{")
-            else:
-                adj.add_reverse(f"if (!{output.emit()}) {{")
+            adj.add_reverse(f"if ({entered.emit()}) {{")
 
         return output
 
@@ -8618,7 +8663,7 @@ def codegen_func_forward(adj, func_type="kernel", device="cpu", grid_stride=Fals
     return "".join(l.lstrip() if l.lstrip().startswith("#line") else indent_block + l for l in lines)
 
 
-def codegen_func_reverse(adj, func_type="kernel", device="cpu", grid_stride=False):
+def codegen_func_reverse(adj, func_type="kernel", device="cpu", grid_stride=False, guard_inactive=False):
     if adj.slot_augassign_error is not None:
         raise WarpCodegenError(adj.slot_augassign_error)
 
@@ -8703,8 +8748,14 @@ def codegen_func_reverse(adj, func_type="kernel", device="cpu", grid_stride=Fals
     lines += ["//---------\n"]
     lines += ["// reverse\n"]
 
-    for l in reversed(adj.blocks[0].body_reverse):
-        lines += [l + "\n"]
+    block = adj.blocks[0]
+    if guard_inactive:
+        for line in reversed(block.body_reverse):
+            alternate = block.guarded_reverse.get(line)
+            lines.append((line if alternate is None else alternate[0]) + "\n")
+    else:
+        for line in reversed(block.body_reverse):
+            lines.append(line + "\n")
 
     if grid_stride and device == "cuda" and func_type == "kernel":
         lines += ["continue;\n"]
@@ -8712,6 +8763,10 @@ def codegen_func_reverse(adj, func_type="kernel", device="cpu", grid_stride=Fals
         lines += ["return;\n"]
 
     return "".join(l.lstrip() if l.lstrip().startswith("#line") else indent_block + l for l in lines)
+
+
+def guarded_adjoint_name(name):
+    return f"{name}_skip_inactive"
 
 
 def codegen_func(
@@ -8722,6 +8777,7 @@ def codegen_func(
     forward_only=False,
     reverse_only=False,
     inline_hint=None,
+    guard_inactive=False,
 ):
     if options is None:
         options = {}
@@ -8869,11 +8925,13 @@ def codegen_func(
             # Note: Functions using warp.grad() won't have their adjoints called anyway
             # (the reverse call is skipped in add_call), so we can skip generating them.
             if adj.emits_adjoint():
-                reverse_body = codegen_func_reverse(adj, func_type="function", device=device)
+                reverse_body = codegen_func_reverse(
+                    adj, func_type="function", device=device, guard_inactive=guard_inactive
+                )
             else:
                 reverse_body = "\t// reverse mode disabled (no backward-enabled kernel depends on this function)\n"
         s += template_prefix + reverse_template.format(
-            name=c_func_name,
+            name=guarded_adjoint_name(c_func_name) if guard_inactive else c_func_name,
             return_type=return_type,
             inline_attr=inline_attr,
             reverse_args=indent(reverse_args),

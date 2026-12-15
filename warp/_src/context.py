@@ -816,7 +816,13 @@ class Function:
         return call_builtin_from_desc(desc, call_args)
 
     def build(self, builder: ModuleBuilder | None, default_builder_options=None):
-        self.adj.build(builder, default_builder_options)
+        self.adj.build(
+            builder,
+            default_builder_options,
+            track_guarded_reverse=(
+                self.native_snippet is None and not self.adj.skip_reverse_codegen and not self.adj.custom_reverse_mode
+            ),
+        )
 
         # complete the function return type after we have analyzed it (inferred from return statement in ast)
         if not self.value_func:
@@ -3898,7 +3904,27 @@ class ModuleBuilder:
             [self.fatbins[key] for key in sorted(self.fatbins)],
         )
 
-    def _codegen_functions(self, functions, device, forward_only=False, reverse_only=False):
+    def _guarded_adjoint_functions(self):
+        """Find the adjoint variants called from short-circuit operands and their callees."""
+        worklist = []
+        for kernel in self.kernels:
+            if kernel.adj.used_by_backward_kernel:
+                worklist.extend(kernel.adj.blocks[0].guarded_reverse_calls)
+        for func in self.functions:
+            if func.adj.emits_adjoint():
+                worklist.extend(func.adj.blocks[0].guarded_reverse_calls)
+
+        guarded_functions = set()
+        while worklist:
+            func = worklist.pop()
+            if func not in guarded_functions:
+                guarded_functions.add(func)
+                worklist.extend(
+                    callee for _, callee in func.adj.blocks[0].guarded_reverse.values() if callee is not None
+                )
+        return guarded_functions
+
+    def _codegen_functions(self, functions, device, forward_only=False, reverse_only=False, guarded_functions=()):
         """Helper to generate code for a list of functions.
 
         Args:
@@ -3906,6 +3932,7 @@ class ModuleBuilder:
             device: Target device ('cpu' or 'cuda')
             forward_only: If True, generate only forward code
             reverse_only: If True, generate only reverse/adjoint code
+            guarded_functions: Functions that also need a guarded adjoint
 
         Returns:
             Generated C++ source code as a string
@@ -3922,6 +3949,16 @@ class ModuleBuilder:
                     reverse_only=reverse_only,
                     inline_hint=func.inline_hint,
                 )
+                if func in guarded_functions:
+                    source += warp._src.codegen.codegen_func(
+                        func.adj,
+                        c_func_name=func.native_func,
+                        device=device,
+                        options=self.options,
+                        reverse_only=True,
+                        inline_hint=func.inline_hint,
+                        guard_inactive=True,
+                    )
             else:
                 source += warp._src.codegen.codegen_snippet(
                     func.adj,
@@ -4058,7 +4095,12 @@ class ModuleBuilder:
 
         # Generate adjoints: custom grads first, then other functions
         # This ensures custom grads are defined before any auto-adjoints that call them
-        source += self._codegen_functions(custom_grad_functions + other_functions, device, reverse_only=True)
+        source += self._codegen_functions(
+            custom_grad_functions + other_functions,
+            device,
+            reverse_only=True,
+            guarded_functions=self._guarded_adjoint_functions(),
+        )
 
         # Pass 3: Forward functions that use wp.grad()
         # These must come after pass 2 because they call adjoint functions
