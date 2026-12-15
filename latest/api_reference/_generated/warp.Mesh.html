@@ -526,7 +526,7 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">groups</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7280-L7592"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7281-L7594"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh" title="Link to this definition">#</a></dt>
 <dd><p>Triangle mesh for collision detection, ray casting, and spatial queries.</p>
 <p>Class representing a triangle mesh.</p>
 <dl class="py attribute">
@@ -560,7 +560,8 @@ build the underlying BVH in Warp’s native layout. Grouped meshes and
 <li><p><strong>bvh_leaf_size</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – The number of primitives (AABBs) stored in each leaf node
 (see the docstring of <a class="reference internal" href="warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">Bvh</span></code></a> for more details). If <code class="docutils literal notranslate"><span class="pre">None</span></code> the default
 value based on the <code class="docutils literal notranslate"><span class="pre">bvh_constructor</span></code> will be used.</p></li>
-<li><p><strong>groups</strong> (<a class="reference internal" href="warp.array.html#warp.array" title="warp._src.types.array"><em>array</em></a><em> | </em><em>None</em>) – Optional array of triangle group indices of data type <a class="reference internal" href="warp.int32.html#warp.int32" title="warp.int32"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.int32</span></code></a>.
+<li><p><strong>groups</strong> (<a class="reference internal" href="warp.array.html#warp.array" title="warp._src.types.array"><em>array</em></a><em> | </em><em>None</em>) – Optional array of triangle group indices of data type <a class="reference internal" href="warp.int32.html#warp.int32" title="warp.int32"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.int32</span></code></a>. Any <code class="docutils literal notranslate"><span class="pre">int32</span></code> value
+is a valid group index, negative values included.
 Should be a 1D array with shape <code class="docutils literal notranslate"><span class="pre">(num_tris)</span></code>.</p></li>
 </ul>
 </dd>
@@ -598,7 +599,7 @@ Should be a 1D array with shape <code class="docutils literal notranslate"><span
 </div>
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.Mesh.indices">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">indices</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7499-L7508"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.indices" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">indices</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7501-L7510"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.indices" title="Link to this definition">#</a></dt>
 <dd><p>The mesh’s original flattened array of <code class="docutils literal notranslate"><span class="pre">int32</span></code> triangle indices.</p>
 <p>This property is read-only, because the mesh keeps reading the array it was
 constructed with. Modify the array in place and call <a class="reference internal" href="#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">refit()</span></code></a> before
@@ -608,7 +609,7 @@ use a different index array.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.Mesh.points">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">points</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7517-L7530"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.points" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">points</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7519-L7532"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.points" title="Link to this definition">#</a></dt>
 <dd><p>The array of mesh’s vertex positions of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p>
 <p>The <cite>Mesh.points</cite> property has a custom setter method. Users can modify the vertex positions in-place,
 but <a class="reference internal" href="#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">refit()</span></code></a> must be called manually after such modifications. Alternatively, assigning a new array
@@ -621,7 +622,7 @@ launched. Such a graph is replay-only and cannot be serialized with <a class="re
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.Mesh.refit">
-<span class="sig-name descname"><span class="pre">refit</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7446-L7463"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.refit" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">refit</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7448-L7465"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.refit" title="Link to this definition">#</a></dt>
 <dd><p>Refit the BVH to the current vertex positions and triangle indices.</p>
 <p>Call after modifying vertex positions or triangle indices in place. The
 number of vertices and triangles must stay fixed.</p>
@@ -640,7 +641,7 @@ with <a class="reference internal" href="warp.capture_save.html#warp.capture_sav
 
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.Mesh.velocities">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">velocities</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7557-L7568"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.velocities" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">velocities</span></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/types.py#L7559-L7570"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.Mesh.velocities" title="Link to this definition">#</a></dt>
 <dd><p>The array of mesh’s velocities of type <a class="reference internal" href="warp.vec3.html#warp.vec3" title="warp.vec3"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.vec3</span></code></a>.</p>
 <p>This is a property with a custom setter method. Users can modify the velocities in-place,
 or assign a new array to this property. No refitting is needed for changing velocities.</p>
