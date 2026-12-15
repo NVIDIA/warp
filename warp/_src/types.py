@@ -8149,7 +8149,7 @@ class Volume:
                 ("gridType", ctypes.c_uint32),
                 ("gridClass", ctypes.c_uint32),
                 ("worldBBox", ctypes.c_double * 6),
-                ("indexBBox", ctypes.c_uint32 * 6),
+                ("indexBBox", ctypes.c_int32 * 6),
                 ("voxelSize", ctypes.c_double * 3),
                 ("nameSize", ctypes.c_uint32),
                 ("nodeCount", ctypes.c_uint32 * 4),
@@ -8181,8 +8181,15 @@ class Volume:
                 ("data2", ctypes.c_uint64),
             )
 
+        class TreeData(ctypes.Structure):
+            _fields_ = (
+                ("nodeOffset", ctypes.c_int64 * 4),
+                ("nodeCount", ctypes.c_uint32 * 3),
+                ("tileCount", ctypes.c_uint32 * 3),
+                ("voxelCount", ctypes.c_uint64),
+            )
+
         NVDB_MAGIC = 0x304244566F6E614E
-        NVDB_VERSION = 32 << 21 | 3 << 10 | 3
 
         try:
             codec_int = codec_dict[codec]
@@ -8205,14 +8212,30 @@ class Volume:
                 "Saving of aliased Volumes is not supported. Use `save_to_nvdb` on the original volume, before any `load_next_grid` calls."
             )
 
-        file_header = FileHeader(NVDB_MAGIC, NVDB_VERSION, grid_data.gridCount, codec_int)
+        file_header = FileHeader(NVDB_MAGIC, grid_data.version, grid_data.gridCount, codec_int)
 
+        tree_offset = ctypes.sizeof(GridData)
+        min_root_offset = tree_offset + ctypes.sizeof(TreeData)
+        index_bbox_struct = struct.Struct("<6i")
         grid_data_offset = 0
         all_file_meta_data = []
         for i in range(file_header.gridCount):
             if i > 0:
-                grid_data = GridData.from_buffer(data[grid_data_offset : grid_data_offset + 672])
+                grid_data = GridData.from_buffer(data, grid_data_offset)
             current_grid_data = data[grid_data_offset : grid_data_offset + grid_data.gridSize]
+            tree_data = TreeData.from_buffer(current_grid_data, tree_offset)
+            # The root begins with the index-space bounding box. Node offsets are relative to TreeData.
+            root_offset = tree_offset + tree_data.nodeOffset[3]
+            if not min_root_offset <= root_offset <= len(current_grid_data) - index_bbox_struct.size:
+                raise RuntimeError("Invalid NanoVDB root offset")
+            index_bbox = index_bbox_struct.unpack_from(current_grid_data, root_offset)
+
+            grid_name = grid_data.gridName
+            name_key = 0
+            # Match NanoVDB's unsigned 64-bit stringHash for file metadata lookups.
+            for byte in grid_name:
+                name_key = (name_key * 67 + byte + (name_key >> 56)) & ((1 << 64) - 1)
+
             if codec_int == 1:  # zip compression
                 compressed_data = zlib.compress(current_grid_data)
                 compressed_size = len(compressed_data)
@@ -8226,18 +8249,23 @@ class Volume:
             file_meta_data = FileMetaData()
             file_meta_data.gridSize = grid_data.gridSize
             file_meta_data.fileSize = compressed_size
+            file_meta_data.nameKey = name_key
+            file_meta_data.voxelCount = tree_data.voxelCount
             file_meta_data.gridType = grid_data.gridType
             file_meta_data.gridClass = grid_data.gridClass
             file_meta_data.worldBBox = grid_data.worldBBox
+            file_meta_data.indexBBox[:] = index_bbox
             file_meta_data.voxelSize = grid_data.voxelSize
-            file_meta_data.nameSize = len(grid_data.gridName) + 1  # including the closing 0x0
+            file_meta_data.nameSize = len(grid_name) + 1  # including the closing 0x0
+            file_meta_data.nodeCount[:] = (*tree_data.nodeCount, 1)
+            file_meta_data.tileCount[:] = tree_data.tileCount
             file_meta_data.codec = codec_int
             file_meta_data.blindDataCount = grid_data.blindMetadataCount
-            file_meta_data.version = NVDB_VERSION
+            file_meta_data.version = grid_data.version
 
             grid_data_offset += file_meta_data.gridSize
 
-            all_file_meta_data.append((file_meta_data, grid_data.gridName, compressed_data))
+            all_file_meta_data.append((file_meta_data, grid_name, compressed_data))
 
         with open(path, "wb") as nvdb:
             nvdb.write(file_header)

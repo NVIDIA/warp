@@ -1465,6 +1465,10 @@ def test_volume_write(test, device):
         codecs.pop()
 
     for volume_name in ("float", "vec3f", "index"):
+        with open(volume_paths[volume_name], "rb") as f:
+            source_data = f.read()
+        source_version = struct.unpack_from("<I", source_data, 8)
+
         for codec in codecs:
             with test.subTest(volume_name=volume_name, codec=codec):
                 volume = _get_volume(volume_name, device)
@@ -1475,11 +1479,23 @@ def test_volume_write(test, device):
                     with open(file_path, "rb") as f:
                         file_data = f.read()
                     volume_2 = wp.Volume.load_from_nvdb(file_data)
-                    # Warp loads the count from the grid payload, so check the file metadata directly.
+                    test.assertEqual(struct.unpack_from("<I", file_data, 8), source_version)
+                    # Compare file metadata independently of the payload Warp uses to load the grid.
                     metadata_offset = 16  # sizeof(FileHeader)
                     next_volume = volume
                     while next_volume:
                         name_size = struct.unpack_from("<I", file_data, metadata_offset + 136)[0]
+                        for field_offset, field_format in (
+                            (16, "<QQ"),  # name hash and voxel count
+                            (88, "<6i"),  # index-space bounds
+                            (136, "<8I"),  # name size and node and tile counts
+                            (172, "<I"),  # grid version
+                        ):
+                            offset = metadata_offset + field_offset
+                            test.assertEqual(
+                                struct.unpack_from(field_format, file_data, offset),
+                                struct.unpack_from(field_format, source_data, offset),
+                            )
                         blind_data_count = struct.unpack_from("<H", file_data, metadata_offset + 170)[0]
                         test.assertEqual(blind_data_count, next_volume.get_feature_array_count())
                         np.testing.assert_array_equal(next_volume.array().numpy(), volume_2.array().numpy())
