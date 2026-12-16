@@ -2260,8 +2260,11 @@ def captured_sort_prefix_sizes(capacity: int) -> list[int]:
     """Return the record counts a captured sort-reduce can run with, ascending and ending at ``capacity``.
 
     Sizes grow geometrically from :data:`DETERMINISTIC_SCATTER_MIN_CAPACITY`, so
-    replay sorts fewer than ``DETERMINISTIC_SORT_PREFIX_GROWTH`` times the
-    emitted records (or ``capacity`` if that is smaller).
+    above the minimum prefix size, replay sorts fewer than
+    ``DETERMINISTIC_SORT_PREFIX_GROWTH`` times the emitted records, capped at
+    ``capacity``. At or below the minimum size, replay sorts that minimum (or
+    ``capacity`` if that is smaller), and it sorts nothing when no records are
+    emitted.
     """
     sizes = []
     size = DETERMINISTIC_SCATTER_MIN_CAPACITY
