@@ -1781,13 +1781,11 @@ template <typename T> inline CUDA_CALLABLE void adj_atan2_impl(T y, T x, T& adj_
         }
 
         if ((wx == Compute(0) && wy == Compute(0)) || isnan(wx) || isnan(wy)) {
-            DO_IF_FPCHECK(
-                printf(
-                    "%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x), float(adj_y),
-                    float(adj_x), float(adj_ret)
-                );
-                assert(0);
-            )
+            DO_IF_FPCHECK(printf(
+                              "%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x),
+                              float(adj_y), float(adj_x), float(adj_ret)
+            );
+                          assert(0);)
             return;
         }
 
@@ -1843,8 +1841,7 @@ template <typename T> inline CUDA_CALLABLE void adj_atan2_impl(T y, T x, T& adj_
     }
 
     DO_IF_FPCHECK(
-        adj_x -= T((wy / d) * wr);
-        adj_y += T((wx / d) * wr);
+        adj_x -= T((wy / d) * wr); adj_y += T((wx / d) * wr);
         if (!isfinite(adj_x) || !isfinite(adj_y) || d == Compute(0)) {
             printf(
                 "%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x), float(adj_y),
@@ -1853,12 +1850,10 @@ template <typename T> inline CUDA_CALLABLE void adj_atan2_impl(T y, T x, T& adj_
             assert(0);
         }
     )
-    DO_IF_NO_FPCHECK(
-        if (d > Compute(0)) {
-            adj_x -= T((wy / d) * wr);
-            adj_y += T((wx / d) * wr);
-        }
-    )
+    DO_IF_NO_FPCHECK(if (d > Compute(0)) {
+        adj_x -= T((wy / d) * wr);
+        adj_y += T((wx / d) * wr);
+    })
 }
 
 #define DECLARE_ADJOINTS(T)\
