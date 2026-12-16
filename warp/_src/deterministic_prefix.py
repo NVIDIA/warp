@@ -22,10 +22,10 @@ sort_prefix_sizes_t = wp.types.vector(length=SORT_PREFIX_MAX_COUNT, dtype=wp.int
 
 @wp.kernel(enable_backward=False)
 def select_sort_prefix(
-    counter: wp.array(dtype=wp.int32),
+    counter: wp.array[wp.int32],
     capacity: wp.int32,
     prefix_sizes: sort_prefix_sizes_t,
-    conditions: wp.array(dtype=wp.int32),
+    conditions: wp.array[wp.int32],
 ):
     """Set ``conditions[i]`` to 1 for the smallest prefix covering the emitted records, 0 elsewhere.
 

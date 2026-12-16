@@ -28,10 +28,10 @@ PREFIX_OUT_SIZE = 37
     },
 )
 def prefix_scatter_kernel(
-    values: wp.array2d(dtype=wp.float32),
-    targets: wp.array2d(dtype=wp.int32),
-    counts: wp.array(dtype=wp.int32),
-    output: wp.array(dtype=wp.float32),
+    values: wp.array2d[wp.float32],
+    targets: wp.array2d[wp.int32],
+    counts: wp.array[wp.int32],
+    output: wp.array[wp.float32],
 ):
     """Emit ``counts[tid]`` records, so the emitted total changes with ``counts``."""
     tid = wp.tid()
@@ -47,10 +47,10 @@ def prefix_scatter_kernel(
     },
 )
 def prefix_scatter_vec3_kernel(
-    values: wp.array2d(dtype=wp.vec3),
-    targets: wp.array2d(dtype=wp.int32),
-    counts: wp.array(dtype=wp.int32),
-    output: wp.array(dtype=wp.vec3),
+    values: wp.array2d[wp.vec3],
+    targets: wp.array2d[wp.int32],
+    counts: wp.array[wp.int32],
+    output: wp.array[wp.vec3],
 ):
     """Vector-valued variant of ``prefix_scatter_kernel`` in GPU-to-GPU mode."""
     tid = wp.tid()
@@ -59,9 +59,7 @@ def prefix_scatter_vec3_kernel(
 
 
 @wp.kernel
-def _copy_schedule_row_kernel(
-    schedule: wp.array2d(dtype=wp.int32), iters: wp.array(dtype=wp.int32), counts: wp.array(dtype=wp.int32)
-):
+def _copy_schedule_row_kernel(schedule: wp.array2d[wp.int32], iters: wp.array[wp.int32], counts: wp.array[wp.int32]):
     """Load the per-thread record counts for the current loop iteration."""
     tid = wp.tid()
     counts[tid] = schedule[iters[0] - 1, tid]
