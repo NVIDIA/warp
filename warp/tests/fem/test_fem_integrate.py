@@ -1317,6 +1317,11 @@ def test_restriction_rebuild(test, device):
             "NodeArg is stale after rebuild.",
         )
 
+        cell_mask.zero_()
+        geo_partition.rebuild(cell_mask)
+        space_partition.rebuild(device=device)
+        test.assertEqual(space_partition.node_count(), 0)
+
 
 @integrand
 def _value_grad_form(s: Sample, u: Field, v: Field):
