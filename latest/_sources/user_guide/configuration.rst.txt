@@ -219,10 +219,13 @@ Kernel-level settings can be passed as arguments to the :func:`@wp.kernel <warp.
    * - ``module``
      - Module | ``"unique"`` | str
      - ``None``
-     - Controls which module the kernel belongs to. If ``"unique"``, the kernel
-       is assigned to a new module named after the kernel (with a hash suffix). If a
-       plain string is provided, the kernel is registered in the module with
-       that name. If ``None``, the module is inferred from the function's module.
+     - Controls which module the kernel belongs to. With ``"unique"``, Warp selects a
+       module for the kernel and its dependencies. Equivalent declarations whose
+       references and static expressions are already resolved can share the same kernel object.
+       When the kernel body itself contains a deferred static expression, declarations
+       keep separate kernel objects and can reuse the same compiled binary for an equivalent variant.
+       A plain string registers the kernel in the named module. With ``None``,
+       Warp infers the module from the Python function.
    * - ``launch_bounds``
      - int | tuple
      - ``None``
@@ -263,6 +266,10 @@ Kernel-level settings can be passed as arguments to the :func:`@wp.kernel <warp.
        ``params``; it requires ``enable_backward=False`` and cannot be launched
        with :func:`warp.launch`.
 
+A kernel declared with ``module="unique"`` can call a helper defined later in
+the same scope. Define the helper before the first operation that compiles or
+loads the kernel, such as a launch or ahead-of-time compilation.
+
 .. code-block:: python
 
     @wp.kernel(enable_backward=False)
@@ -275,8 +282,6 @@ Kernel-level settings can be passed as arguments to the :func:`@wp.kernel <warp.
 
     @wp.kernel(module="unique")
     def isolated_kernel(a: wp.array[float], b: wp.array[float]):
-        # This kernel will be registered in a new unique module created
-        # just for this kernel and its dependent functions and structs
         tid = wp.tid()
         b[tid] = a[tid] + 1.0
 

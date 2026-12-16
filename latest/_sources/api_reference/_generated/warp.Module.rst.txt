@@ -14,7 +14,6 @@
       ~Module.get_module_hash
       ~Module.get_module_identifier
       ~Module.hash_module
-      ~Module.increment_id
       ~Module.load
       ~Module.mark_modified
       ~Module.register_function

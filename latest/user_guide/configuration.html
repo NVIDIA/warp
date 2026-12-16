@@ -805,10 +805,13 @@ If <code class="docutils literal notranslate"><span class="pre">None</span></cod
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">module</span></code></p></td>
 <td><p>Module | <code class="docutils literal notranslate"><span class="pre">&quot;unique&quot;</span></code> | str</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
-<td><p>Controls which module the kernel belongs to. If <code class="docutils literal notranslate"><span class="pre">&quot;unique&quot;</span></code>, the kernel
-is assigned to a new module named after the kernel (with a hash suffix). If a
-plain string is provided, the kernel is registered in the module with
-that name. If <code class="docutils literal notranslate"><span class="pre">None</span></code>, the module is inferred from the function’s module.</p></td>
+<td><p>Controls which module the kernel belongs to. With <code class="docutils literal notranslate"><span class="pre">&quot;unique&quot;</span></code>, Warp selects a
+module for the kernel and its dependencies. Equivalent declarations whose
+references and static expressions are already resolved can share the same kernel object.
+When the kernel body itself contains a deferred static expression, declarations
+keep separate kernel objects and can reuse the same compiled binary for an equivalent variant.
+A plain string registers the kernel in the named module. With <code class="docutils literal notranslate"><span class="pre">None</span></code>,
+Warp infers the module from the Python function.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">launch_bounds</span></code></p></td>
 <td><p>int | tuple</p></td>
@@ -857,6 +860,9 @@ with <a class="reference internal" href="../api_reference/_generated/warp.launch
 </tbody>
 </table>
 </div>
+<p>A kernel declared with <code class="docutils literal notranslate"><span class="pre">module=&quot;unique&quot;</span></code> can call a helper defined later in
+the same scope. Define the helper before the first operation that compiles or
+loads the kernel, such as a launch or ahead-of-time compilation.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">enable_backward</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">scale_2</span><span class="p">(</span>
     <span class="n">x</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span>
@@ -867,8 +873,6 @@ with <a class="reference internal" href="../api_reference/_generated/warp.launch
 
 <span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">module</span><span class="o">=</span><span class="s2">"unique"</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">isolated_kernel</span><span class="p">(</span><span class="n">a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">b</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
-    <span class="c1"># This kernel will be registered in a new unique module created</span>
-    <span class="c1"># just for this kernel and its dependent functions and structs</span>
     <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
     <span class="n">b</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">a</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">+</span> <span class="mf">1.0</span>
 

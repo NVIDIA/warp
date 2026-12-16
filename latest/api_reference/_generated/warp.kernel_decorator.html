@@ -531,7 +531,7 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">grid_stride</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/context.py#L1973-L2284"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.kernel" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/context.py#L1973-L2259"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.kernel" title="Link to this definition">#</a></dt>
 <dd><p>Decorator to register a Warp kernel from a Python function.
 The function must be defined with type annotations for all arguments.
 The function must not return anything.</p>
@@ -551,8 +551,6 @@ The function must not return anything.</p>
 
 <span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span><span class="p">(</span><span class="n">module</span><span class="o">=</span><span class="s2">"unique"</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">my_kernel_unique_module</span><span class="p">(</span><span class="n">a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">b</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
-    <span class="c1"># the kernel will be registered in new unique module created just for this</span>
-    <span class="c1"># kernel and its dependent functions and structs</span>
     <span class="n">tid</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">tid</span><span class="p">()</span>
     <span class="n">b</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">=</span> <span class="n">a</span><span class="p">[</span><span class="n">tid</span><span class="p">]</span> <span class="o">+</span> <span class="mf">1.0</span>
 
@@ -624,11 +622,11 @@ kernels use a 1D hardware launch grid. Must be a positive int &lt;= 16
 effective on devices with compute capability &gt;= 9.0; silently
 ignored on older archs and on CPU. See
 <a class="reference internal" href="warp.get_cuda_max_cluster_dim.html#warp.get_cuda_max_cluster_dim" title="warp.get_cuda_max_cluster_dim"><code class="xref py py-func docutils literal notranslate"><span class="pre">warp.get_cuda_max_cluster_dim()</span></code></a>.</p></li>
-<li><p><strong>module</strong> (<a class="reference internal" href="warp.Module.html#warp.Module" title="warp._src.context.Module"><em>Module</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'unique'</em><em>] </em><em>| </em><em>str</em><em> | </em><em>None</em>) – The <a class="reference internal" href="warp.Module.html#warp.Module" title="warp._src.context.Module"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp._src.context.Module</span></code></a> to which the
-kernel belongs. Alternatively, if a string <code class="docutils literal notranslate"><span class="pre">&quot;unique&quot;</span></code> is
-provided, the kernel is assigned to a new module named
-after the kernel name and hash. If <code class="docutils literal notranslate"><span class="pre">None</span></code>, the module is
-inferred from the function’s module.</p></li>
+<li><p><strong>module</strong> (<a class="reference internal" href="warp.Module.html#warp.Module" title="warp._src.context.Module"><em>Module</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'unique'</em><em>] </em><em>| </em><em>str</em><em> | </em><em>None</em>) – The <a class="reference internal" href="warp.Module.html#warp.Module" title="warp.Module"><code class="xref py py-class docutils literal notranslate"><span class="pre">warp.Module</span></code></a> or module name to register the kernel in.
+With <code class="docutils literal notranslate"><span class="pre">&quot;unique&quot;</span></code>, Warp selects a module for the kernel and its dependencies.
+Equivalent declarations can share the same kernel object when their
+references and static expressions are already resolved. With <code class="docutils literal notranslate"><span class="pre">None</span></code>,
+Warp infers the module from the Python function.</p></li>
 <li><p><strong>module_options</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>] </em><em>| </em><em>None</em>) – A dict of module-level compilation options
 (e.g. <code class="docutils literal notranslate"><span class="pre">fast_math</span></code>, <code class="docutils literal notranslate"><span class="pre">mode</span></code>, <code class="docutils literal notranslate"><span class="pre">max_unroll</span></code>,
 <code class="docutils literal notranslate"><span class="pre">deterministic</span></code>, <code class="docutils literal notranslate"><span class="pre">deterministic_max_records</span></code>) that are

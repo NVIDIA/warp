@@ -1679,7 +1679,9 @@ in the file <code class="docutils literal notranslate"><span class="pre">wp___ma
 hashes are removed from the function names, particularly when using <a class="reference internal" href="generics.html"><span class="doc">Generics</span></a>, which can
 result in multiple versions of the same function or kernel.</p>
 </div>
-<p>Only use <code class="docutils literal notranslate"><span class="pre">strip_hash=True</span></code> when your module has a single version of each function and kernel.</p>
+<p>Only use <code class="docutils literal notranslate"><span class="pre">strip_hash=True</span></code> when your module has a single version of each function and kernel.
+A kernel declared with <code class="docutils literal notranslate"><span class="pre">module=&quot;unique&quot;</span></code> keeps a content-derived module filename even
+when its kernel symbols are stripped.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
 
 

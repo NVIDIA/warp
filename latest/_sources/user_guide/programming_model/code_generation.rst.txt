@@ -1310,6 +1310,8 @@ in the file ``wp___main__/wp___main__.cu``. Therefore, ``strip_hash=True`` can a
     result in multiple versions of the same function or kernel.
 
 Only use ``strip_hash=True`` when your module has a single version of each function and kernel.
+A kernel declared with ``module="unique"`` keeps a content-derived module filename even
+when its kernel symbols are stripped.
 
 .. code:: python
 
