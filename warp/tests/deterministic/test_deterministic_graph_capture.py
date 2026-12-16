@@ -564,7 +564,7 @@ def test_graph_capture_sort_prefix_matches_eager(test, device):
         initial = _bits(output)
         _load_capture_modules(device, kernel)
 
-        with wp.ScopedCapture(device, force_module_load=False) as capture:
+        with wp.ScopedCapture(device, force_module_load=False, deterministic_sort_prefix=True) as capture:
             wp.launch(kernel, dim=PREFIX_THREADS, inputs=[values, targets, counts], outputs=[output], device=device)
 
         # The graph keeps one selection flag per sort prefix: 1024, 4096, 16384 and the 65,536-record capacity.
@@ -614,7 +614,7 @@ def test_graph_capture_sort_prefix_restores_sentinels(test, device):
     output = _initial_output(device)
     _load_capture_modules(device, prefix_scatter_kernel)
 
-    with wp.ScopedCapture(device, force_module_load=False) as capture:
+    with wp.ScopedCapture(device, force_module_load=False, deterministic_sort_prefix=True) as capture:
         wp.launch(
             prefix_scatter_kernel, dim=PREFIX_THREADS, inputs=[values, targets, counts], outputs=[output], device=device
         )
@@ -650,7 +650,7 @@ def test_graph_capture_sort_prefix_overflow(test, device):
     output = wp.zeros(1, dtype=wp.float32, device=device)
     _load_capture_modules(device, scatter_module.underprovisioned_loop_scatter_kernel)
 
-    with wp.ScopedCapture(device, force_module_load=False) as capture:
+    with wp.ScopedCapture(device, force_module_load=False, deterministic_sort_prefix=True) as capture:
         wp.launch(
             scatter_module.underprovisioned_loop_scatter_kernel,
             dim=n,
@@ -718,7 +718,7 @@ def test_graph_capture_sort_prefix_non_geometric_capacity(test, device):
     output = _initial_output(device)
     _load_capture_modules(device, prefix_scatter_kernel)
 
-    with wp.ScopedCapture(device, force_module_load=False) as capture:
+    with wp.ScopedCapture(device, force_module_load=False, deterministic_sort_prefix=True) as capture:
         wp.launch(prefix_scatter_kernel, dim=threads, inputs=[values, targets, counts], outputs=[output], device=device)
 
     # 1000 threads of 64 records give a 64,000-record buffer: prefixes 1024, 4096, 16384 and 64000.
@@ -774,7 +774,7 @@ def test_capture_while_sort_prefix_on_joined_side_stream(test, device):
         wp.launch(_decrement_iter_kernel, dim=1, inputs=[iters], device=device)
 
     iters.fill_(len(totals))
-    with wp.ScopedCapture(device, force_module_load=False) as capture:
+    with wp.ScopedCapture(device, force_module_load=False, deterministic_sort_prefix=True) as capture:
         wp.capture_while(iters, while_body)
 
     expected = _initial_output(device)
@@ -792,6 +792,8 @@ def test_capture_while_sort_prefix_on_joined_side_stream(test, device):
         iters.fill_(len(totals))
         wp.capture_launch(capture.graph)
         np.testing.assert_array_equal(_bits(output), _bits(expected))
+        # The last iteration emits one record, which selects the 1024-record prefix.
+        np.testing.assert_array_equal(_prefix_conditions(capture.graph, 4), np.array([1, 0, 0, 0], dtype=np.int32))
 
 
 @unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
@@ -814,7 +816,7 @@ def test_capture_while_sort_prefix_changes_per_iteration(test, device):
         wp.launch(_decrement_iter_kernel, dim=1, inputs=[iters], device=device)
 
     iters.fill_(len(totals))
-    with wp.ScopedCapture(device, force_module_load=False) as capture:
+    with wp.ScopedCapture(device, force_module_load=False, deterministic_sort_prefix=True) as capture:
         wp.capture_while(iters, while_body)
 
     expected = _initial_output(device)
@@ -832,6 +834,8 @@ def test_capture_while_sort_prefix_changes_per_iteration(test, device):
         iters.fill_(len(totals))
         wp.capture_launch(capture.graph)
         np.testing.assert_array_equal(_bits(output), _bits(expected))
+        # The last iteration emits exactly 1024 records, which still fit the smallest prefix.
+        np.testing.assert_array_equal(_prefix_conditions(capture.graph, 4), np.array([1, 0, 0, 0], dtype=np.int32))
 
 
 @unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
@@ -845,7 +849,9 @@ def test_graph_capture_sort_prefix_concurrent_graphs(test, device):
     _load_capture_modules(device, prefix_scatter_kernel)
 
     def capture_on(stream, counts_arr, output):
-        with wp.ScopedCapture(device, stream=stream, force_module_load=False) as capture:
+        with wp.ScopedCapture(
+            device, stream=stream, force_module_load=False, deterministic_sort_prefix=True
+        ) as capture:
             wp.launch(
                 prefix_scatter_kernel,
                 dim=PREFIX_THREADS,
@@ -873,6 +879,122 @@ def test_graph_capture_sort_prefix_concurrent_graphs(test, device):
         wp.synchronize_device(device)
         for output, reference in zip(outputs, expected, strict=True):
             np.testing.assert_array_equal(_bits(output), reference)
+
+
+def _has_prefix_flags(graph):
+    """Return whether the graph keeps prefix selection flags, which only the prefix sort records."""
+    return any(
+        getattr(ref, "dtype", None) is wp.int32 and ref.shape == (4,) for ref in graph._deterministic_buffer_refs
+    )
+
+
+def _capture_prefix_scatter(device, values, targets, counts, output, **capture_options):
+    """Capture one prefix scatter launch and return its graph."""
+    with wp.ScopedCapture(device, force_module_load=False, **capture_options) as capture:
+        wp.launch(
+            prefix_scatter_kernel, dim=PREFIX_THREADS, inputs=[values, targets, counts], outputs=[output], device=device
+        )
+    return capture.graph
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_graph_capture_default_scatter_graph_is_branch(test, device):
+    """Verify a default capture sorts the whole buffer and its graph serves as capture_if and capture_while Graph branches."""
+    values, targets = _prefix_inputs(device, seed=61)
+    counts_np = _counts_for_total(4097)
+    counts = wp.array(counts_np, dtype=wp.int32, device=device)
+    output = _initial_output(device)
+    _load_capture_modules(device, prefix_scatter_kernel, _decrement_iter_kernel)
+    inner = _capture_prefix_scatter(device, values, targets, counts, output)
+    test.assertFalse(_has_prefix_flags(inner))
+
+    flag = wp.ones(1, dtype=wp.int32, device=device)
+    with wp.ScopedCapture(device, force_module_load=False) as branch_capture:
+        wp.capture_if(flag, on_true=inner)
+    output.assign(_initial_output(device))
+    wp.capture_launch(branch_capture.graph)
+    np.testing.assert_array_equal(
+        _bits(output), _eager_prefix_result(prefix_scatter_kernel, values, targets, counts_np, device)
+    )
+
+    iters = wp.zeros(1, dtype=wp.int32, device=device)
+    with wp.ScopedCapture(device, force_module_load=False) as body_capture:
+        wp.launch(
+            prefix_scatter_kernel, dim=PREFIX_THREADS, inputs=[values, targets, counts], outputs=[output], device=device
+        )
+        wp.launch(_decrement_iter_kernel, dim=1, inputs=[iters], device=device)
+    with wp.ScopedCapture(device, force_module_load=False) as loop_capture:
+        wp.capture_while(iters, body_capture.graph)
+    output.assign(_initial_output(device))
+    iters.fill_(3)
+    wp.capture_launch(loop_capture.graph)
+
+    expected = _initial_output(device)
+    for _ in range(3):
+        wp.launch(
+            prefix_scatter_kernel,
+            dim=PREFIX_THREADS,
+            inputs=[values, targets, counts],
+            outputs=[expected],
+            device=device,
+        )
+    np.testing.assert_array_equal(_bits(output), _bits(expected))
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_graph_capture_sort_prefix_graph_branch_rejected(test, device):
+    """Verify a graph captured with the prefix sort is refused as a Graph branch instead of replaying wrongly."""
+    values, targets = _prefix_inputs(device, seed=67)
+    counts = wp.array(_counts_for_total(4097), dtype=wp.int32, device=device)
+    output = _initial_output(device)
+    _load_capture_modules(device, prefix_scatter_kernel)
+    inner = _capture_prefix_scatter(device, values, targets, counts, output, deterministic_sort_prefix=True)
+    test.assertTrue(_has_prefix_flags(inner))
+
+    flag = wp.ones(1, dtype=wp.int32, device=device)
+    with test.assertRaisesRegex(RuntimeError, "conditional node"):
+        with wp.ScopedCapture(device, force_module_load=False):
+            wp.capture_if(flag, on_true=inner)
+    with test.assertRaisesRegex(RuntimeError, "conditional node"):
+        with wp.ScopedCapture(device, force_module_load=False):
+            wp.capture_while(flag, inner)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_graph_capture_sort_prefix_setting_is_per_capture(test, device):
+    """Verify two captures open at once keep their own setting, and both replay like eager launches."""
+    values, targets = _prefix_inputs(device, seed=71)
+    counts_np = _counts_for_total(16385)
+    counts = wp.array(counts_np, dtype=wp.int32, device=device)
+    streams = (wp.Stream(device), wp.Stream(device))
+    outputs = [_initial_output(device) for _ in streams]
+    _load_capture_modules(device, prefix_scatter_kernel)
+
+    wp.capture_begin(device, stream=streams[0], force_module_load=False, deterministic_sort_prefix=True)
+    wp.capture_begin(device, stream=streams[1], force_module_load=False)
+    for stream, output in zip(streams, outputs, strict=True):
+        wp.launch(
+            prefix_scatter_kernel,
+            dim=PREFIX_THREADS,
+            inputs=[values, targets, counts],
+            outputs=[output],
+            stream=stream,
+        )
+    prefix_graph = wp.capture_end(device, stream=streams[0])
+    whole_graph = wp.capture_end(device, stream=streams[1])
+
+    test.assertTrue(_has_prefix_flags(prefix_graph))
+    test.assertFalse(_has_prefix_flags(whole_graph))
+    expected = _eager_prefix_result(prefix_scatter_kernel, values, targets, counts_np, device)
+    for _ in range(2):
+        for output in outputs:
+            output.assign(_initial_output(device))
+        wp.synchronize_device(device)
+        wp.capture_launch(prefix_graph, stream=streams[0])
+        wp.capture_launch(whole_graph, stream=streams[1])
+        wp.synchronize_device(device)
+        for output in outputs:
+            np.testing.assert_array_equal(_bits(output), expected)
 
 
 class TestDeterministicGraph(DeterministicTestBase):
@@ -906,6 +1028,9 @@ for _name in (
     "test_select_sort_prefix_clamps_like_eager",
     "test_graph_capture_sort_prefix_non_geometric_capacity",
     "test_capture_while_sort_prefix_on_joined_side_stream",
+    "test_graph_capture_default_scatter_graph_is_branch",
+    "test_graph_capture_sort_prefix_graph_branch_rejected",
+    "test_graph_capture_sort_prefix_setting_is_per_capture",
 ):
     _add(_name)
 

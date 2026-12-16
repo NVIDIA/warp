@@ -2951,9 +2951,13 @@ def launch_deterministic(
         # and counter replay divergence, avoiding another launch parameter.
         overflow_buf = warp.zeros(shape=(1,), dtype=warp.int32, device=device) if scatter_bufs or counter_bufs else None
 
-    # A conditional node needs a Warp-tracked capture; an untracked external
-    # capture, or a driver without conditional nodes, sorts the whole buffer.
-    sorts_captured_prefix = capture_graph is not None and warp.is_conditional_graph_supported()
+    # The prefix sort records conditional nodes, and a graph holding one cannot be
+    # a capture_if()/capture_while() Graph branch, so it runs only in a
+    # Warp-tracked capture that asked for it with deterministic_sort_prefix. Any
+    # other capture, and a driver without conditional nodes, sorts the whole buffer.
+    sorts_captured_prefix = (
+        capture_graph is not None and capture_graph._deterministic_sort_prefix and warp.is_conditional_graph_supported()
+    )
 
     if stream_is_capturing:
         # Allocation-time initialization ran on the non-capturing allocation
