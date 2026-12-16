@@ -7547,13 +7547,13 @@ class Mesh:
 
         if self.device.is_cpu:
             self._retain_assigned_arrays(self._points, points_new)
-        self._points = points_new
-        if self.device.is_cpu:
+            self._points = points_new
             self.runtime.core.wp_mesh_set_points_host(self.id, points_new.__ctype__())
             self._release_unread_arrays()
         else:
             if not self.runtime.core.wp_mesh_set_points_device(self.id, points_new.__ctype__()):
                 raise RuntimeError(f"Failed to set mesh points: {self.runtime.get_error_string()}")
+            self._points = points_new
             self.runtime.verify_cuda_device(self.device)
 
     @property

@@ -12,6 +12,7 @@ from unittest import mock
 import numpy as np
 
 import warp as wp
+from warp.tests.geometry.test_mesh_query_point import sample_mesh_query_sign_normal
 from warp.tests.unittest_utils import *
 from warp.tests.unittest_utils import _limited_native_pool, _require_limited_native_pool
 
@@ -475,8 +476,12 @@ def _launch_count_aabb_hits(mesh, x, hits, slot, device):
     )
 
 
-def test_mesh_refit_capture_replay(test, device):
-    """Re-run a captured refit on every replay, against the points as they are at replay time."""
+def test_mesh_refit_capture_replay(test, device, conditional=False):
+    """Verify that ordinary and conditional graph replays refit against the current points."""
+    if conditional and not wp.is_conditional_graph_supported():
+        test.skipTest("Conditional graph nodes not supported")
+    condition = wp.ones(1, dtype=wp.int32, device=device) if conditional else None
+
     if device.is_cpu:
         constructors = ["sah", "median"]
     else:
@@ -501,7 +506,10 @@ def test_mesh_refit_capture_replay(test, device):
                 with wp.ScopedCapture(device=device, force_module_load=False) as capture:
                     hits.zero_()
                     wp.copy(points, src)
-                    mesh.refit()
+                    if conditional:
+                        wp.capture_if(condition, on_true=mesh.refit)
+                    else:
+                        mesh.refit()
                     _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
                     _launch_count_aabb_hits(mesh, 10.0, hits, 1, device)
 
@@ -860,6 +868,111 @@ def test_mesh_scan_out_of_memory(test, device):
         np.testing.assert_array_equal(hits.numpy(), [1])
 
 
+def _opposing_triangles(device):
+    # The query projects onto the closer triangle's vertex and the farther triangle's interior.
+    # Their opposing normals have different weights when both faces contribute to the sign.
+    points = wp.array(
+        [(0.25, 0.25, 0), (1.25, 0.25, 0), (0.25, 1.25, 0), (0, 0, -0.0008), (0, 1, -0.0008), (1, 0, -0.0008)],
+        dtype=wp.vec3,
+        device=device,
+    )
+    indices = wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device)
+    return points, indices
+
+
+def _normal_sign_query_arrays(device):
+    return (
+        wp.array([(0.25, 0.25, 0.1)], dtype=wp.vec3, device=device),
+        wp.empty(1, dtype=int, device=device),
+        wp.empty(1, dtype=float, device=device),
+        wp.empty(1, dtype=float, device=device),
+    )
+
+
+def test_mesh_refit_out_of_memory(test, device):
+    """Verify that refit and points assignment raise on CUDA OOM and preserve mesh queries."""
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        new_points = wp.array(np.tile(_triangle_at(10.0), (2, 1)), dtype=wp.vec3)
+        wp.load_module(device=device)
+        for replace_points in (False, True):
+            with test.subTest(replace_points=replace_points):
+                points, indices = _opposing_triangles(device)
+                mesh = wp.Mesh(points, indices)
+                hits = wp.zeros(2, dtype=wp.int32)
+                query_points, faces, signs, distances = _normal_sign_query_arrays(device)
+                query_inputs = [mesh.id, query_points, faces, signs, distances]
+                wp.launch(sample_mesh_query_sign_normal, dim=1, inputs=query_inputs, device=device)
+                sign_before = signs.numpy()
+
+                pool_bytes = 32 << 20
+                with _limited_native_pool(test, device, pool_bytes):
+                    filler = wp.empty(pool_bytes, dtype=wp.uint8)
+                    try:
+                        with test.assertRaisesRegex(RuntimeError, "out of memory"):
+                            if replace_points:
+                                mesh.points = new_points
+                            else:
+                                mesh.refit()
+
+                        np.testing.assert_array_equal(mesh.points.numpy(), points.numpy())
+                        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+                        wp.launch(sample_mesh_query_sign_normal, dim=1, inputs=query_inputs, device=device)
+                        np.testing.assert_array_equal(hits.numpy(), [2, 0])
+                        np.testing.assert_array_equal(signs.numpy(), sign_before)
+                    finally:
+                        del filler
+
+                if replace_points:
+                    mesh.points = new_points
+                else:
+                    wp.copy(points, new_points)
+                    mesh.refit()
+                _launch_count_aabb_hits(mesh, 10.0, hits, 1, device)
+                np.testing.assert_array_equal(hits.numpy(), [2, 2])
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_empty_mesh_refit_with_full_pool(test, device):
+    """Refit an empty CUDA mesh in a conditional graph with a full memory pool."""
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test):
+        return
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        mesh = wp.Mesh(wp.empty(0, dtype=wp.vec3), wp.empty(0, dtype=wp.int32))
+        condition = wp.ones(1, dtype=wp.int32)
+        pool_bytes = 32 << 20
+        with _limited_native_pool(test, device, pool_bytes):
+            filler = wp.empty(pool_bytes, dtype=wp.uint8)
+            try:
+                with wp.ScopedCapture(force_module_load=False) as capture:
+                    wp.capture_if(condition, on_true=mesh.refit)
+                wp.capture_launch(capture.graph)
+            finally:
+                del filler
+
+
+def test_mesh_velocities_keep_normal_sign(test, device):
+    """Verify that replacing mesh velocities preserves the sign of a normal-sign query."""
+    points, indices = _opposing_triangles(device)
+    mesh = wp.Mesh(points, indices, velocities=wp.zeros_like(points))
+    velocity = wp.zeros(1, dtype=wp.vec3, device=device)
+    query_points, faces, signs, distances = _normal_sign_query_arrays(device)
+    query_inputs = [mesh.id, query_points, faces, signs, distances]
+    wp.launch(sample_mesh_query_sign_normal, dim=1, inputs=query_inputs, device=device)
+    sign_before = signs.numpy()
+
+    mesh.velocities = wp.full_like(points, wp.vec3(1.0, 2.0, 3.0))
+    wp.launch(eval_velocity_kernel, dim=1, inputs=[mesh.id, velocity, 0], device=device)
+    wp.launch(sample_mesh_query_sign_normal, dim=1, inputs=query_inputs, device=device)
+    np.testing.assert_array_equal(velocity.numpy(), [[1.0, 2.0, 3.0]])
+    np.testing.assert_array_equal(signs.numpy(), sign_before)
+
+
 def test_mesh_exceptions(test, device):
     """Reject mesh points and indices located on different devices."""
     with test.assertRaises(RuntimeError):
@@ -1101,6 +1214,13 @@ add_function_test(
     test_mesh_refit_capture_replay,
     devices=get_test_devices_with_graph_capture_allocation(),
 )
+add_function_test(
+    TestMesh,
+    "test_mesh_refit_conditional_capture_replay",
+    test_mesh_refit_capture_replay,
+    devices=cuda_devices_with_mempool,
+    conditional=True,
+)
 # CUDA is excluded until the CUDA setters stop capturing a copy from a stack descriptor (mesh.cu).
 add_function_test(
     TestMesh,
@@ -1160,6 +1280,26 @@ add_function_test(
     test_mesh_scan_out_of_memory,
     devices=cuda_devices_with_mempool,
     check_output=False,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_refit_out_of_memory",
+    test_mesh_refit_out_of_memory,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
+)
+add_function_test(
+    TestMesh,
+    "test_empty_mesh_refit_with_full_pool",
+    test_empty_mesh_refit_with_full_pool,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_velocities_keep_normal_sign",
+    test_mesh_velocities_keep_normal_sign,
+    devices=get_selected_cuda_test_devices(),
 )
 add_function_test(TestMesh, "test_mesh_exceptions", test_mesh_exceptions, devices=get_selected_cuda_test_devices())
 
