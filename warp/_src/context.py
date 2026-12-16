@@ -2006,8 +2006,6 @@ def kernel(
 
         @wp.kernel(module="unique")
         def my_kernel_unique_module(a: wp.array[float], b: wp.array[float]):
-            # the kernel will be registered in new unique module created just for this
-            # kernel and its dependent functions and structs
             tid = wp.tid()
             b[tid] = a[tid] + 1.0
 
@@ -2076,11 +2074,11 @@ def kernel(
             effective on devices with compute capability >= 9.0; silently
             ignored on older archs and on CPU. See
             :func:`warp.get_cuda_max_cluster_dim`.
-        module: The :class:`warp._src.context.Module` to which the
-            kernel belongs. Alternatively, if a string ``"unique"`` is
-            provided, the kernel is assigned to a new module named
-            after the kernel name and hash. If ``None``, the module is
-            inferred from the function's module.
+        module: The :class:`warp.Module` or module name to register the kernel in.
+            With ``"unique"``, Warp selects a module for the kernel and its dependencies.
+            Equivalent declarations can share the same kernel object when their
+            references and static expressions are already resolved. With ``None``,
+            Warp infers the module from the Python function.
         module_options: A dict of module-level compilation options
             (e.g. ``fast_math``, ``mode``, ``max_unroll``,
             ``deterministic``, ``deterministic_max_records``) that are
@@ -2196,44 +2194,31 @@ def kernel(
             options=kernel_options,
         )
 
-        # Handle unique module case: one module per kernel with hash-based naming.
-        # NOTE: We create a temporary Module, Kernel, and ModuleHasher to compute
-        # the hash, then check if a matching module already exists. If reuse occurs,
-        # the temporary objects are discarded and the existing kernel is returned.
         if module == "unique":
-            # Compute the module hash and create a unique name.
-            # Use get_module_hash() to ensure deferred static expressions are
-            # resolved before hashing, and to cache the hasher (reused below
-            # for generic kernel disambiguation).
-            #
-            # For non-generic kernels (and generic kernels with instantiated
-            # overloads), module_hash already includes deep kernel content via
-            # ModuleHasher (adjoint + referenced functions/types/constants).
-            module_hash = m.get_module_hash()
+            module_hash = m._get_unique_declaration_hash(k)
+            m.defer_reference_scan = False
+            if module_hash is None:
+                with _late_module_lock:
+                    m.name = f"{_LATE_MODULE_PREFIX}{k.key}:{next(_late_module_ids):x}"
+                    _late_modules[m.name] = m
+                return functools.update_wrapper(k, f)
 
-            # A generic kernel may have no overloads at declaration time, so ModuleHasher folds no
-            # kernel content into module_hash; two such kernels differing only in a closure-captured
-            # value (a writer_func, a per-kernel option) would then collide to the same unique-module
-            # name. Salt the name with the kernel's identity to disambiguate; reusing the same values
-            # keeps the salt stable so cache/module reuse still works.
-            if k.is_generic and len(k.overloads) == 0:
-                block_dim = m.options["block_dim"]
-                # The hasher was already cached by get_module_hash() above.
-                hasher = m.hashers[block_dim]
-
-                ch = hashlib.sha256()
-                ch.update(module_hash)
-                hasher._hash_kernel_identity(ch, k)
-                module_hash = ch.digest()
-
-            # module_hash may have been salted above for generic kernels with
-            # closure-captured functions; use the final value for naming.
-            k.module.name = f"{k.key}_{module_hash.hex()[:8]}"
-
-            # Check if we've already created a module with this name
-            # This can happen when the same kernel is compiled for multiple devices
-            existing_module = user_modules.get(k.module.name)
-            if existing_module is not None:
+            if m._late_unique_key is None:
+                m.name = f"{k.key}_{module_hash.hex()[:8]}"
+                existing_module = user_modules.get(m.name)
+                if existing_module is None:
+                    m._find_references(k.adj)
+                    existing_module = user_modules.setdefault(m.name, m)
+            else:
+                # Scoped declarations share while live. Their globals may belong
+                # to a dynamically loaded Python module that has since gone away.
+                m.name = f"{_LATE_MODULE_PREFIX}{k.key}:scope:{module_hash.hex()}"
+                existing_module = _lookup_registered_module(m.name)
+                if existing_module is None:
+                    m._find_references(k.adj)
+                    with _late_module_lock:
+                        existing_module = _late_modules.setdefault(m.name, m)
+            if existing_module is not m:
                 log_debug(f"[wp.kernel] Reusing existing unique module: {k.module.name}")
 
                 # This temporary module is discarded below. It may already have
@@ -2250,11 +2235,7 @@ def kernel(
                         f"problem with module or kernel registration."
                     )
 
-                # CRITICAL: Return the existing kernel object, not the new one we just created.
-                # The new kernel's module is a temporary object that was never registered in
-                # user_modules and will not be compiled. Returning the existing kernel ensures
-                # its .module points to the registered, compiled module, and its .hash stays
-                # in sync with ModuleHasher updates (e.g., resolving static expressions).
+                # Generic overloads and compiled variants belong to the registered kernel.
                 if warp.config.log_level <= warp.LOG_DEBUG:
                     # Show number of overloads if this is a generic kernel
                     overload_info = ""
@@ -2266,12 +2247,6 @@ def kernel(
                     log_debug(f"[wp.kernel]   Reusing existing kernel object for {k.key}{overload_info}")
                 k = existing_kernel_same_key
             else:
-                # This is the first time we've seen this kernel; the module is kept,
-                # so run the dependency scan that registration deferred.
-                m.defer_reference_scan = False
-                m._find_references(k.adj)
-                # Register the new unique module in the global registry
-                user_modules[k.module.name] = k.module
                 log_debug(f"[wp.kernel] Created new unique module: {k.module.name}")
 
         k = functools.update_wrapper(k, f)
@@ -2770,15 +2745,36 @@ def register_api_function(
     api_functions[public_name] = ApiFunctionRegistration(public_name, function, module, python_callable, differentiable)
 
 
-# global dictionary of modules
 user_modules: dict[str, Module] = {}
+_LATE_MODULE_PREFIX = "<warp-late>:"
+_late_modules: weakref.WeakValueDictionary[str, Module] = weakref.WeakValueDictionary()
+_late_module_ids = itertools.count()
+_late_module_lock = threading.RLock()
+_cpu_exec_ids = itertools.count()
+
+
+def _lookup_registered_module(name: str) -> Module | None:
+    module = user_modules.get(name)
+    if module is None:
+        with _late_module_lock:
+            module = _late_modules.get(name)
+    return module
+
+
+def _registered_modules() -> dict[str, Module]:
+    """Take strong references so modules stay live throughout a traversal."""
+    modules = user_modules.copy()
+    with _late_module_lock:
+        modules.update(_late_modules.items())
+    return modules
 
 
 def get_module(name: str) -> Module:
     """Return or create the Warp module associated with a given name.
 
     Each Warp module tracks kernels, functions, and structs defined within it.
-    If the module does not exist, a new one is created.
+    If an ordinary named module does not exist, a new one is created.
+    Generated unique module names can be looked up while their modules are live.
 
     Args:
         name: Name of the module to retrieve or create.
@@ -2789,6 +2785,11 @@ def get_module(name: str) -> Module:
     See Also:
         :func:`load_module`, :func:`force_load`
     """
+    if name is not None and name.startswith(_LATE_MODULE_PREFIX):
+        module = _lookup_registered_module(name)
+        if module is None:
+            raise RuntimeError(f"Unique Warp module '{name}' is no longer available.")
+        return module
     return _get_module(name)
 
 
@@ -2808,8 +2809,12 @@ def _get_module(name: str, qualname: str | None = None) -> Module:
     # Resolve the target Warp module name from top-down declarations (see
     # `warp._src.module_registry`), defaulting to the source module name.
     name = warp._src.module_registry.resolve_module_name(name, qualname)
+    # Functions defined in an execution namespace without __name__ have no source module name.
+    if name is not None and name.startswith(_LATE_MODULE_PREFIX):
+        raise ValueError(f"'{name}' is reserved for generated Warp modules.")
 
-    if name in user_modules:
+    old_module = user_modules.get(name)
+    if old_module is not None:
         # Check if the Warp module was created using a different loader object; if so,
         # we assume the file has changed and we recreate the module to clear out old
         # kernels / functions. This only applies to construct registration (the
@@ -2818,9 +2823,7 @@ def _get_module(name: str, qualname: str | None = None) -> Module:
         # source-populated Warp module by its public name (e.g. ``"warp.optim.linear"``)
         # resolves here carrying the public wrapper's loader, which differs from the
         # source module's loader; without this guard that lookup would wipe the module.
-        if qualname is not None and user_modules[name].loader is not parent_loader:
-            old_module = user_modules[name]
-
+        if qualname is not None and old_module.loader is not parent_loader:
             # Unload the old module and recursively unload all of its dependents.
             # This ensures that dependent modules will be re-hashed and reloaded on next launch.
             # The visited set tracks modules already visited to avoid circular references.
@@ -2839,12 +2842,9 @@ def _get_module(name: str, qualname: str | None = None) -> Module:
             old_module.structs = {}
             old_module.loader = parent_loader
 
-        return user_modules[name]
+        return old_module
 
-    else:
-        # else Warp module didn't exist yet, so create a new one
-        user_modules[name] = warp._src.context.Module(name, parent_loader)
-        return user_modules[name]
+    return user_modules.setdefault(name, Module(name, parent_loader))
 
 
 def _resolve_cpu_compiler_flags(module_flags, config_flags):
@@ -3186,7 +3186,10 @@ def _verify_library_version(lib, library_name: str, version_symbol: str, expecte
 # using get_hash().  In addition, the ModuleHasher takes care of filtering out
 # duplicate kernels for codegen (see get_unique_kernels()).
 class ModuleHasher:
-    def __init__(self, kernels, options):
+    def __init__(self, kernels, options, *, check_bindings=False):
+        self.check_bindings = check_bindings
+        self.needs_private_declaration = False
+        self.fallbacks = []
         # Hashing another block-size variant can change the shared Kernel.hash
         # (e.g. when deferred statics depend on tile lengths). Preserve this
         # variant's hashes so executables can resolve their own compiled symbols.
@@ -3254,6 +3257,14 @@ class ModuleHasher:
 
         # save the module hash
         self.hash = ch.digest()
+
+    def hash_unique_declaration(self, kernel: Kernel) -> bytes:
+        """Add the generic kernel declaration to an otherwise empty module hash."""
+        if not kernel.is_generic:
+            return self.hash
+        ch = hashlib.sha256(self.hash)
+        self._hash_kernel_identity(ch, kernel)
+        return ch.digest()
 
     def hash_kernel(self, kernel: Kernel, default_grid_stride: bool) -> bytes:
         # NOTE: We only hash non-generic kernels, so we don't traverse kernel overloads here.
@@ -3430,7 +3441,15 @@ class ModuleHasher:
         # dicts, custom classes) captured by closures are not included in the hash.
         # Users should wrap such values with wp.static() to make them visible.
         # find referenced constants, types, and functions
-        constants, types, functions, bindings = adj.get_references()
+        binding_check = warp._src.codegen._ReferenceBindings() if self.check_bindings else None
+        constants, types, functions, bindings = adj.get_references(binding_check=binding_check)
+        if binding_check is not None:
+            self.needs_private_declaration |= binding_check.incomplete
+            if binding_check.fallback_names:
+                # A global defined after decoration shadows the builtin only in its
+                # own namespace. Namespace identity is for in-process reuse only.
+                self.fallbacks.append((adj.func.__globals__, binding_check.fallback_names))
+                ch.update(f"globals:{id(adj.func.__globals__)}".encode())
 
         # hash referenced constants
         for name, value in constants.items():
@@ -4411,19 +4430,12 @@ class Module:
         self.resolved_options = {}
         self._tid_extent_limits = {}
 
-        # LLVM executable modules are identified using strings.  Since it's possible for multiple
-        # executable versions to be loaded at the same time, we need a way to ensure uniqueness.
-        # A unique handle is created from the module name and this auto-incremented integer id.
-        # NOTE: The module hash is not sufficient for uniqueness in rare cases where a module
-        # is retained and later reloaded with the same hash.
-        self.cpu_exec_id = 0
-
-        # Indicates whether the module has functions or kernels with unresolved static expressions.
-        self.has_unresolved_static_expressions = False
-
         # Set while a module="unique" module awaits its dedup decision: the dependency scan
         # runs only if the module is kept, so a duplicate never creates edges to detach.
         self.defer_reference_scan = False
+        self._late_unique_key: str | None = None
+        self._builtin_fallbacks = ()
+        self.has_unresolved_static_expressions = False
 
         self.options = {
             "max_unroll": warp.config.max_unroll,
@@ -4459,7 +4471,7 @@ class Module:
         # B.dependents must contain A. Modules discarded during registration must
         # call _detach_references() before becoming unreachable.
         self.references = set()  # modules whose content we depend on
-        self.dependents = set()  # modules that depend on our content
+        self.dependents: weakref.WeakSet[Module] = weakref.WeakSet()
 
     def resolve_options(self, config, block_dim: int | None = None) -> dict:
         """Return a fully-resolved copy of the module options.
@@ -4551,11 +4563,6 @@ class Module:
         options["enable_tiles_in_stack_memory"] = enable_tiles
 
         return options
-
-    @synchronized()
-    def increment_id(self) -> int:
-        self.cpu_exec_id += 1
-        return self.cpu_exec_id
 
     def register_struct(self, struct):
         self.structs[struct.key] = struct
@@ -4696,13 +4703,12 @@ class Module:
         syntax = adj.syntax()
         local_variables = syntax.assigned_name_ids
 
-        # scan for function calls and for the functions that names denote. ``reference_nodes``
+        # scan for function calls and for the functions that names denote. ``references``
         # shares a single AST traversal with Adjoint.get_references.
         call_funcs = {}
-        resolved_names = set()
         arg_names = adj.arg_types
         warp_roots = {}  # per root name of a dotted path, whether it is the Warp namespace
-        for node, key in zip(syntax.reference_nodes, syntax.reference_keys, strict=True):
+        for node, key in syntax.references:
             node_type = type(node)
             if node_type is ast.Call:
                 if isinstance(node.func, ast.Name) and node.func.id in local_variables:
@@ -4740,10 +4746,9 @@ class Module:
                 # Adjoint.get_references does for the module hash. Without this, reloading that
                 # module would not unload the dependent kernel and a stale executable could be
                 # reused.
-                if key is None or key in resolved_names or key in call_funcs:
-                    # not a dotted name, seen before, or a callee that the branch above resolved
+                if key is None or key in call_funcs:
+                    # not a dotted name or a callee that the branch above resolved
                     continue
-                resolved_names.add(key)
                 root, _, rest = key.partition(".")
                 if root in local_variables or root in arg_names:
                     continue
@@ -4773,12 +4778,39 @@ class Module:
                 add_ref(arg.type.module)
 
     @synchronized(_codegen_lock)
+    def _get_unique_declaration_hash(self, kernel):
+        """Choose whether a unique declaration can reuse a registered kernel.
+
+        A missing binding needs a private module. An implicit builtin lookup can
+        share within the same Python globals, but its artifact key must wait for
+        the build. Fully bound declarations use the content hash directly.
+        """
+        block_dim = self.options["block_dim"]
+        options = self.resolve_options(warp.config, block_dim=block_dim)
+        hasher = ModuleHasher(self._get_live_kernels(), options, check_bindings=True)
+        module_hash = hasher.hash_unique_declaration(kernel)
+        if hasher.needs_private_declaration or kernel.adj.has_unresolved_static_expressions:
+            self._late_unique_key = kernel.key
+            return None
+        if hasher.fallbacks:
+            self._builtin_fallbacks = hasher.fallbacks
+            self._late_unique_key = kernel.key
+            return module_hash
+        self.hashers[block_dim] = hasher
+        self.resolved_options[block_dim] = options
+        return module_hash
+
+    @synchronized(_codegen_lock)
     def hash_module(self) -> bytes:
         """Get the hash of the module for the current block_dim.
 
         This function always creates a new ``ModuleHasher`` and computes the hash.
         """
         block_dim = self.options["block_dim"]
+        if self._late_unique_key is not None:
+            self.hashers.pop(block_dim, None)
+            return self.get_module_hash(block_dim)
+
         options = self.resolve_options(warp.config)
         self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
         self.resolved_options[block_dim] = options
@@ -4794,28 +4826,30 @@ class Module:
         if block_dim is None:
             block_dim = self.options["block_dim"]
 
-        # Both branches below mutate shared ``@wp.func`` adjoint state
-        # (``ModuleBuilder`` runs ``adj.build`` to resolve deferred
-        # ``wp.static`` expressions; ``ModuleHasher`` reads the
-        # resulting adjoint blocks via ``hash_adjoint``). The two
-        # operations are stages of one logical "compute module hash"
-        # critical section, so they live in a single ``_codegen_lock``
-        # block. Splitting the lock per stage opens a window where
-        # another thread can re-run ``adj.build`` on a shared helper
-        # and clobber the state this thread is about to hash.
-        if self.has_unresolved_static_expressions or block_dim not in self.hashers:
-            with _codegen_lock:
-                if self.has_unresolved_static_expressions:
-                    options = self.resolve_options(warp.config, block_dim=block_dim)
-                    builder_options = options | {"output_arch": None, "block_dim": block_dim}
-                    _ = ModuleBuilder(self, builder_options)
-                    self.has_unresolved_static_expressions = False
+        if block_dim in self.hashers and not self.has_unresolved_static_expressions:
+            return self.hashers[block_dim].get_hash()
 
-                if block_dim not in self.hashers:
-                    options = self.resolve_options(warp.config, block_dim=block_dim)
-                    self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
-                    self.resolved_options[block_dim] = options
+        options = self.resolve_options(warp.config, block_dim=block_dim)
+        # If all implicit builtins still resolve as at declaration, ordinary
+        # hashing suffices. A shadowing definition introduces a late dependency.
+        needs_validation = self._late_unique_key is not None and (
+            not self._builtin_fallbacks
+            or any(name in namespace for namespace, names in self._builtin_fallbacks for name in names)
+        )
+        if needs_validation or self.has_unresolved_static_expressions:
+            builder = ModuleBuilder(self, options | {"output_arch": None})
+            if self._late_unique_key is not None:
+                # Registration could not see these dependencies before the helper was defined.
+                owners = {func.module for func in builder.functions}
+                owners.update(struct.module for struct in builder.structs)
+                for owner in owners:
+                    if owner is not None and owner is not self:
+                        self.references.add(owner)
+                        owner.dependents.add(self)
+            self.has_unresolved_static_expressions = False
 
+        self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
+        self.resolved_options[block_dim] = options
         return self.hashers[block_dim].get_hash()
 
     def _cache_kernel_tid_extent_limit(self, kernel: Kernel, block_dim: int) -> None:
@@ -4878,13 +4912,13 @@ class Module:
         Depending on the setting of the ``"strip_hash"`` option for this module,
         the module identifier might include a content-dependent hash as a suffix.
         """
-        if self.options["strip_hash"]:
-            module_name_short = f"wp_{self.name}"
-        else:
+        if self._late_unique_key is not None:
+            # The resolved build identifies this unique module even when its symbols are stripped.
             module_hash = self.get_module_hash(block_dim)
-            module_name_short = f"wp_{self.name}_{module_hash.hex()[:7]}"
-
-        return module_name_short
+            return f"wp_{self._late_unique_key}_late_{module_hash.hex()[:16]}"
+        if self.options["strip_hash"]:
+            return f"wp_{self.name}"
+        return f"wp_{self.name}_{self.get_module_hash(block_dim).hex()[:7]}"
 
     def _get_compile_arch(self, device: Device | None = None) -> int | None:
         if device is None:
@@ -5355,13 +5389,19 @@ class Module:
         exec = self.execs.get((device.context, active_block_dim))
         if exec is not None:
             current_hash = self.get_module_hash(active_block_dim)
-            if self.options["strip_hash"] or (exec.module_hash == current_hash):
+            if exec.module_hash == current_hash or (self.options["strip_hash"] and self._late_unique_key is None):
                 return exec
             # else: Hash mismatch means module changed, need to recompile
             if warp.config.log_level <= warp.LOG_DEBUG:
                 old_str = exec.module_hash.hex()[:8] if exec.module_hash else "None"
                 new_str = current_hash.hex()[:8] if current_hash else "None"
                 log_debug(f"[Module.load] Module hash changed, recompiling: {self.name} ({old_str} -> {new_str})")
+
+        # An unspecialized generic kernel contributes no code to a preload.
+        if self._late_unique_key is not None and not any(
+            not kernel.is_generic or kernel.overloads for kernel in self._get_live_kernels()
+        ):
+            return None
 
         # A module that failed to build reports that failure for every kernel in it,
         # until mark_modified() clears the record and lets the module build again.
@@ -5443,9 +5483,8 @@ class Module:
                 cuda_compile_artifact = self._snapshot_cuda_compile_artifact(binary_path, output_arch, options)
 
             if device.is_cpu:
-                # LLVM modules are identified using strings, so we need to ensure uniqueness
-                id = self.increment_id()
-                module_handle = f"wp_{self.name}_{id}"
+                # A loaded executable can outlive its module and its registry entry.
+                module_handle = f"wp_{self.name}_{next(_cpu_exec_ids)}"
                 if (
                     runtime.llvm.wp_load_obj(
                         binary_path.encode("utf-8"),
@@ -13119,7 +13158,7 @@ def force_load(
         devices = [get_device(device)]
 
     if modules is None:
-        modules = list(user_modules.values())
+        modules = list(_registered_modules().values())
 
     if max_workers is None:
         if warp.config.load_module_max_workers is None:
@@ -13308,14 +13347,14 @@ def load_module(
         # this ensures that we can load "unique" or procedural modules, which aren't added to `user_modules` by name
         modules.append(module)
     else:
-        m = user_modules.get(module_name)
+        m = _lookup_registered_module(module_name)
         if m is not None:
             modules.append(m)
 
     # add submodules, if recursive
     if recursive:
         prefix = module_name + "."
-        for name, mod in user_modules.items():
+        for name, mod in _registered_modules().items():
             if name.startswith(prefix):
                 modules.append(mod)
 
@@ -17411,7 +17450,7 @@ def init():
 
     if runtime is None:
         runtime = Runtime()
-        for module in list(user_modules.values()):
+        for module in _registered_modules().values():
             # Module hashes/options may have been computed before Runtime existed,
             # when clang_sanitizer was unknown. Recompute them after init so
             # sanitizer-dependent CPU flags participate in hashes and compile options.

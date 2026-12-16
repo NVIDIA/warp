@@ -2018,6 +2018,174 @@ def _scan_apply(f: wp.Function, x: float):
     return f(x)
 
 
+@wp.func(module="unique")
+def _late_identity_helper(value: int):
+    return value + 100
+
+
+def test_unique_kernel_declared_before_helper(test, device):
+    """Give late-bound helpers distinct identities on the first launch."""
+
+    def make_kernel(increment, output_type):
+        @wp.kernel(module="unique", enable_backward=False)
+        def kernel(output: output_type):
+            output[0] = _late_identity_helper(1)
+
+        @wp.func(module="unique")
+        def _late_identity_helper(value: int):
+            return value + increment
+
+        return kernel
+
+    output = wp.empty(1, dtype=int, device=device)
+    for output_type in (wp.array[int], wp.array[Any]):
+        with test.subTest(output_type=output_type):
+            kernels = [make_kernel(increment, output_type) for increment in (10, 20)]
+            with mock.patch.object(wp.config, "enable_cpu_blocks", True):
+                # Lower both helpers before hashing the second variant, even on a warm cache.
+                with mock.patch.object(wp.config, "cache_kernels", False):
+                    for kernel, expected in zip(kernels, (11, 21), strict=True):
+                        wp.launch(kernel, dim=1, outputs=[output], device=device, block_dim=32)
+                        test.assertEqual(output.numpy()[0], expected)
+                for kernel, expected in zip(kernels, (11, 21), strict=True):
+                    wp.launch(kernel, dim=1, outputs=[output], device=device, block_dim=64)
+                    test.assertEqual(output.numpy()[0], expected)
+
+
+def test_unique_kernel_retries_after_late_binding(test, device):
+    """An early launch can fail without caching the unresolved declaration."""
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(output: wp.array[int]):
+        output[0] = _late_identity_helper(1)
+
+    output = wp.empty(1, dtype=int, device=device)
+    with test.assertRaisesRegex(KeyError, "Referencing undefined symbol: _late_identity_helper"):
+        wp.launch(kernel, dim=1, outputs=[output], device=device)
+
+    @wp.func(module="unique")
+    def _late_identity_helper(value: int):
+        return value + 88
+
+    wp.launch(kernel, dim=1, outputs=[output], device=device)
+    test.assertEqual(output.numpy()[0], 89)
+
+
+def test_unique_kernel_late_helper_attribute(test, device):
+    """An already bound helper can itself depend on a missing module attribute."""
+
+    def make_kernel(increment):
+        operations = types.ModuleType("operations")
+
+        @wp.func(module="unique")
+        def apply(value: int):
+            return operations.add(value)
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def kernel(output: wp.array[int]):
+            output[0] = apply(1)
+
+        @wp.func(module="unique")
+        def add(value: int):
+            return value + increment
+
+        operations.add = add
+        return kernel
+
+    first, second = make_kernel(10), make_kernel(20)
+    output = wp.empty(1, dtype=int, device=device)
+    for kernel, expected in ((second, 21), (first, 11)):
+        wp.launch(kernel, dim=1, outputs=[output], device=device)
+        test.assertEqual(output.numpy()[0], expected)
+
+
+def test_unique_kernel_retries_missing_attribute(test, device):
+    """Retry a launch after its missing helper becomes available."""
+    operations = types.SimpleNamespace()
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(output: wp.array[int]):
+        output[0] = operations.abs(-1)
+
+    output = wp.empty(1, dtype=int, device=device)
+    with test.assertRaisesRegex(TypeError, "operations.abs"):
+        wp.launch(kernel, dim=1, outputs=[output], device=device)
+
+    @wp.func(module="unique")
+    def operation(value: int):
+        return value + 100
+
+    operations.abs = operation
+    wp.launch(kernel, dim=1, outputs=[output], device=device)
+    test.assertEqual(output.numpy()[0], 99)
+
+
+def test_unique_kernel_late_static_helper(test, device):
+    """An empty closure cell shadows the global helper even inside wp.static()."""
+
+    def make_kernel(increment):
+        @wp.kernel(module="unique", enable_backward=False)
+        def kernel(output: wp.array[int]):
+            output[0] = wp.static(_late_identity_helper)(1)
+
+        @wp.func(module="unique")
+        def _late_identity_helper(value: int):
+            return value + increment
+
+        return kernel
+
+    output = wp.empty(1, dtype=int, device=device)
+    first, second = make_kernel(10), make_kernel(20)
+    for kernel, expected in ((first, 11), (second, 21)):
+        wp.launch(kernel, dim=1, outputs=[output], device=device)
+        test.assertEqual(output.numpy()[0], expected)
+
+
+def test_late_static_accessor(test, device):
+    """Resolve a Python accessor's forward reference when the kernel builds."""
+
+    def make_kernel(module, increment):
+        registry = {}
+
+        def select_helper():
+            return registry["operation"]
+
+        @wp.kernel(module=module, enable_backward=False)
+        def kernel(output: wp.array[int]):
+            output[0] = wp.static(select_helper())(1)
+
+        @wp.func
+        def helper(value: int):
+            return value + increment
+
+        registry["operation"] = helper
+        return kernel
+
+    output = wp.empty(1, dtype=int, device=device)
+    for module in (None, "unique"):
+        first, second = (make_kernel(module, increment) for increment in (10, 20))
+        for kernel, expected in ((first, 11), (second, 21)):
+            wp.launch(kernel, dim=1, outputs=[output], device=device)
+            test.assertEqual(output.numpy()[0], expected)
+
+
+def test_unique_kernel_with_unreachable_unbound_reference(test, device):
+    """Allow codegen to prove an unresolved optional call is unreachable."""
+    optional = types.SimpleNamespace()
+    enabled = False
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(output: wp.array[int]):
+        if enabled:
+            output[0] = optional.operation(1)
+        else:
+            output[0] = 7
+
+    output = wp.empty(1, dtype=int, device=device)
+    wp.launch(kernel, dim=1, outputs=[output], device=device)
+    test.assertEqual(output.numpy()[0], 7)
+
+
 # A global function with the name of a kernel parameter, to check that the parameter shadows it.
 _scan_apply_shadow = _scan_apply
 
@@ -3382,6 +3550,42 @@ add_function_test(
     test_cpp_keyword_kernel_arg_names,
     devices=devices,
     enable_cpu_blocks=True,
+)
+
+
+add_function_test(
+    TestCodeGen,
+    "test_unique_kernel_declared_before_helper",
+    test_unique_kernel_declared_before_helper,
+    devices=devices,
+)
+add_function_test(
+    TestCodeGen,
+    "test_unique_kernel_retries_after_late_binding",
+    test_unique_kernel_retries_after_late_binding,
+    devices=devices,
+)
+add_function_test(
+    TestCodeGen,
+    "test_unique_kernel_late_helper_attribute",
+    test_unique_kernel_late_helper_attribute,
+    devices=devices,
+)
+add_function_test(
+    TestCodeGen,
+    "test_unique_kernel_retries_missing_attribute",
+    test_unique_kernel_retries_missing_attribute,
+    devices=devices,
+)
+add_function_test(
+    TestCodeGen, "test_unique_kernel_late_static_helper", test_unique_kernel_late_static_helper, devices=devices
+)
+add_function_test(TestCodeGen, "test_late_static_accessor", test_late_static_accessor, devices=devices)
+add_function_test(
+    TestCodeGen,
+    "test_unique_kernel_with_unreachable_unbound_reference",
+    test_unique_kernel_with_unreachable_unbound_reference,
+    devices=devices,
 )
 
 

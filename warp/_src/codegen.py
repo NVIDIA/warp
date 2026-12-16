@@ -202,12 +202,15 @@ def get_closure_vars(func: Callable) -> dict[str, Any]:
     return result
 
 
-def resolve_closure_or_global(func: Callable, name: str):
-    """Look up *name* in the function's closure variables, falling back to globals."""
-    closure_vars = get_closure_vars(func)
-    if name in closure_vars:
-        return closure_vars[name]
-    return func.__globals__.get(name)
+def resolve_closure_or_global(func: Callable, name: str, *, default=None):
+    """Resolve a Python name. An empty closure cell still shadows the global."""
+    freevars = func.__code__.co_freevars
+    if name in freevars:
+        try:
+            return func.__closure__[freevars.index(name)].cell_contents
+        except ValueError:
+            return default
+    return func.__globals__.get(name, default)
 
 
 def get_annotations(obj: Any) -> Mapping[str, Any]:
@@ -430,26 +433,56 @@ def is_external_constant_params_arg(arg) -> bool:
     return isinstance(arg.type, Struct)
 
 
-def iter_ast_nodes_of_types(root: ast.AST, *types: type):
-    """Like ``(n for n in ast.walk(root) if type(n) in types)`` but faster.
+def _is_range_loop(loop):
+    """Identify the range syntax lowered directly by Warp's loop compiler."""
+    return (
+        isinstance(loop.iter, ast.Call)
+        and isinstance(loop.iter.func, ast.Name)
+        and loop.iter.func.id == "range"
+        and 1 <= len(loop.iter.args) <= 3
+    )
 
-    Inlines ``ast.walk``'s field iteration over a ``deque``, preserving its
-    breadth-first order, so it is a drop-in even where order matters. Exact-type
-    match; AST node classes are never subclassed in practice.
-    """
-    todo = deque((root,))
+
+def _iter_reference_nodes(tree, body_bindings):
+    """Yield reference nodes and their dotted names in breadth-first order, recording live body reads."""
+    definition = tree.body[0]
+    todo = deque([definition])
+    reference_types = (ast.Name, ast.Attribute, ast.Call, ast.Assign)
+    # Only unique declarations need to distinguish a body read from an annotation,
+    # decorator, or branch already pruned by declaration-time static evaluation.
+    excluded = set() if body_bindings is not None else None
     while todo:
         node = todo.popleft()
-        if type(node) in types:
-            yield node
+        excluded_from_body = excluded is not None and node in excluded
+        kind = type(node)
+        if kind in reference_types:
+            key = _dotted_name(node.func if kind is ast.Call else node)
+            if body_bindings is not None and not excluded_from_body and key is not None:
+                if kind in (ast.Name, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                    body_bindings.add(key)
+            yield node, key
+        if excluded is not None and not excluded_from_body:
+            if node is definition:
+                excluded.update(ast.iter_child_nodes(node))
+                excluded.difference_update(definition.body)
+            elif kind is ast.For and _is_range_loop(node):
+                excluded.add(node.iter.func)
+            elif kind in (ast.If, ast.IfExp) and isinstance(node.test, ast.Constant):
+                if type(node.test.value) is builtins.bool:
+                    dead = node.orelse if node.test.value else node.body
+                    excluded.update(dead if isinstance(dead, list) else [dead])
         for field in node._fields:
             value = getattr(node, field, None)
             if type(value) is list:
                 for child in value:
                     if isinstance(child, ast.AST):
                         todo.append(child)
+                        if excluded_from_body:
+                            excluded.add(child)
             elif isinstance(value, ast.AST):
                 todo.append(value)
+                if excluded_from_body:
+                    excluded.add(value)
 
 
 def _is_texture_type(var_type: type) -> bool:
@@ -1679,7 +1712,7 @@ def resolve_reference_tid_aliases(adj, local_variables) -> frozenset[str]:
 
     # Seed direct ``wp.tid()`` aliases and record local-to-local edges in reverse
     # so resolved sources can propagate to their dependent names.
-    for node in adj.syntax().reference_nodes:
+    for node, _ in adj.syntax().references:
         if not isinstance(node, ast.Assign):
             continue
 
@@ -1961,6 +1994,9 @@ class _NonUnrolledConstantRange(NamedTuple):
         return f"{iterator} {comparison} {self.start}"
 
 
+_UNBOUND = object()
+
+
 def _dotted_name(node) -> str | None:
     """Return ``"a.b.c"`` for a ``Name``-rooted attribute chain, else ``None``."""
     parts = []
@@ -1980,24 +2016,29 @@ class _TreeSyntax:
         "assigned_name_ids",
         "assignment_call_dims",
         "assignment_call_name_ids",
-        "reference_keys",
-        "reference_nodes",
+        "body_bindings",
+        "references",
     )
 
-    def __init__(self, tree):
-        self.reference_nodes = tuple(iter_ast_nodes_of_types(tree, ast.Name, ast.Attribute, ast.Call, ast.Assign))
-        # per node, the dotted name it resolves (a call's callee); scans resolve each one once, so
-        # resolution must depend on nothing else from the node
-        self.reference_keys = tuple(
-            _dotted_name(node.func if type(node) is ast.Call else node) if type(node) is not ast.Assign else None
-            for node in self.reference_nodes
-        )
+    def __init__(self, tree, *, check_bindings=False):
+        self.body_bindings = set() if check_bindings else None
+        # Both hashing and dependency tracking resolve a dotted name once.
+        # Keep every call site because arguments and unpacking arity can differ.
+        seen = set()
+        references = []
+        for node, key in _iter_reference_nodes(tree, self.body_bindings):
+            if key is not None and type(node) is not ast.Call:
+                if key in seen:
+                    continue
+                seen.add(key)
+            references.append((node, key))
+        self.references = tuple(references)
         names = set()
         # Unpacking arity of direct assignment calls, for ``wp.tid()`` dimension inference, and
         # their bare callee names, so ``get_references()`` only resolves tid aliases when needed.
         call_dims = {}
         call_name_ids = set()
-        for node in self.reference_nodes:
+        for node, _ in self.references:
             if not isinstance(node, ast.Assign):
                 continue
             pending = list(node.targets)
@@ -2015,6 +2056,23 @@ class _TreeSyntax:
         self.assigned_name_ids = frozenset(names)
         self.assignment_call_dims = call_dims
         self.assignment_call_name_ids = frozenset(call_name_ids)
+
+
+class _ReferenceBindings:
+    """Record unresolved body reads during declaration-time hashing."""
+
+    def __init__(self):
+        self.incomplete = False
+        self.fallback_names = set()
+
+    def record(self, obj):
+        native_type = type(obj) if isinstance(obj, ctypes.Structure) else obj
+        if obj is None or (
+            isinstance(native_type, type)
+            and issubclass(native_type, ctypes.Structure)
+            and not warp._src.types.is_native_type(native_type)
+        ):
+            self.incomplete = True
 
 
 class _SharedFunctionSource:
@@ -4585,13 +4643,7 @@ class Adjoint:
 
     # returns a constant range() if unrollable, otherwise None
     def get_unroll_range(adj, loop):
-        if (
-            not isinstance(loop.iter, ast.Call)
-            or not isinstance(loop.iter.func, ast.Name)
-            or loop.iter.func.id != "range"
-            or len(loop.iter.args) == 0
-            or len(loop.iter.args) > 3
-        ):
+        if not _is_range_loop(loop):
             return None
 
         # if all range() arguments are numeric constants we will unroll
@@ -7053,45 +7105,49 @@ class Adjoint:
 
     # helper to evaluate expressions of the form
     # obj1.obj2.obj3.attr in the function's global scope
-    def resolve_path(adj, path):
-        if len(path) == 0:
+    def resolve_path(adj, path, *, binding_check=None):
+        if not path or (binding_check is None and path[0] in adj.symbols):
             return None
 
-        # if root is overshadowed by local symbols, bail out
-        if path[0] in adj.symbols:
+        root = path[0]
+        expr = resolve_closure_or_global(adj.func, root, default=_UNBOUND)
+        if expr is _UNBOUND and root not in adj.func.__code__.co_freevars:
+            # Warp types and Python builtins can be used without a module prefix.
+            expr = getattr(warp, root, __builtins__.get(root, _UNBOUND))
+            if binding_check is not None and expr is not _UNBOUND:
+                binding_check.fallback_names.add(root)
+        if expr is _UNBOUND:
             return None
 
-        # look up in closure/global variables
-        expr = adj.resolve_external_reference(path[0])
-
-        # Support Warp types in kernels without the module suffix (e.g. v = vec3(0.0,0.2,0.4)):
-        if expr is None:
-            expr = getattr(warp, path[0], None)
-
-        # look up in builtins
-        if expr is None:
-            expr = __builtins__.get(path[0])
-
-        if expr is not None:
-            for i in range(1, len(path)):
-                if hasattr(expr, path[i]):
-                    expr = getattr(expr, path[i])
-                elif i < len(path) - 1:
-                    # Intermediate attribute doesn't exist - path is invalid.
-                    # Only the last element is allowed to be missing (e.g., for builtin functions
-                    # like wp.tid() where 'tid' is not an attribute of the warp module but is
-                    # looked up in builtin_functions by emit_Call).
-                    return None
-
+        for i, attr in enumerate(path[1:], 1):
+            value = getattr(expr, attr, _UNBOUND)
+            if value is _UNBOUND and expr is warp:
+                # wp.adjoint is special syntax; internal builtins need no Python attribute.
+                if attr == "adjoint":
+                    continue
+                value = warp._src.context.builtin_functions.get(attr, _UNBOUND)
+            if value is _UNBOUND:
+                # Call lowering supplies the diagnostic for a missing module member.
+                if binding_check is None and i == len(path) - 1 and isinstance(expr, types.ModuleType):
+                    return expr
+                return None
+            expr = value
         return expr
 
     # retrieves a dictionary of all closure and global variables and their values
     # to be used in the evaluation context of wp.static() expressions
     def get_static_evaluation_context(adj):
         # variables captured in closure have precedence over global vars
-        vars_dict = adj.func.__globals__ | get_closure_vars(adj.func)
-
-        return vars_dict
+        closure = get_closure_vars(adj.func)
+        namespace = adj.func.__globals__ | closure
+        freevars = adj.func.__code__.co_freevars
+        if len(closure) < len(freevars):
+            unbound = freevars - closure.keys()
+            for name in unbound:
+                namespace.pop(name, None)
+            if unbound.intersection(adj.func.__builtins__):
+                namespace["__builtins__"] = {k: v for k, v in adj.func.__builtins__.items() if k not in unbound}
+        return namespace
 
     def is_static_expression(adj, func):
         return (
@@ -7525,31 +7581,27 @@ class Adjoint:
         # return the Python code corresponding to the given AST node
         return ast.get_source_segment(adj.source, node)
 
-    def syntax(adj) -> _TreeSyntax:
-        """Return the syntax-only facts of ``adj.tree``, walked once and shared per tree.
+    def syntax(adj, *, check_bindings=False) -> _TreeSyntax:
+        """Share syntax across adjoints, resolving Python bindings at each use.
 
-        ``Adjoint.get_references`` (module hashing) and ``Module._find_references`` (dependency
-        tracking) share this traversal but resolve its nodes separately, each at its own time:
-        resolving at hash time would miss transitive dependency edges at registration, and
-        resolving at registration would make hashes stale if a referenced global is rebound
-        before the first build.
-
-        Assumes ``adj.tree`` is structurally final before the first call. Adjoints whose tree is
-        transformed never share it, and ``wp.static`` substitution gives the adjoint its own
-        tree view and detaches it from the shared entry.
+        If a unique declaration calls a helper already scanned in an ordinary module,
+        upgrade its cached syntax to record which body references need bindings.
         """
-        if adj._syntax is None:
-            shared = adj._shared_source
-            if shared is None:
-                adj._syntax = _TreeSyntax(adj.tree)
-            else:
-                if shared.syntax is None:
-                    shared.syntax = _TreeSyntax(shared.tree)
-                adj._syntax = shared.syntax
-        return adj._syntax
+        shared = adj._shared_source
+        syntax = shared.syntax if shared is not None else adj._syntax
+        if syntax is None or (check_bindings and syntax.body_bindings is None):
+            syntax = _TreeSyntax(adj.tree, check_bindings=check_bindings)
+            if check_bindings:
+                code = adj.func.__code__
+                external = (set(code.co_names) | set(code.co_freevars)) - set(code.co_varnames) - set(code.co_cellvars)
+                syntax.body_bindings = {key for key in syntax.body_bindings if key.partition(".")[0] in external}
+            if shared is not None:
+                shared.syntax = syntax
+        adj._syntax = syntax
+        return syntax
 
     def get_references(
-        adj,
+        adj, *, binding_check=None
     ) -> tuple[dict[str, Any], dict[Any, Any], dict[warp._src.context.Function, Any], dict[str, Any]]:
         """Traverse ``adj.tree`` for referenced constants, types, functions, and name bindings.
 
@@ -7559,6 +7611,9 @@ class Adjoint:
         the source also names both ``f`` and ``g``. A name that refers to a host function or
         a Python built-in maps to the built-in that a call through it runs.
 
+        The declaration-time binding check records missing names and implicit builtin lookups
+        so the decorator can determine which declarations may share a Python kernel.
+
         As a side effect, also sets ``adj.kernel_dim`` (the thread-grid dimension inferred from
         ``wp.tid()``) and ``adj.tid_extent_limit_candidate``. They are folded into this
         traversal rather than walked separately because ``get_references`` already visits every
@@ -7566,12 +7621,13 @@ class Adjoint:
         code generation records exact reachability before an oversized launch is rejected.
         """
 
-        # ``syntax.reference_nodes`` is breadth-first, not source-ordered. Collect locals
+        # ``syntax.references`` is breadth-first, not source-ordered. Collect locals
         # up front to match Python's function-scope semantics and avoid resolving a
         # local call target as an unrelated global before visiting its assignment.
-        syntax = adj.syntax()
+        syntax = adj.syntax(check_bindings=binding_check is not None)
         local_variables = syntax.assigned_name_ids
 
+        body_bindings = syntax.body_bindings if binding_check is not None else ()
         constants: dict[str, Any] = {}
         types: dict[Struct | type, Any] = {}
         functions: dict[warp._src.context.Function, Any] = {}
@@ -7589,17 +7645,14 @@ class Adjoint:
         # Shared single traversal (see syntax()); resolved here at hash time. A dotted name resolves
         # to the same object throughout a scan, as the module hash assumes until code generation,
         # so each is resolved once.
-        resolved_names = set()
         call_funcs = {}
-        for node, key in zip(syntax.reference_nodes, syntax.reference_keys, strict=True):
-            if key is not None and type(node) is not ast.Call:
-                if key in resolved_names:
-                    continue
-                resolved_names.add(key)
-
+        for node, key in syntax.references:
             if isinstance(node, ast.Name) and node.id not in local_variables:
-                # look up in closure/global variables
-                obj = adj.resolve_external_reference(node.id)
+                if key in body_bindings:
+                    obj = adj.resolve_path((key,), binding_check=binding_check)
+                    binding_check.record(obj)
+                else:
+                    obj = adj.resolve_external_reference(node.id)
                 if warp._src.types.is_value(obj):
                     constants[node.id] = obj
                 elif obj is not None and node.id not in arg_names and not isinstance(obj, ModuleType):
@@ -7610,7 +7663,12 @@ class Adjoint:
                         bindings[node.id] = binding
 
             elif isinstance(node, ast.Attribute):
-                obj, path = adj.resolve_static_expression(node, eval_types=False)
+                if key in body_bindings:
+                    path = key.split(".")
+                    obj = adj.resolve_path(path, binding_check=binding_check)
+                    binding_check.record(obj)
+                else:
+                    obj, path = adj.resolve_static_expression(node, eval_types=False)
                 if warp._src.types.is_value(obj):
                     constants[".".join(path)] = obj
                 elif obj is not None:

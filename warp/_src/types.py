@@ -3863,7 +3863,11 @@ def scalars_equal_generic(a, b, match_generic=True):
     if (a is handle and b is uint64) or (a is uint64 and b is handle):
         return True
 
-    return a is b
+    if a is b:
+        return True
+    # Reloaded ctypes classes can represent the same registered C++ type.
+    # add_native_type() validates the complete schema before accepting the name.
+    return is_native_type(a) and is_native_type(b) and a._wp_native_type_.native_name == b._wp_native_type_.native_name
 
 
 def seq_match_ellipsis(a, b) -> bool:

@@ -777,7 +777,7 @@ def test_nested_static_single_evaluation(test, _):
 def test_static_failure_divergence_on_shared_tree(test, _):
     """Resolve statics independently across adjoints sharing one tree.
 
-    One instance may resolve while another raises its own evaluation error at declaration.
+    An unresolved instance reports its own evaluation error at build time.
     """
 
     def make(d):
@@ -791,8 +791,9 @@ def test_static_failure_divergence_on_shared_tree(test, _):
     k_ok = make({"v": 5.0})
     test.assertFalse(k_ok.adj.has_unresolved_static_expressions)
     test.assertIn(5.0, k_ok.adj.resolved_static_expressions.values())
-    with test.assertRaises(RuntimeError):
-        make({})
+    unresolved = make({})
+    with test.assertRaisesRegex(RuntimeError, "Error evaluating static expression"):
+        wp.launch(unresolved, dim=1, inputs=[wp.empty(1, dtype=float, device="cpu")], device="cpu")
 
 
 def test_static_value_isolation_across_shared_tree(test, device):

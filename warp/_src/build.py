@@ -289,7 +289,7 @@ def clear_kernel_cache() -> None:
 
     warp._src.context.init()
 
-    for m in warp._src.context.user_modules.values():
+    for m in warp._src.context._registered_modules().values():
         m.unload()
 
     for item in os.listdir(warp.config.kernel_cache_dir):

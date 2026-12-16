@@ -2156,6 +2156,8 @@ class TestExternalBuild(unittest.TestCase):
         self.assertEqual((value.tag, value.value), (7, 13))
 
     def test_add_native_type_equivalent_redefinition(self):
+        """Match an equivalent reloaded class to its registered native type."""
+
         class FirstDefinition(ctypes.Structure):
             _fields_ = [("value", ctypes.c_float)]
 
@@ -2178,6 +2180,8 @@ class TestExternalBuild(unittest.TestCase):
             ),
             ReloadedDefinition,
         )
+        self.assertTrue(wp.types.types_equal(FirstDefinition, ReloadedDefinition))
+        self.assertTrue(wp.types.types_equal(wp.array[FirstDefinition], wp.array[ReloadedDefinition]))
 
         class ConflictingDefinition(ctypes.Structure):
             _fields_ = [("value", ctypes.c_double)]

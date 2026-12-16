@@ -1,10 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import gc
 import importlib
 import importlib as imp
 import os
+import runpy
+import sys
+import tempfile
 import unittest
+import weakref
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -305,7 +312,72 @@ devices_with_cuda_graph_module_load = get_test_devices_with_cuda_graph_module_lo
 
 
 class TestReload(unittest.TestCase):
-    pass
+    def test_unique_builtin_namespace_lifetime(self):
+        """Release a dynamic module's globals when its last unique kernel is dropped."""
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "plugin.py"
+            source.write_text(
+                "import warp as wp\n"
+                "class PluginState: pass\n"
+                "state = PluginState()\n"
+                "@wp.kernel(module='unique')\n"
+                "def apply(out: wp.array[int]):\n"
+                "    out[0] = min(1, 2)\n"
+            )
+            first = runpy.run_path(str(source))
+            second = runpy.run_path(str(source))
+            state = weakref.ref(first["state"])
+            self.assertIsNot(first["apply"], second["apply"])
+            del first
+            gc.collect()
+            self.assertIsNone(state())
+            self.assertIs(wp.get_module(second["apply"].module.name), second["apply"].module)
+
+    def test_forward_global_overrides_builtin(self):
+        """Keep unqualified calls bound to the globals of the defining Python module."""
+        source = """import warp as wp
+def make():
+    @wp.kernel(module={module!r}, enable_backward=False)
+    def run(out: wp.array[int]):
+        out[0] = min(1, 2)
+    return run
+first, second = make(), make()
+@wp.func
+def min(a: int, b: int):
+    return a + b + {offset}
+"""
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(sys, "path", [directory, *sys.path]):
+            output = wp.zeros(1, dtype=int, device="cpu")
+            for module in (None, "unique"):
+                for offset in (10, 20):
+                    with self.subTest(module=module, offset=offset):
+                        name = f"warp_forward_min_{module}_{offset}"
+                        (Path(directory) / f"{name}.py").write_text(source.format(module=module, offset=offset))
+                        addon = importlib.import_module(name)
+                        self.addCleanup(sys.modules.pop, name, None)
+                        if module == "unique":
+                            self.assertIs(addon.first, addon.second)
+                        wp.launch(addon.first, dim=1, outputs=[output], device="cpu")
+                        self.assertEqual(output.numpy()[0], 3 + offset)
+
+    def test_late_unique_helper_reload(self):
+        """Invalidate a compiled kernel when its forward-defined helper is reloaded."""
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(sys, "path", [directory, *sys.path]):
+            source = Path(directory) / "warp_test_late_unique_addon.py"
+            source.write_text("import warp as wp\n")
+            addon = importlib.import_module(source.stem)
+            self.addCleanup(sys.modules.pop, source.stem, None)
+
+            @wp.kernel(module="unique", enable_backward=False)
+            def kernel(output: wp.array[int]):
+                output[0] = addon.operation(1)
+
+            output = wp.empty(1, dtype=int, device="cpu")
+            for increment in (1, 11):
+                source.write_text(f"import warp as wp\n@wp.func\ndef operation(x: int):\n    return x + {increment}\n")
+                reload_module(addon)
+                wp.launch(kernel, dim=1, outputs=[output], device="cpu")
+                self.assertEqual(output.numpy()[0], 1 + increment)
 
 
 add_function_test(TestReload, "test_redefine", test_redefine, devices=devices)

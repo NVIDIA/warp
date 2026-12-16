@@ -564,9 +564,10 @@ def test_unique_module_deferred_static_expressions(test, device):
     wp.launch(kernel5, dim=1, inputs=[], outputs=[result5], device=device)
     assert_np_equal(result5.numpy(), np.array([1, 2, 3]))
 
-    # Test that identical values reuse the same kernel (hash stability)
+    # Equivalent bindings share a compiled artifact after the variant is known.
     kernel1_dup = make_kernel([100, 200])
-    test.assertIs(kernel1_dup, kernel1, "Identical values should reuse the same kernel object")
+    test.assertIsNot(kernel1_dup, kernel1)
+    test.assertEqual(kernel1_dup.module.load(device).binary_path, kernel1.module.load(device).binary_path)
 
 
 def test_unique_module_generic_closure_disambiguation(test, device):
@@ -622,15 +623,11 @@ def test_unique_module_reuse_does_not_retain_temporary_dependents(test, device):
     def _increment_for_unique_reuse(value: int) -> int:
         return value + 1
 
-    values = [7, 11]
-
     def make_kernel():
         @wp.kernel(module="unique", enable_backward=False)
         def _kernel_with_dependency(out: wp.array[int]):
             tid = wp.tid()
-            for i in range(wp.static(len(values))):
-                if wp.static(values[i]) == 7:
-                    out[tid] = _increment_for_unique_reuse(out[tid])
+            out[tid] = _increment_for_unique_reuse(out[tid])
 
         return _kernel_with_dependency
 
