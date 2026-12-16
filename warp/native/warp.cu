@@ -856,9 +856,8 @@ alloc_capture_backing_impl(void* context, const void* init_data, size_t size, bo
                 success = check_cuda(cudaMalloc(&ptr, size));
         }
         if (success && init_data != nullptr && size > 0)
-            success = check_cuda(
-                cudaMemcpyAsync(ptr, init_data, size, cudaMemcpyHostToDevice, info->allocation_stream)
-            );
+            success
+                = check_cuda(cudaMemcpyAsync(ptr, init_data, size, cudaMemcpyHostToDevice, info->allocation_stream));
         if (success)
             success = check_cuda(cudaStreamSynchronize(info->allocation_stream));
     } else {
