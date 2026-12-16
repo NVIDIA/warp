@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import textwrap
+import threading
 import types
 import unittest
 import weakref
@@ -1043,6 +1044,152 @@ def sum(a: wp.vec3) -> float:
 @wp.kernel
 def test_shadow_builtin():
     wp.expect_eq(sum(wp.vec3(1.0)), 3.0)
+
+
+def test_call_bound_to_none_does_not_shadow_builtin(test, device):
+    """Verify that a call through a closure variable bound to None does not fall back to a builtin."""
+
+    def make_unique_kernel(func):
+        return wp.kernel(func, module="unique", enable_backward=False)
+
+    def make_named_module_kernel(func):
+        return make_isolated_kernel(func, options={"enable_backward": False})
+
+    def run(make_kernel):
+        sin = None
+
+        def kernel_fn(out: wp.array[float]):
+            out[0] = sin(1.0)
+
+        kernel = make_kernel(kernel_fn)
+        out = wp.zeros(1, dtype=float, device=device)
+
+        with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+            wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+        @wp.func(module="unique")
+        def replacement(x: float):
+            return x + 10.0
+
+        # the next launch must see the new binding rather than the recorded failure
+        sin = replacement
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
+        test.assertEqual(out.numpy()[0], 11.0)
+
+    run(make_unique_kernel)
+    run(make_named_module_kernel)
+
+
+def make_kernel_calling_none_bound_sin():
+    """Return a unique kernel that calls a closure variable `sin` bound to None, and a function rebinding it."""
+    sin = None
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def kernel(out: wp.array[float]):
+        out[0] = sin(1.0)
+
+    @wp.func(module="unique")
+    def replacement(x: float):
+        return x + 10.0
+
+    def bind(func=replacement):
+        nonlocal sin
+        sin = func
+
+    return kernel, bind
+
+
+def test_call_bound_to_none_unique_kernel_not_reused(test, device):
+    """Verify that a new unique kernel calling a name bound to None does not reuse a recovered one."""
+    out = wp.zeros(1, dtype=float, device=device)
+
+    # each factory call must fail until its own closure is rebound
+    kernels = []
+    for _ in range(2):
+        kernel, bind = make_kernel_calling_none_bound_sin()
+        with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+            wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+        bind()
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
+        test.assertEqual(out.numpy()[0], 11.0)
+        kernels.append(kernel)
+
+    # both recovered modules share a name, but each must stay visible to wp.force_load()
+    registered = list(wp._src.context.user_modules.values())
+    for kernel in kernels:
+        test.assertTrue(any(module is kernel.module for module in registered))
+
+    # and their CPU executables need distinct handles
+    if device.is_cpu:
+        handles = {module_exec.handle for kernel in kernels for module_exec in kernel.module.execs.values()}
+        test.assertEqual(len(handles), 2)
+
+
+def test_call_bound_to_none_rebound_before_launch(test, device):
+    """Verify that a unique kernel rebound before its first launch leaves no binary for the None binding."""
+    out = wp.zeros(1, dtype=float, device=device)
+
+    kernel, bind = make_kernel_calling_none_bound_sin()
+    bind(wp.cos)
+    wp.launch(kernel, dim=1, outputs=[out], device=device)
+    test.assertAlmostEqual(out.numpy()[0], math.cos(1.0), places=6)
+
+    kernel, _ = make_kernel_calling_none_bound_sin()
+    with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+
+def test_call_bound_to_none_failure_not_recorded_after_rehash(test, device):
+    """Verify that a build failure under a None binding does not outlive a rehash for a new binding."""
+    kernel, bind = make_kernel_calling_none_bound_sin()
+    out = wp.zeros(1, dtype=float, device=device)
+    module = kernel.module
+    block_dim = 1 if device.is_cpu else module.options["block_dim"]
+
+    # pause the failing build just before it records its failure
+    failing, resume = threading.Event(), threading.Event()
+    record_build_failure = module._record_build_failure
+
+    def paused_record_build_failure(*args):
+        failing.set()
+        resume.wait()
+        record_build_failure(*args)
+
+    def launch():
+        with test.assertRaisesRegex(TypeError, "Cannot call `sin`, which is bound to None"):
+            wp.launch(kernel, dim=1, outputs=[out], device=device)
+
+    with mock.patch.object(module, "_record_build_failure", paused_record_build_failure):
+        builder = threading.Thread(target=launch)
+        builder.start()
+        test.assertTrue(failing.wait(timeout=60.0))
+
+        # rebind and refresh the hash, as a load on another device would, while the failure is pending
+        bind()
+        refresher = threading.Thread(target=module._rehash_call_bound_to_none, args=(block_dim,))
+        refresher.start()
+        refresher.join(timeout=0.5)
+        resume.set()
+        builder.join()
+        refresher.join()
+
+    wp.launch(kernel, dim=1, outputs=[out], device=device)
+    test.assertEqual(out.numpy()[0], 11.0)
+
+
+def test_range_bound_to_none(test, device):
+    """Verify that a loop over a closure variable `range` bound to None is not lowered as a range loop."""
+    range = None
+
+    def kernel_fn(out: wp.array[int]):
+        for i in range(3):
+            out[0] += i
+
+    kernel = make_isolated_kernel(kernel_fn)
+    out = wp.zeros(1, dtype=int, device=device)
+    with test.assertRaisesRegex(TypeError, "Cannot call `range`, which is bound to None"):
+        wp.launch(kernel, dim=1, outputs=[out], device=device)
 
 
 @wp.struct
@@ -3239,6 +3386,32 @@ add_function_test(
 )
 add_kernel_test(TestCodeGen, name="test_call_syntax", kernel=test_call_syntax, dim=1, devices=devices)
 add_kernel_test(TestCodeGen, name="test_shadow_builtin", kernel=test_shadow_builtin, dim=1, devices=devices)
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_does_not_shadow_builtin",
+    test_call_bound_to_none_does_not_shadow_builtin,
+    devices=devices,
+)
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_unique_kernel_not_reused",
+    test_call_bound_to_none_unique_kernel_not_reused,
+    devices=devices,
+)
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_rebound_before_launch",
+    test_call_bound_to_none_rebound_before_launch,
+    devices=devices,
+    enable_cpu_blocks=True,
+)
+add_function_test(
+    TestCodeGen,
+    "test_call_bound_to_none_failure_not_recorded_after_rehash",
+    test_call_bound_to_none_failure_not_recorded_after_rehash,
+    devices=devices,
+)
+add_function_test(TestCodeGen, "test_range_bound_to_none", test_range_bound_to_none, devices=devices)
 add_kernel_test(TestCodeGen, name="test_while_condition_eval", kernel=test_while_condition_eval, dim=1, devices=devices)
 add_function_test(TestCodeGen, "test_codegen_return_in_kernel", test_codegen_return_in_kernel, devices=devices)
 add_function_test(
