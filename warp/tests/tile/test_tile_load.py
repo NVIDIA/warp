@@ -519,6 +519,43 @@ def test_tile_store_sliced_scalar(kernel, ndim, tile_size=TILE_NPOT):
 devices = get_test_devices()
 
 
+# More than four elements per thread at 64 threads per block.
+TILE_MANY = wp.constant(600)
+
+
+@wp.struct
+class TileManyElement:
+    a: wp.float32
+    b: wp.int32
+
+
+def test_tile_load_store_many_per_thread(dtype, np_dtype=None, length=1):
+    def test(test, device):
+        """Copy a shared 1D tile that holds many elements per thread and extends past its array."""
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def copy_tile(input: wp.array1d[dtype], output: wp.array1d[dtype]):
+            t = wp.tile_load(input, shape=(TILE_MANY,), storage="shared")
+            wp.tile_store(output, t)
+
+        n = TILE_MANY - 100
+        rng = np.random.default_rng(42)
+        if dtype is TileManyElement:
+            arr_np = np.zeros(n, dtype=TileManyElement.numpy_dtype())
+            arr_np["a"] = rng.random(n, dtype=np.float32)
+            arr_np["b"] = rng.integers(-1000, 1000, size=n)
+        else:
+            arr_np = rng.random((n, length) if length > 1 else n).astype(np_dtype)
+        input = wp.array(arr_np, dtype=dtype, device=device)
+        output = wp.zeros(n, dtype=dtype, device=device)
+
+        wp.launch_tiled(copy_tile, dim=[1], inputs=[input, output], block_dim=TILE_DIM, device=device)
+
+        np.testing.assert_array_equal(output.numpy(), input.numpy())
+
+    return test
+
+
 class TestTileLoad(unittest.TestCase):
     def test_tile_load_padded_vector_cpu(self):
         """Load padded vector elements and zero-pad a partial CPU tile."""
@@ -605,6 +642,19 @@ add_function_test(TestTileLoad, "test_tile_load_stride_unaligned", test_tile_loa
 add_function_test(TestTileLoad, "test_tile_load_fortran", test_tile_load_fortran, devices=devices)
 
 add_function_test(TestTileLoad, "test_tile_load_scoped", test_tile_load_scoped, devices=devices)
+for _name, _args in (
+    ("float", (float, np.float32)),
+    ("half", (wp.float16, np.float16)),
+    ("vec3", (wp.vec3, np.float32, 3)),
+    ("vec3d", (wp.vec3d, np.float64, 3)),
+    ("struct", (TileManyElement,)),
+):
+    add_function_test(
+        TestTileLoad,
+        f"test_tile_load_store_many_per_thread_{_name}",
+        test_tile_load_store_many_per_thread(*_args),
+        devices=get_cuda_test_devices(),
+    )
 
 
 if __name__ == "__main__":

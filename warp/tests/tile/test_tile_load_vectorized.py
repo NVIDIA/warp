@@ -249,6 +249,30 @@ def test_tile_load_aligned_unit_row_debug(test, device):
     test.assertIn("ALIGNED_UNIT_ROW_OK", result.stdout)
 
 
+# More than four 16-byte loads per thread at 128 threads per block.
+MANY_ALIGNED_M = wp.constant(48)
+MANY_ALIGNED_N = wp.constant(96)
+
+
+@wp.kernel
+def many_per_thread_aligned_kernel(input: wp.array2d[float], output: wp.array2d[float]):
+    """Shared 2D tile load/store with ``aligned=True`` and many elements per thread."""
+    t = wp.tile_load(input, shape=(MANY_ALIGNED_M, MANY_ALIGNED_N), storage="shared", aligned=True)
+    wp.tile_store(output, t, aligned=True)
+
+
+def test_tile_load_store_many_per_thread_aligned(test, device):
+    """Copy a shared 2D tile loaded with ``aligned=True`` that holds many elements per thread."""
+    rng = np.random.default_rng(42)
+    arr_np = rng.random((MANY_ALIGNED_M, MANY_ALIGNED_N), dtype=np.float32)
+    input = wp.array(arr_np, dtype=float, device=device)
+    output = wp.zeros(arr_np.shape, dtype=float, device=device)
+
+    wp.launch_tiled(many_per_thread_aligned_kernel, dim=[1], inputs=[input, output], block_dim=128, device=device)
+
+    np.testing.assert_array_equal(output.numpy(), arr_np)
+
+
 devices = get_test_devices()
 
 
@@ -291,6 +315,12 @@ add_function_test(
     "test_tile_load_aligned_unit_row_debug",
     test_tile_load_aligned_unit_row_debug,
     devices=devices,
+)
+add_function_test(
+    TestTileLoadVectorized,
+    "test_tile_load_store_many_per_thread_aligned",
+    test_tile_load_store_many_per_thread_aligned,
+    devices=get_cuda_test_devices(),
 )
 
 

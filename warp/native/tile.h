@@ -507,6 +507,30 @@ template <int D0, int D1, int D2, int D3, int S> struct tile_shape_f4<tile_shape
 };
 
 
+// Runs body(i) for each element i of [0, Size) that falls to the calling thread.
+// Loops of up to four elements per thread are fully unrolled. Longer ones are left to NVRTC
+// unless AlwaysUnroll: for Blackwell and later it otherwise emits one guarded copy per element.
+#if defined(__CUDACC_RTC__)
+template <int Size, bool AlwaysUnroll, typename Body>
+WP_FORCEINLINE CUDA_CALLABLE void tile_cooperative_for(Body&& body)
+{
+    if constexpr (AlwaysUnroll || Size <= 4 * WP_TILE_BLOCK_DIM) {
+        WP_PRAGMA_UNROLL
+        for (int i = WP_TILE_THREAD_IDX; i < Size; i += WP_TILE_BLOCK_DIM)
+            body(i);
+    } else {
+        for (int i = WP_TILE_THREAD_IDX; i < Size; i += WP_TILE_BLOCK_DIM)
+            body(i);
+    }
+}
+#define WP_TILE_COPY_FOR(Size, AlwaysUnroll) tile_cooperative_for<Size, AlwaysUnroll>([&](int i)
+#define WP_TILE_COPY_END );
+#else
+#define WP_TILE_COPY_FOR(Size, AlwaysUnroll)                                                                           \
+    WP_PRAGMA_UNROLL for (int i = WP_TILE_THREAD_IDX; i < Size; i += WP_TILE_BLOCK_DIM)
+#define WP_TILE_COPY_END
+#endif
+
 // Helper struct for checking vectorized load/store eligibility
 // Used by tile_shared_t::copy_from_global() and copy_to_global()
 template <typename T, typename Shape> struct tile_vectorized_check_t {
@@ -2057,8 +2081,8 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                     using F4Layout
                         = tile_layout_strided_t<typename tile_shape_f4<typename Layout::Shape, (int)sizeof(T)>::type>;
 
-                    WP_PRAGMA_UNROLL
-                    for (int i = WP_TILE_THREAD_IDX; i < F4Layout::Size; i += WP_TILE_BLOCK_DIM) {
+                    WP_TILE_COPY_FOR(F4Layout::Size, !Global::is_aligned)
+                    {
                         auto c = F4Layout::coord_from_linear(i);
                         int global_idx = c[Layout::Shape::N - 1];
                         WP_PRAGMA_UNROLL
@@ -2067,6 +2091,7 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                         }
                         dest128[global_idx] = src128[i];
                     }
+                    WP_TILE_COPY_END
 
                     return;
                 }
@@ -2114,8 +2139,8 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                 const int byte_stride = dest.data.strides[0];
                 const int64_t base_bytes = int64_t(dest.offset[0]) * byte_stride;
 
-                WP_PRAGMA_UNROLL
-                for (int i = WP_TILE_THREAD_IDX; i < Layout::Size; i += WP_TILE_BLOCK_DIM) {
+                WP_TILE_COPY_FOR(Layout::Size, false)
+                {
                     bool valid = true;
                     if constexpr (Global::bounds_check) {
                         if (dest.offset[0] + i >= dest.data.shape[0])
@@ -2127,6 +2152,7 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                             reinterpret_cast<char*>(dest.data.data) + base_bytes + i * int64_t(byte_stride)
                         ) = data(i);
                 }
+                WP_TILE_COPY_END
             } else {
                 using Iter = tile_coord_iter_t<Shape>;
                 Iter iter;
@@ -2253,8 +2279,8 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                     using F4Layout
                         = tile_layout_strided_t<typename tile_shape_f4<typename Layout::Shape, (int)sizeof(T)>::type>;
 
-                    WP_PRAGMA_UNROLL
-                    for (int i = WP_TILE_THREAD_IDX; i < F4Layout::Size; i += WP_TILE_BLOCK_DIM) {
+                    WP_TILE_COPY_FOR(F4Layout::Size, !Global::is_aligned)
+                    {
                         auto c = F4Layout::coord_from_linear(i);
                         int global_idx = c[Layout::Shape::N - 1];
                         WP_PRAGMA_UNROLL
@@ -2263,6 +2289,7 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                         }
                         dest128[i] = src128[global_idx];
                     }
+                    WP_TILE_COPY_END
 
                     initialized = true;
                     WP_TILE_SYNC();
@@ -2314,8 +2341,8 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                 const int byte_stride = src.data.strides[0];
                 const int64_t base_bytes = int64_t(src.offset[0]) * byte_stride;
 
-                WP_PRAGMA_UNROLL
-                for (int i = WP_TILE_THREAD_IDX; i < Layout::Size; i += WP_TILE_BLOCK_DIM) {
+                WP_TILE_COPY_FOR(Layout::Size, false)
+                {
                     bool valid = true;
                     if constexpr (Global::bounds_check) {
                         if (src.offset[0] + i >= src.data.shape[0])
@@ -2328,6 +2355,7 @@ template <typename T, typename L, bool Owner_ = true> struct tile_shared_t {
                           )
                         : T {};
                 }
+                WP_TILE_COPY_END
             } else {
                 using Iter = tile_coord_iter_t<Shape>;
                 Iter iter;
