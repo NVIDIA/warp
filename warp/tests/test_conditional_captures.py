@@ -96,6 +96,11 @@ def multiply_by_thirteen_kernel(array: wp.array[wp.float32]):
     array[tid] = array[tid] * 13.0
 
 
+@wp.kernel
+def decrement_condition_kernel(condition: wp.array[wp.int32]):
+    condition[0] = condition[0] - 1
+
+
 def launch_multiply_by_thirteen(array: wp.array[wp.float32]):
     wp.launch(multiply_by_thirteen_kernel, dim=array.size, inputs=[array])
 
@@ -1113,6 +1118,78 @@ def test_body_allocation_lifetime(test, device: DeviceLike):
 
 
 @unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_large_fill_in_conditional_body(test, device: DeviceLike):
+    """Stage large fill_() values (>3968 bytes) outside conditional body graphs and reclaim on graph destroy."""
+    big = wp.types.matrix(shape=(32, 32), dtype=wp.float32)  # 4096 bytes > WP_FILL_VALUE_INLINE_BYTES_2
+    val_while = np.full((32, 32), 3.0, dtype=np.float32)
+    val_true = np.full((32, 32), 5.0, dtype=np.float32)
+    val_false = np.full((32, 32), -2.0, dtype=np.float32)
+
+    with wp.ScopedDevice(device):
+        wp.load_module(device=device)
+
+        # capture_while with a contiguous large fill
+        m = wp.zeros(2, dtype=big)
+        cond = wp.array([2], dtype=wp.int32)
+        wp.synchronize_device()
+        baseline = wp.get_mempool_used_mem_current(device)
+
+        def while_body():
+            m.fill_(val_while)
+            wp.launch(decrement_condition_kernel, dim=1, inputs=[cond])
+
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            wp.capture_while(cond, while_body)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dot_path = os.path.join(tmpdir, "while_large_fill.dot")
+            wp.capture_debug_dot_print(capture.graph, dot_path)
+            with open(dot_path, encoding="utf-8") as f:
+                test.assertNotIn("MEMCPY", f.read())
+
+        for iters, expected in ((2, 3.0), (0, 0.0), (3, 3.0)):
+            m.zero_()
+            cond.assign([iters])
+            wp.capture_launch(capture.graph)
+            np.testing.assert_array_equal(m.numpy(), np.full((2, 32, 32), expected, dtype=np.float32))
+            np.testing.assert_array_equal(cond.numpy(), np.array([0], dtype=np.int32))
+
+        del capture
+        wp.synchronize_device()
+        _assert_mempool_reclaimed(test, device, baseline)
+
+        # capture_if with both non-contiguous (on_true) and contiguous (on_false) large fills
+        arr = wp.zeros((2, 4), dtype=big)
+        view = arr[:, ::2]
+        test.assertFalse(view.is_contiguous)
+        wp.synchronize_device()
+        baseline = wp.get_mempool_used_mem_current(device)
+
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            wp.capture_if(
+                cond,
+                on_true=lambda: view.fill_(val_true),
+                on_false=lambda: arr.fill_(val_false),
+            )
+
+        arr.zero_()
+        cond.assign([1])
+        wp.capture_launch(capture.graph)
+        expected_true = np.zeros((2, 4, 32, 32), dtype=np.float32)
+        expected_true[:, ::2] = 5.0
+        np.testing.assert_array_equal(arr.numpy(), expected_true)
+
+        arr.zero_()
+        cond.assign([0])
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(arr.numpy(), np.full((2, 4, 32, 32), -2.0, dtype=np.float32))
+
+        del capture
+        wp.synchronize_device()
+        _assert_mempool_reclaimed(test, device, baseline)
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
 def test_failed_body_allocation_lifetime(test, device: DeviceLike):
     """Callback aborts and failed capture ends preserve live scratch without leaking dropped scratch."""
     with wp.ScopedDevice(device):
@@ -1123,7 +1200,8 @@ def test_failed_body_allocation_lifetime(test, device: DeviceLike):
         large_type = wp.types.vector(length=1000, dtype=wp.float32)
         inline_result = wp.empty(2, dtype=inline_type)
         large_result = wp.empty(2, dtype=large_type)
-        # The inline limit works in a callback; larger values still work in the parent graph.
+        pageable_src = wp.full(4, 7.0, dtype=wp.float32, device="cpu", pinned=False)
+        # Both inline and staged (>3968 bytes) fills work in a callback and in the parent graph.
         with wp.ScopedCapture(force_module_load=False) as fill_capture:
             large_result.fill_(large_type(7.0))
             wp.capture_if(condition, on_true=lambda: inline_result.fill_(inline_type(3.0)))
@@ -1131,7 +1209,7 @@ def test_failed_body_allocation_lifetime(test, device: DeviceLike):
         np.testing.assert_array_equal(large_result.numpy(), np.full((2, 1000), 7.0, dtype=np.float32))
         np.testing.assert_array_equal(inline_result.numpy(), np.full((2, 992), 3.0, dtype=np.float32))
         # Keep fill_capture alive so its deferred release cannot affect the baselines.
-        for failure in ("callback", "capture_end", "large_fill"):
+        for failure in ("callback", "capture_end", "pageable_copy"):
             for retain_array in (False, True):
                 with test.subTest(failure=failure, retain_array=retain_array):
                     wp.synchronize_device()
@@ -1145,14 +1223,14 @@ def test_failed_body_allocation_lifetime(test, device: DeviceLike):
                             holder["temporary"] = temporary
                         if failure == "callback":
                             raise ValueError("rejected callback")
-                        if failure == "large_fill":
-                            large_result.fill_(large_type(7.0))
+                        if failure == "pageable_copy":
+                            wp.copy(result, pageable_src)
 
                     error = ValueError if failure == "callback" else RuntimeError
                     message = {
                         "callback": "rejected callback",
                         "capture_end": "CUDA graph capture failed",
-                        "large_fill": "pageable host memory",
+                        "pageable_copy": "pageable host memory",
                     }[failure]
                     stderr = StdErrCapture()
                     stderr.begin()
@@ -1162,7 +1240,7 @@ def test_failed_body_allocation_lifetime(test, device: DeviceLike):
                                 force_module_load=False, capture_mode=wp.CaptureMode.THREAD_LOCAL
                             ) as capture:
                                 # Expected native stderr can reach CheckOutput's stdout capture on Windows.
-                                with suppress_native_error_output() if failure == "large_fill" else nullcontext():
+                                with suppress_native_error_output() if failure == "pageable_copy" else nullcontext():
                                     wp.capture_if(condition, on_true=body)
                                 if failure == "capture_end":
                                     # Invalidate only the parent; keep its conditional body valid during teardown.
@@ -1373,6 +1451,12 @@ add_function_test(
     TestConditionalCaptures,
     "test_body_allocation_lifetime",
     test_body_allocation_lifetime,
+    devices=cuda_devices_with_mempool,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_large_fill_in_conditional_body",
+    test_large_fill_in_conditional_body,
     devices=cuda_devices_with_mempool,
 )
 add_function_test(

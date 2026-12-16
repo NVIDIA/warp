@@ -459,84 +459,48 @@ static inline bool is_context_capturing(CUcontext context)
     return has_detached_external_capture(context);
 }
 
+static void*
+alloc_capture_backing_impl(void* context, const void* init_data, size_t size, bool use_mempool, const char* tag);
+
 // helper function to copy a value to device memory in a graph-friendly way
 static bool capturable_tmp_alloc(void* context, const void* data, size_t size, void** devptr_ret, bool* free_devptr_ret)
 {
     ContextGuard guard(context);
 
     CUstream stream = get_current_stream();
-    CaptureInfo* capture_info = get_capture_info(stream);
+    uint64_t capture_id = (!g_captures.empty() && wp_cuda_stream_is_capturing(stream)) ? get_capture_id(stream) : 0;
+    CaptureInfo* capture_info = capture_id ? find_capture_info(capture_id) : NULL;
     int device_ordinal = wp_cuda_context_get_device_ordinal(context);
     void* devptr = NULL;
     bool free_devptr = true;
 
     if (capture_info) {
-        // ongoing graph capture - need to stage the fill value so that it persists with the graph
-        if (CUDA_VERSION >= 12040 && wp_cuda_driver_version() >= 12040) {
-            // pause the capture so that the alloc/memcpy won't be captured
-            void* graph = NULL;
-            if (!wp_cuda_graph_pause_capture(WP_CURRENT_CONTEXT, stream, &graph))
-                return false;
-
-            // copy value to device memory
-            devptr = wp_alloc_device(WP_CURRENT_CONTEXT, size);
-            if (!devptr) {
-                fprintf(
-                    stderr, "Warp error: Failed to allocate %llu bytes on device 'cuda:%d' (in function %s)\n",
-                    (unsigned long long)size, device_ordinal, __FUNCTION__
-                );
-                return false;
-            }
-            if (!check_cuda(cudaMemcpyAsync(devptr, data, size, cudaMemcpyHostToDevice, stream)))
-                return false;
-
-            // graph takes ownership of the value storage
-            FreeInfo free_info;
-            free_info.context = context ? context : get_current_context();
-            free_info.ptr = devptr;
-            free_info.is_async = wp_cuda_device_is_mempool_supported(device_ordinal);
-
-            // allocation will be freed when graph is destroyed
-            capture_info->tmp_allocs.push_back(free_info);
-
-            // resume the capture
-            if (!wp_cuda_graph_resume_capture(WP_CURRENT_CONTEXT, stream, graph))
-                return false;
-
-            free_devptr = false;  // memory is owned by the graph, doesn't need to be freed
-        } else {
-            // older CUDA can't pause/resume the capture, so stage in CPU memory
-            void* hostptr = wp_alloc_host(size);
-            if (!hostptr) {
-                fprintf(
-                    stderr, "Warp error: Failed to allocate %llu bytes on device 'cpu' (in function %s)\n",
-                    (unsigned long long)size, __FUNCTION__
-                );
-                return false;
-            }
-            memcpy(hostptr, data, size);
-
-            // the device allocation and h2d copy will be captured in the graph
-            devptr = wp_alloc_device(WP_CURRENT_CONTEXT, size);
-            if (!devptr) {
-                fprintf(
-                    stderr, "Warp error: Failed to allocate %llu bytes on device 'cuda:%d' (in function %s)\n",
-                    (unsigned long long)size, device_ordinal, __FUNCTION__
-                );
-                return false;
-            }
-            if (!check_cuda(cudaMemcpyAsync(devptr, hostptr, size, cudaMemcpyHostToDevice, stream)))
-                return false;
-
-            // graph takes ownership of the value storage
-            FreeInfo free_info;
-            free_info.context = NULL;
-            free_info.ptr = hostptr;
-            free_info.is_async = false;
-
-            // allocation will be freed when graph is destroyed
-            capture_info->tmp_allocs.push_back(free_info);
+        // Ongoing graph capture (top-level or conditional body, on the begin stream or a forked stream):
+        // stage the value outside the capture on the context's non-blocking backing stream so that no
+        // allocation or host-to-device copy is recorded in the graph, and retain the storage until the
+        // owning graph is destroyed.
+        bool use_mempool = wp_cuda_device_is_mempool_supported(device_ordinal);
+        devptr = alloc_capture_backing_impl(WP_CURRENT_CONTEXT, data, size, use_mempool, nullptr);
+        if (!devptr) {
+            if (capture_info->id != capture_id)
+                capture_info->conditional_alloc_failed = true;
+            fprintf(
+                stderr, "Warp error: Failed to allocate %llu bytes on device 'cuda:%d' (in function %s)\n",
+                (unsigned long long)size, device_ordinal, __FUNCTION__
+            );
+            return false;
         }
+
+        // graph takes ownership of the value storage
+        FreeInfo free_info;
+        free_info.context = context ? context : get_current_context();
+        free_info.ptr = devptr;
+        free_info.is_async = use_mempool;
+
+        // allocation will be freed when graph is destroyed
+        capture_info->tmp_allocs.push_back(free_info);
+
+        free_devptr = false;  // memory is owned by the graph, doesn't need to be freed
     } else {
         // not capturing, copy the value to device memory
         devptr = wp_alloc_device(WP_CURRENT_CONTEXT, size);
@@ -863,9 +827,11 @@ void wp_free_device_default(void* context, void* ptr)
     release_or_defer(ReleaseKind::DeviceFree, context, (uint64_t)ptr);
 }
 
-void* alloc_capture_backing(void* context, size_t size, bool use_mempool, const char* tag)
+static void*
+alloc_capture_backing_impl(void* context, const void* init_data, size_t size, bool use_mempool, const char* tag)
 {
     ContextGuard guard(context);
+    void* resolved_context = context ? context : get_current_context();
     cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
     if (!check_cuda(cudaThreadExchangeStreamCaptureMode(&mode))) {
         cudaGetLastError();
@@ -873,17 +839,26 @@ void* alloc_capture_backing(void* context, size_t size, bool use_mempool, const 
     }
 
     void* ptr = nullptr;
-    bool success;
-    if (use_mempool) {
+    bool success = true;
+    const bool need_stream = use_mempool || (init_data != nullptr && size > 0);
+    if (need_stream) {
         std::lock_guard<std::mutex> lock(g_capture_backing_mutex);
-        ContextInfo* info = get_context_info(context);
+        ContextInfo* info = get_context_info(resolved_context);
         success = info != nullptr;
         if (!success)
             wp::set_error_string("Warp error: no CUDA context for graph backing allocation");
         if (success && !info->allocation_stream)
             success = check_cu(cuStreamCreate_f(&info->allocation_stream, CU_STREAM_NON_BLOCKING));
-        if (success)
-            success = check_cuda(cudaMallocAsync(&ptr, size, info->allocation_stream));
+        if (success) {
+            if (use_mempool)
+                success = check_cuda(cudaMallocAsync(&ptr, size, info->allocation_stream));
+            else
+                success = check_cuda(cudaMalloc(&ptr, size));
+        }
+        if (success && init_data != nullptr && size > 0)
+            success = check_cuda(
+                cudaMemcpyAsync(ptr, init_data, size, cudaMemcpyHostToDevice, info->allocation_stream)
+            );
         if (success)
             success = check_cuda(cudaStreamSynchronize(info->allocation_stream));
     } else {
@@ -896,7 +871,7 @@ void* alloc_capture_backing(void* context, size_t size, bool use_mempool, const 
         cudaGetLastError();
         if (ptr) {
             defer_release(
-                use_mempool ? ReleaseKind::DeviceFreeAsync : ReleaseKind::DeviceFree, context,
+                use_mempool ? ReleaseKind::DeviceFreeAsync : ReleaseKind::DeviceFree, resolved_context,
                 reinterpret_cast<uint64_t>(ptr)
             );
         }
@@ -904,8 +879,15 @@ void* alloc_capture_backing(void* context, size_t size, bool use_mempool, const 
     }
 
     if (g_alloc_tracker.enabled && ptr)
-        g_alloc_tracker.record_alloc(ptr, size, ALLOC_KIND_DEVICE, wp_cuda_context_get_device_ordinal(context), tag);
+        g_alloc_tracker.record_alloc(
+            ptr, size, ALLOC_KIND_DEVICE, wp_cuda_context_get_device_ordinal(resolved_context), tag
+        );
     return ptr;
+}
+
+void* alloc_capture_backing(void* context, size_t size, bool use_mempool, const char* tag)
+{
+    return alloc_capture_backing_impl(context, nullptr, size, use_mempool, tag);
 }
 
 void* wp_alloc_device_async(void* context, size_t s, void* stream_, const char* tag)
@@ -2265,7 +2247,6 @@ static bool launch_array_fill_by_value(
 // Original ``const void*`` kernels: read the fill bytes from a device pointer
 // staged via ``capturable_tmp_alloc``. Used as a fallback for fill values too
 // large to fit in the inline kernel-arg buffers.
-// This path is graph-capturable only on the begin stream of a capture.
 
 static __global__ void
 array_fill_1d_kernel(void* data, size_t n, size_t stride, const int* indices, const void* value, size_t value_size)
