@@ -591,6 +591,56 @@ def test_graph_capture_sort_prefix_matches_eager(test, device):
                 np.testing.assert_array_equal(replayed, initial)
 
 
+def _graph_buffer(graph, dtype, shape):
+    """Return the one array of ``dtype`` and ``shape`` the graph keeps alive, including inside scatter buffer tuples."""
+    arrays = [
+        item
+        for ref in graph._deterministic_buffer_refs
+        for item in (ref if isinstance(ref, tuple) else (ref,))
+        if isinstance(item, wp.array)
+    ]
+    matches = [array for array in arrays if array.dtype is dtype and array.shape == shape]
+    if len(matches) != 1:
+        raise AssertionError(f"expected one {dtype.__name__} array of shape {shape}, found {len(matches)}")
+    return matches[0]
+
+
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_graph_capture_sort_prefix_restores_sentinels(test, device):
+    """Verify every replay leaves the whole record buffer as sentinel keys and zero values."""
+    capacity = PREFIX_THREADS * PREFIX_MAX_RECORDS
+    values, targets = _prefix_inputs(device, seed=43)
+    counts = wp.zeros(PREFIX_THREADS, dtype=wp.int32, device=device)
+    output = _initial_output(device)
+    _load_capture_modules(device, prefix_scatter_kernel)
+
+    with wp.ScopedCapture(device, force_module_load=False) as capture:
+        wp.launch(
+            prefix_scatter_kernel, dim=PREFIX_THREADS, inputs=[values, targets, counts], outputs=[output], device=device
+        )
+
+    record_keys = _graph_buffer(capture.graph, wp.int64, (capacity,))
+    record_values = _graph_buffer(capture.graph, wp.float32, (capacity,))
+    sentinel_keys = np.full(capacity, -1, dtype=np.int64)
+    zero_bits = np.zeros(capacity, dtype=np.uint32)
+    np.testing.assert_array_equal(record_keys.numpy(), sentinel_keys, err_msg="keys before the first replay")
+    np.testing.assert_array_equal(_bits(record_values), zero_bits, err_msg="values before the first replay")
+
+    # Large, zero, small and large again, so a stale record from any replay would reach a later one.
+    for total in (capacity, 0, 1, capacity, 4097, 0, 16385):
+        counts_np = _counts_for_total(total)
+        counts.assign(counts_np)
+        output.assign(_initial_output(device))
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(
+            _bits(output),
+            _eager_prefix_result(prefix_scatter_kernel, values, targets, counts_np, device),
+            err_msg=f"output after {total} records",
+        )
+        np.testing.assert_array_equal(record_keys.numpy(), sentinel_keys, err_msg=f"keys after {total} records")
+        np.testing.assert_array_equal(_bits(record_values), zero_bits, err_msg=f"values after {total} records")
+
+
 @unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
 def test_graph_capture_sort_prefix_overflow(test, device):
     """Verify a replay that emits more records than the buffer holds still reduces the whole buffer."""
@@ -850,6 +900,7 @@ for _name in (
     "test_capture_while_deterministic_counter",
     "test_graph_capture_sort_prefix_matches_eager",
     "test_graph_capture_sort_prefix_overflow",
+    "test_graph_capture_sort_prefix_restores_sentinels",
     "test_capture_while_sort_prefix_changes_per_iteration",
     "test_graph_capture_sort_prefix_concurrent_graphs",
     "test_select_sort_prefix_clamps_like_eager",

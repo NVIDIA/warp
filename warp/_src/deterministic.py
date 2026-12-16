@@ -2280,9 +2280,14 @@ def run_captured_sort_reduce(runtime, scatter_targets, scatter_buffers, dest_arr
     records one conditional sort-reduce per size from
     :func:`captured_sort_prefix_sizes`; on replay, a selection kernel reads the
     counter on the device and enables only the smallest prefix covering it. The
-    records past the emitted count are the sentinel records written before the
-    kernel, so the result equals an eager launch, which sorts
-    ``min(emitted, capacity)`` records.
+    records past the emitted count are sentinel records, so the result equals an
+    eager launch, which sorts ``min(emitted, capacity)`` records.
+
+    The sort permutes the prefix in place, and the scatter kernel writes only
+    inside the selected prefix, so each body restores its prefix to sentinel
+    records after reducing it. Every replay therefore starts with the whole
+    buffer holding sentinels without a capacity-sized reset; the buffers are
+    initialized once at allocation.
 
     Returns the temporary arrays the captured graph must keep alive.
     """
@@ -2337,7 +2342,7 @@ def run_captured_sort_reduce(runtime, scatter_targets, scatter_buffers, dest_arr
         for prefix_index, record_count in enumerate(prefix_sizes):
             warp.capture_if(
                 conditions[prefix_index : prefix_index + 1],
-                on_true=_sort_reduce_records,
+                on_true=_sort_reduce_and_restore_records,
                 stream=stream,
                 runtime=runtime,
                 target=target,
@@ -2383,6 +2388,17 @@ def _sort_reduce_records(
         workspace.ptr,
         workspace_size,
     )
+
+
+def _sort_reduce_and_restore_records(
+    runtime, target, keys, values, record_count, dest_arr, determinism_mode_id, workspace, workspace_size
+):
+    """Reduce the first ``record_count`` scatter records, then reset them to sentinel records."""
+    _sort_reduce_records(
+        runtime, target, keys, values, record_count, dest_arr, determinism_mode_id, workspace, workspace_size
+    )
+    keys[:record_count].fill_(-1)
+    values[:record_count].zero_()
 
 
 def run_counter_scan(
@@ -2935,16 +2951,24 @@ def launch_deterministic(
         # and counter replay divergence, avoiding another launch parameter.
         overflow_buf = warp.zeros(shape=(1,), dtype=warp.int32, device=device) if scatter_bufs or counter_bufs else None
 
+    # A conditional node needs a Warp-tracked capture; an untracked external
+    # capture, or a driver without conditional nodes, sorts the whole buffer.
+    sorts_captured_prefix = capture_graph is not None and warp.is_conditional_graph_supported()
+
     if stream_is_capturing:
         # Allocation-time initialization ran on the non-capturing allocation
         # stream and is not part of the graph. Record explicit resets on the
         # capturing stream so every graph replay starts from clean buffers.
         # (The two-pass counter path below performs its own captured resets.)
+        # A captured prefix sort restores the sentinel records it consumed
+        # after reducing them, so only the whole-buffer sort needs the
+        # whole-buffer reset here.
         with warp.ScopedStream(stream, sync_enter=False):
             for scatter_buf in scatter_bufs:
                 keys, values, counter, _capacity = scatter_buf
-                keys.fill_(-1)
-                values.zero_()
+                if not sorts_captured_prefix:
+                    keys.fill_(-1)
+                    values.zero_()
                 counter.zero_()
             if overflow_buf is not None:
                 overflow_buf.zero_()
@@ -3161,10 +3185,8 @@ def launch_deterministic(
             scatter_buffers.append(scatter_buffer)
             dest_arrays.append(dest_array)
 
-        # A conditional node needs a Warp-tracked capture; an untracked external
-        # capture, or a driver without conditional nodes, sorts the whole buffer.
         with warp.ScopedStream(stream, sync_enter=False):
-            if capture_graph is not None and warp.is_conditional_graph_supported():
+            if sorts_captured_prefix:
                 sort_reduce_workspaces = run_captured_sort_reduce(
                     runtime,
                     scatter_targets,
