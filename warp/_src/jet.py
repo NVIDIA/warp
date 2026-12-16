@@ -241,6 +241,165 @@ def _eig3_gap(x: Any, floor: Any, zero: Any):
     return x
 
 
+def _make_atan2_scalers(scale_type):
+    # Precompute exact powers of two in Python so Warp emits literal constants.
+    if scale_type is wp.float64:
+        p_m480 = scale_type(2.0**-480)
+        p_480 = scale_type(2.0**480)
+        p_511 = scale_type(2.0**511)
+        p_m512 = scale_type(2.0**-512)
+        p_512 = scale_type(2.0**512)
+        p_255 = scale_type(2.0**255)
+        p_m256 = scale_type(2.0**-256)
+        p_256 = scale_type(2.0**256)
+        p_127 = scale_type(2.0**127)
+        p_m128 = scale_type(2.0**-128)
+        p_128 = scale_type(2.0**128)
+        p_63 = scale_type(2.0**63)
+        p_m64 = scale_type(2.0**-64)
+        p_64 = scale_type(2.0**64)
+        p_31 = scale_type(2.0**31)
+        p_m32 = scale_type(2.0**-32)
+        p_32 = scale_type(2.0**32)
+        p_15 = scale_type(2.0**15)
+        p_m16 = scale_type(2.0**-16)
+        p_16 = scale_type(2.0**16)
+        p_7 = scale_type(2.0**7)
+        p_m8 = scale_type(2.0**-8)
+        p_8 = scale_type(2.0**8)
+        p_3 = scale_type(2.0**3)
+        p_m4 = scale_type(2.0**-4)
+        p_4 = scale_type(2.0**4)
+
+        @wp.func
+        def scale_large(m: scale_type) -> scale_type:
+            # Exact power-of-two s2 such that m * 2^-480 * s2 lies in (2^-5, 0.5] for m > 2^499.5.
+            t = m * p_m480
+            s2 = p_m4
+            if t > p_511:
+                t = t * p_m512
+                s2 = s2 * p_m512
+            if t > p_255:
+                t = t * p_m256
+                s2 = s2 * p_m256
+            if t > p_127:
+                t = t * p_m128
+                s2 = s2 * p_m128
+            if t > p_63:
+                t = t * p_m64
+                s2 = s2 * p_m64
+            if t > p_31:
+                t = t * p_m32
+                s2 = s2 * p_m32
+            if t > p_15:
+                t = t * p_m16
+                s2 = s2 * p_m16
+            if t > p_7:
+                t = t * p_m8
+                s2 = s2 * p_m8
+            if t > p_3:
+                s2 = s2 * p_m4
+            return s2
+
+        @wp.func
+        def scale_small(m: scale_type) -> scale_type:
+            # Exact power-of-two s2 such that m * 2^480 * s2 lies in [1.0, 16.0) for 0 < m < 2^-499.5.
+            t = m * p_480
+            s2 = p_4
+            if t < p_m512:
+                t = t * p_512
+                s2 = s2 * p_512
+            if t < p_m256:
+                t = t * p_256
+                s2 = s2 * p_256
+            if t < p_m128:
+                t = t * p_128
+                s2 = s2 * p_128
+            if t < p_m64:
+                t = t * p_64
+                s2 = s2 * p_64
+            if t < p_m32:
+                t = t * p_32
+                s2 = s2 * p_32
+            if t < p_m16:
+                t = t * p_16
+                s2 = s2 * p_16
+            if t < p_m8:
+                t = t * p_8
+                s2 = s2 * p_8
+            if t < p_m4:
+                s2 = s2 * p_4
+            return s2
+
+        return scale_large, scale_small
+
+    p_m48 = scale_type(2.0**-48)
+    p_48 = scale_type(2.0**48)
+    p_63 = scale_type(2.0**63)
+    p_m64 = scale_type(2.0**-64)
+    p_64 = scale_type(2.0**64)
+    p_31 = scale_type(2.0**31)
+    p_m32 = scale_type(2.0**-32)
+    p_32 = scale_type(2.0**32)
+    p_15 = scale_type(2.0**15)
+    p_m16 = scale_type(2.0**-16)
+    p_16 = scale_type(2.0**16)
+    p_7 = scale_type(2.0**7)
+    p_m8 = scale_type(2.0**-8)
+    p_8 = scale_type(2.0**8)
+    p_3 = scale_type(2.0**3)
+    p_m4 = scale_type(2.0**-4)
+    p_4 = scale_type(2.0**4)
+
+    @wp.func
+    def scale_large(m: scale_type) -> scale_type:
+        # Exact power-of-two s2 such that m * 2^-48 * s2 lies in (2^-5, 0.5] for m > 2^59.5.
+        t = m * p_m48
+        s2 = p_m4
+        if t > p_63:
+            t = t * p_m64
+            s2 = s2 * p_m64
+        if t > p_31:
+            t = t * p_m32
+            s2 = s2 * p_m32
+        if t > p_15:
+            t = t * p_m16
+            s2 = s2 * p_m16
+        if t > p_7:
+            t = t * p_m8
+            s2 = s2 * p_m8
+        if t > p_3:
+            s2 = s2 * p_m4
+        return s2
+
+    @wp.func
+    def scale_small(m: scale_type) -> scale_type:
+        # Exact power-of-two s2 such that m * 2^48 * s2 lies in [1.0, 16.0) for 0 < m < 2^-59.5.
+        t = m * p_48
+        s2 = p_4
+        if t < p_m64:
+            t = t * p_64
+            s2 = s2 * p_64
+        if t < p_m32:
+            t = t * p_32
+            s2 = s2 * p_32
+        if t < p_m16:
+            t = t * p_16
+            s2 = s2 * p_16
+        if t < p_m8:
+            t = t * p_8
+            s2 = s2 * p_8
+        if t < p_m4:
+            s2 = s2 * p_4
+        return s2
+
+    return scale_large, scale_small
+
+
+_atan2_scale_large_f32, _atan2_scale_small_f32 = _make_atan2_scalers(wp.float32)
+_atan2_scale_large_f64, _atan2_scale_small_f64 = _make_atan2_scalers(wp.float64)
+
+
 def _make_jet_space(width: int, dtype):
     _check_space_args(width, dtype)
 
@@ -248,6 +407,16 @@ def _make_jet_space(width: int, dtype):
     Grad = vector(width, dtype)
     Compute = _range_safe_compute_type(dtype)
     ComputeGrad = Grad if Compute is dtype else vector(width, Compute)
+    needs_atan_scale = Compute is dtype
+    is_f64 = Compute is wp.float64
+    atan_d_min = Compute(2.0**-1000) if is_f64 else Compute(2.0**-120)
+    atan_d_max = Compute(2.0**1000) if is_f64 else Compute(2.0**120)
+    atan_s1_large = Compute(2.0**-480) if is_f64 else Compute(2.0**-48)
+    atan_s1_small = Compute(2.0**480) if is_f64 else Compute(2.0**48)
+    atan_mixed_thresh = Compute(2.0**-60) if is_f64 else Compute(2.0**-50)
+    scale_type = wp.float64 if is_f64 else wp.float32
+    atan2_scale_large = _atan2_scale_large_f64 if is_f64 else _atan2_scale_large_f32
+    atan2_scale_small = _atan2_scale_small_f64 if is_f64 else _atan2_scale_small_f32
 
     NativeVec2 = vector(2, dtype)
     NativeVec3 = vector(3, dtype)
@@ -464,8 +633,13 @@ def _make_jet_space(width: int, dtype):
 
     @wp.func
     def jet_atan(x: JetScalar) -> JetScalar:
+        val = wp.atan(x.value)
         w = Compute(x.value)
-        return _lift1_wide(wp.atan(x.value), Compute(1.0) / (Compute(1.0) + w * w), x)
+        d = Compute(1.0) + w * w
+        if wp.static(needs_atan_scale):
+            if d > atan_d_max:
+                return JetScalar(val, Grad((ComputeGrad(x.grad) / w) / w))
+        return _lift1_wide(val, Compute(1.0) / d, x)
 
     @wp.func
     def jet_exp(x: JetScalar) -> JetScalar:
@@ -486,19 +660,66 @@ def _make_jet_space(width: int, dtype):
         return _lift1(s, dtype(0.5) / s, x)
 
     @wp.func
+    def _jet_atan2_extreme(val: dtype, wx: Compute, wy: Compute, d: Compute, y: JetScalar, x: JetScalar) -> JetScalar:
+        if (wx == Compute(0.0) and wy == Compute(0.0)) or wp.isnan(wx) or wp.isnan(wy):
+            return JetScalar(val, Grad())
+
+        gx = ComputeGrad(x.grad)
+        gy = ComputeGrad(y.grad)
+        if d > atan_d_max:
+            if wp.isinf(wx) and wp.isinf(wy):
+                return JetScalar(val, Grad(ComputeGrad(wx / wy)))
+            ax = wp.abs(wx)
+            ay = wp.abs(wy)
+            if ax >= ay and ay < ax * atan_mixed_thresh:
+                return JetScalar(val, Grad(gy / wx - (wy * (gx / wx)) / wx))
+            if ay > ax and ax < ay * atan_mixed_thresh:
+                return JetScalar(val, Grad((wx * (gy / wy)) / wy - gx / wy))
+            s1 = atan_s1_large
+            s2 = Compute(atan2_scale_large(scale_type(wp.max(ax, ay))))
+            xs = (wx * s1) * s2
+            ys = (wy * s1) * s2
+            inv_d = s2 / (xs * xs + ys * ys)
+            return JetScalar(val, Grad(((xs * gy - ys * gx) * inv_d) * s1))
+
+        s1 = atan_s1_small
+        s2 = Compute(atan2_scale_small(scale_type(wp.max(wp.abs(wx), wp.abs(wy)))))
+        xs = (wx * s1) * s2
+        ys = (wy * s1) * s2
+        ds = xs * xs + ys * ys
+        inv_d = s2 / ds
+        gy_s = gy * s1
+        gx_s = gx * s1
+        if wp.isfinite(gy_s) and wp.isfinite(gx_s):
+            grad = (xs * gy_s - ys * gx_s) * inv_d
+        else:
+            grad = ((xs * gy - ys * gx) * s1) * inv_d
+        return JetScalar(val, Grad(grad))
+
+    @wp.func
     def jet_atan2(y: JetScalar, x: JetScalar) -> JetScalar:
         # Like native atan2(), the derivatives are zero at the origin.
+        val = wp.atan2(y.value, x.value)
         wx = Compute(x.value)
         wy = Compute(y.value)
         d = wx * wx + wy * wy
-        if d > Compute(0.0):
-            # The derivative is (x y.grad - y x.grad) / d with d = x^2 + y^2. Keep this order:
-            # scaling the terms first rounded them differently once CUDA fused one into the
-            # subtraction, so equal contributions stopped cancelling. Float16 forms it in
-            # float32, where float16 values cannot overflow or underflow it.
+        if wp.static(not needs_atan_scale):
+            if d > Compute(0.0):
+                # The derivative is (x y.grad - y x.grad) / d with d = x^2 + y^2. Keep this order:
+                # scaling the terms first rounded them differently once CUDA fused one into the
+                # subtraction, so equal contributions stopped cancelling. Float16 forms it in
+                # float32, where float16 values cannot overflow or underflow it.
+                grad = (wx * ComputeGrad(y.grad) - wy * ComputeGrad(x.grad)) / d
+                return JetScalar(val, Grad(grad))
+            return JetScalar(val, Grad())
+
+        if d >= atan_d_min and d <= atan_d_max:
+            # Keep the unscaled order in the normal range so equal terms cancel identically
+            # even when CUDA fuses one product into the subtraction.
             grad = (wx * ComputeGrad(y.grad) - wy * ComputeGrad(x.grad)) / d
-            return JetScalar(wp.atan2(y.value, x.value), Grad(grad))
-        return JetScalar(wp.atan2(y.value, x.value), Grad())
+            return JetScalar(val, Grad(grad))
+
+        return _jet_atan2_extreme(val, wx, wy, d, y, x)
 
     @wp.func
     def jet_atan2(y: JetScalar, x: dtype) -> JetScalar:
@@ -3134,6 +3355,17 @@ def _make_jet_space2(width: int, dtype):
     Compute = _range_safe_compute_type(dtype)
     ComputeGrad = Grad if Compute is dtype else vector(width, Compute)
     ComputeHess = Hess if Compute is dtype else matrix((width, width), Compute)
+    needs_atan_scale = Compute is dtype
+    is_f64 = Compute is wp.float64
+    atan_d_min = Compute(2.0**-1000) if is_f64 else Compute(2.0**-120)
+    atan_d_max = Compute(2.0**1000) if is_f64 else Compute(2.0**120)
+    atan_d2_max = Compute(2.0**500) if is_f64 else Compute(2.0**60)
+    atan_s1_large = Compute(2.0**-480) if is_f64 else Compute(2.0**-48)
+    atan_s1_small = Compute(2.0**480) if is_f64 else Compute(2.0**48)
+    atan_mixed_thresh = Compute(2.0**-60) if is_f64 else Compute(2.0**-50)
+    scale_type = wp.float64 if is_f64 else wp.float32
+    atan2_scale_large = _atan2_scale_large_f64 if is_f64 else _atan2_scale_large_f32
+    atan2_scale_small = _atan2_scale_small_f64 if is_f64 else _atan2_scale_small_f32
 
     @wp.struct
     class Jet2Scalar:
@@ -3294,10 +3526,26 @@ def _make_jet_space2(width: int, dtype):
         return Jet2Scalar(wp.acos(x.value), Grad(), Hess())
 
     @wp.func
+    def _jet_atan_large(val: dtype, w: Compute, x: Jet2Scalar) -> Jet2Scalar:
+        g = ComputeGrad(x.grad)
+        q = g / w
+        s = q / wp.sqrt(wp.abs(w))
+        sign = Compute(2.0)
+        if w > Compute(0.0):
+            sign = Compute(-2.0)
+        hess = (ComputeHess(x.hess) / w) / w + sign * wp.outer(s, s)
+        return Jet2Scalar(val, Grad(q / w), Hess(hess))
+
+    @wp.func
     def jet_atan(x: Jet2Scalar) -> Jet2Scalar:
+        val = wp.atan(x.value)
         w = Compute(x.value)
-        u = Compute(1.0) / (Compute(1.0) + w * w)
-        return _lift_wide(wp.atan(x.value), u, -Compute(2.0) * w * u * u, x)
+        d = Compute(1.0) + w * w
+        if wp.static(needs_atan_scale):
+            if d > atan_d2_max:
+                return _jet_atan_large(val, w, x)
+        u = Compute(1.0) / d
+        return _lift_wide(val, u, -Compute(2.0) * w * u * u, x)
 
     @wp.func
     def _pow_const(a: Jet2Scalar, p: dtype) -> Jet2Scalar:
@@ -3368,48 +3616,101 @@ def _make_jet_space2(width: int, dtype):
         return Jet2Scalar(value, fu * u.grad + fv * v.grad, hess)
 
     @wp.func
-    def _lift2_wide(
-        value: dtype,
-        fu: Compute,
-        fv: Compute,
-        fuu: Compute,
-        fvv: Compute,
-        fuv: Compute,
-        u: Jet2Scalar,
-        v: Jet2Scalar,
+    def _jet_atan2_extreme(
+        val: dtype, wx: Compute, wy: Compute, d: Compute, y: Jet2Scalar, x: Jet2Scalar
     ) -> Jet2Scalar:
-        # _lift2 with F's partials in the compute type, applied there and rounded once.
-        gu = ComputeGrad(u.grad)
-        gv = ComputeGrad(v.grad)
-        ouv = wp.outer(gu, gv)
-        hess = (
-            fu * ComputeHess(u.hess)
-            + fv * ComputeHess(v.hess)
-            + fuu * wp.outer(gu, gu)
-            + fvv * wp.outer(gv, gv)
-            + fuv * (ouv + wp.transpose(ouv))
-        )
-        return Jet2Scalar(value, Grad(fu * gu + fv * gv), Hess(hess))
+        if (wx == Compute(0.0) and wy == Compute(0.0)) or wp.isnan(wx) or wp.isnan(wy):
+            return Jet2Scalar(val, Grad(), Hess())
+
+        gx = ComputeGrad(x.grad)
+        gy = ComputeGrad(y.grad)
+        hx = ComputeHess(x.hess)
+        hy = ComputeHess(y.hess)
+        g_theta = ComputeGrad()
+        g_rho = ComputeGrad()
+        h_lin = ComputeHess()
+        if d > atan_d_max:
+            if wp.isinf(wx) and wp.isinf(wy):
+                nan_val = wx / wy
+                return Jet2Scalar(val, Grad(ComputeGrad(nan_val)), Hess(ComputeHess(nan_val)))
+            ax = wp.abs(wx)
+            ay = wp.abs(wy)
+            if ax >= ay and ay < ax * atan_mixed_thresh:
+                g_theta = gy / wx - (wy * (gx / wx)) / wx
+                g_rho = gx / wx + (wy * (gy / wx)) / wx
+                h_lin = hy / wx - (wy * (hx / wx)) / wx
+            elif ay > ax and ax < ay * atan_mixed_thresh:
+                g_theta = (wx * (gy / wy)) / wy - gx / wy
+                g_rho = (wx * (gx / wy)) / wy + gy / wy
+                h_lin = (wx * (hy / wy)) / wy - hx / wy
+            else:
+                s1 = atan_s1_large
+                s2 = Compute(atan2_scale_large(scale_type(wp.max(ax, ay))))
+                xs = (wx * s1) * s2
+                ys = (wy * s1) * s2
+                inv_d = s2 / (xs * xs + ys * ys)
+                g_theta = ((xs * gy - ys * gx) * inv_d) * s1
+                g_rho = ((xs * gx + ys * gy) * inv_d) * s1
+                h_lin = ((xs * hy - ys * hx) * inv_d) * s1
+        else:
+            s1 = atan_s1_small
+            s2 = Compute(atan2_scale_small(scale_type(wp.max(wp.abs(wx), wp.abs(wy)))))
+            xs = (wx * s1) * s2
+            ys = (wy * s1) * s2
+            ds = xs * xs + ys * ys
+            inv_d = s2 / ds
+            gy_s = gy * s1
+            gx_s = gx * s1
+            if wp.isfinite(gy_s) and wp.isfinite(gx_s):
+                g_theta = (xs * gy_s - ys * gx_s) * inv_d
+                g_rho = (xs * gx_s + ys * gy_s) * inv_d
+            else:
+                g_theta = ((xs * gy - ys * gx) * s1) * inv_d
+                g_rho = ((xs * gx + ys * gy) * s1) * inv_d
+            hy_s = hy * s1
+            hx_s = hx * s1
+            if wp.isfinite(hy_s) and wp.isfinite(hx_s):
+                h_lin = (xs * hy_s - ys * hx_s) * inv_d
+            else:
+                h_lin = ((xs * hy - ys * hx) * s1) * inv_d
+
+        cross = wp.outer(g_theta, g_rho)
+        hess = h_lin - (cross + wp.transpose(cross))
+        return Jet2Scalar(val, Grad(g_theta), Hess(hess))
 
     @wp.func
     def jet_atan2(y: Jet2Scalar, x: Jet2Scalar) -> Jet2Scalar:
         # Like native atan2(), the derivatives are zero at the origin.
+        # Write the Hessian via angular and log-radial gradients:
+        #   g_theta = (x y' - y x') / d,   g_rho = (x x' + y y') / d,
+        #   H(atan2) = (x H_y - y H_x) / d - (g_theta g_rho^T + g_rho g_theta^T).
+        # This avoids forming d^2, preserves exact Hessian symmetry, and keeps constant-angle
+        # derivatives identically zero.
+        val = wp.atan2(y.value, x.value)
         wx = Compute(x.value)
         wy = Compute(y.value)
         d = wx * wx + wy * wy
-        if not (d > Compute(0.0)):
-            return Jet2Scalar(wp.atan2(y.value, x.value), Grad(), Hess())
-        d2 = d * d
-        return _lift2_wide(
-            wp.atan2(y.value, x.value),
-            wx / d,  # d/dy
-            -wy / d,  # d/dx
-            -Compute(2.0) * wx * wy / d2,  # d2/dy2
-            Compute(2.0) * wx * wy / d2,  # d2/dx2
-            (wy * wy - wx * wx) / d2,  # d2/dydx
-            y,
-            x,
-        )
+        if wp.static(not needs_atan_scale):
+            if not (d > Compute(0.0)):
+                return Jet2Scalar(val, Grad(), Hess())
+            gx = ComputeGrad(x.grad)
+            gy = ComputeGrad(y.grad)
+            g_theta = (wx * gy - wy * gx) / d
+            g_rho = (wx * gx + wy * gy) / d
+            cross = wp.outer(g_theta, g_rho)
+            hess = (wx * ComputeHess(y.hess) - wy * ComputeHess(x.hess)) / d - (cross + wp.transpose(cross))
+            return Jet2Scalar(val, Grad(g_theta), Hess(hess))
+
+        if d >= atan_d_min and d <= atan_d_max:
+            gx = ComputeGrad(x.grad)
+            gy = ComputeGrad(y.grad)
+            g_theta = (wx * gy - wy * gx) / d
+            g_rho = (wx * gx + wy * gy) / d
+            cross = wp.outer(g_theta, g_rho)
+            hess = (wx * ComputeHess(y.hess) - wy * ComputeHess(x.hess)) / d - (cross + wp.transpose(cross))
+            return Jet2Scalar(val, Grad(g_theta), Hess(hess))
+
+        return _jet_atan2_extreme(val, wx, wy, d, y, x)
 
     @wp.func
     def jet_atan2(y: Jet2Scalar, x: dtype) -> Jet2Scalar:

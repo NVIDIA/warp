@@ -1717,6 +1717,150 @@ template <> struct range_safe_compute_type<float16> {
     using type = float32;
 };
 
+template <typename T> struct atan_scale_traits {
+    using Compute = typename range_safe_compute_type<T>::type;
+    static constexpr bool needs_range_check = true;
+    static inline CUDA_CALLABLE Compute d_min() { return Compute(0x1p-120f); }
+    static inline CUDA_CALLABLE Compute d_max() { return Compute(0x1p+120f); }
+    static inline CUDA_CALLABLE Compute small_adj_thresh() { return Compute(0x1p-22f); }
+};
+
+template <> struct atan_scale_traits<float16> {
+    using Compute = float32;
+    // All finite float16 values satisfy 2^-48 <= x^2 + y^2 <= 2^33 in float32.
+    static constexpr bool needs_range_check = false;
+    static inline CUDA_CALLABLE Compute d_min() { return 0.0f; }
+    static inline CUDA_CALLABLE Compute d_max() { return 0.0f; }
+    static inline CUDA_CALLABLE Compute small_adj_thresh() { return 0.0f; }
+};
+
+template <> struct atan_scale_traits<float64> {
+    using Compute = float64;
+    static constexpr bool needs_range_check = true;
+    static inline CUDA_CALLABLE Compute d_min() { return 0x1p-1000; }
+    static inline CUDA_CALLABLE Compute d_max() { return 0x1p+1000; }
+    static inline CUDA_CALLABLE Compute small_adj_thresh() { return 0x1p-60; }
+};
+
+template <typename T> inline CUDA_CALLABLE void adj_atan_impl(T x, T& adj_x, T adj_ret)
+{
+    using Traits = atan_scale_traits<T>;
+    using Compute = typename Traits::Compute;
+    Compute wx = Compute(x);
+    Compute d = wx * wx + Compute(1);
+    if constexpr (Traits::needs_range_check) {
+        if (d > Traits::d_max()) {
+            adj_x += T((Compute(adj_ret) / wx) / wx);
+            return;
+        }
+    }
+    adj_x += T(Compute(adj_ret) / d);
+}
+
+template <typename T> inline CUDA_CALLABLE void adj_atan2_impl(T y, T x, T& adj_y, T& adj_x, T adj_ret)
+{
+    /* Half squared magnitudes can overflow or underflow even when the partials are representable. */
+    using Traits = atan_scale_traits<T>;
+    using Compute = typename Traits::Compute;
+    Compute wx = Compute(x), wy = Compute(y);
+    Compute wr = Compute(adj_ret);
+    Compute d = wx * wx + wy * wy;
+
+    if constexpr (Traits::needs_range_check) {
+        if (d >= Traits::d_min() && d <= Traits::d_max()) {
+            adj_x -= T((wy / d) * wr);
+            adj_y += T((wx / d) * wr);
+            DO_IF_FPCHECK(if (!isfinite(adj_x) || !isfinite(adj_y)) {
+                printf(
+                    "%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x), float(adj_y),
+                    float(adj_x), float(adj_ret)
+                );
+                assert(0);
+            })
+            return;
+        }
+
+        if ((wx == Compute(0) && wy == Compute(0)) || isnan(wx) || isnan(wy)) {
+            DO_IF_FPCHECK(
+                printf(
+                    "%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x), float(adj_y),
+                    float(adj_x), float(adj_ret)
+                );
+                assert(0);
+            )
+            return;
+        }
+
+        Compute dx = Compute(0);
+        Compute dy = Compute(0);
+        if (d > Traits::d_max()) {
+            if (isinf(wx) && isinf(wy)) {
+                Compute nan_val = wx / wy;
+                dx = nan_val;
+                dy = nan_val;
+            } else if (abs(wx) >= abs(wy)) {
+                Compute r = wy / wx;
+                Compute q = Compute(1) + r * r;
+                dy = (wr / wx) / q;
+                dx = -(wy * dy) / wx;
+            } else {
+                Compute r = wx / wy;
+                Compute q = Compute(1) + r * r;
+                dx = -(wr / wy) / q;
+                dy = -(wx * dx) / wy;
+            }
+        } else {
+            if (abs(wx) >= abs(wy)) {
+                Compute r = wy / wx;
+                Compute q = Compute(1) + r * r;
+                Compute xq = wx * q;
+                dy = wr / xq;
+                if (abs(wr) < Traits::small_adj_thresh())
+                    dx = -r * dy;
+                else
+                    dx = -(r * wr) / xq;
+            } else {
+                Compute r = wx / wy;
+                Compute q = Compute(1) + r * r;
+                Compute yq = wy * q;
+                dx = -wr / yq;
+                if (abs(wr) < Traits::small_adj_thresh())
+                    dy = -r * dx;
+                else
+                    dy = (r * wr) / yq;
+            }
+        }
+        adj_x += T(dx);
+        adj_y += T(dy);
+        DO_IF_FPCHECK(if (!isfinite(adj_x) || !isfinite(adj_y)) {
+            printf(
+                "%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x), float(adj_y),
+                float(adj_x), float(adj_ret)
+            );
+            assert(0);
+        })
+        return;
+    }
+
+    DO_IF_FPCHECK(
+        adj_x -= T((wy / d) * wr);
+        adj_y += T((wx / d) * wr);
+        if (!isfinite(adj_x) || !isfinite(adj_y) || d == Compute(0)) {
+            printf(
+                "%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x), float(adj_y),
+                float(adj_x), float(adj_ret)
+            );
+            assert(0);
+        }
+    )
+    DO_IF_NO_FPCHECK(
+        if (d > Compute(0)) {
+            adj_x -= T((wy / d) * wr);
+            adj_y += T((wx / d) * wr);
+        }
+    )
+}
+
 #define DECLARE_ADJOINTS(T)\
 inline CUDA_CALLABLE void adj_log(T a, T& adj_a, T adj_ret)\
 {\
@@ -1814,28 +1958,11 @@ inline CUDA_CALLABLE void adj_tan(T x, T& adj_x, T adj_ret)\
 }\
 inline CUDA_CALLABLE void adj_atan(T x, T& adj_x, T adj_ret)\
 {\
-    using Compute = range_safe_compute_type<T>::type;\
-    Compute wx = Compute(x);\
-    adj_x += T(Compute(adj_ret) / (wx*wx + Compute(1)));\
+    adj_atan_impl(x, adj_x, adj_ret);\
 }\
 inline CUDA_CALLABLE void adj_atan2(T y, T x, T& adj_y, T& adj_x, T adj_ret)\
 {\
-    /* Half squared magnitudes can overflow or underflow even when the partials are representable. */ \
-    using Compute = range_safe_compute_type<T>::type;\
-    Compute wx = Compute(x), wy = Compute(y);\
-    Compute d = wx*wx + wy*wy;\
-    DO_IF_FPCHECK(adj_x -= T(wy/d*Compute(adj_ret));\
-    adj_y += T(wx/d*Compute(adj_ret));\
-    if (!isfinite(adj_x) || !isfinite(adj_y) || d == Compute(0))\
-    {\
-        printf("%s:%d - adj_atan2(%f, %f, %f, %f, %f)\n", __FILE__, __LINE__, float(y), float(x), float(adj_y), float(adj_x), float(adj_ret));\
-        assert(0);\
-    })\
-    DO_IF_NO_FPCHECK(if (d > Compute(0))\
-    {\
-        adj_x -= T((wy/d)*Compute(adj_ret));\
-        adj_y += T((wx/d)*Compute(adj_ret));\
-    })\
+    adj_atan2_impl(y, x, adj_y, adj_x, adj_ret);\
 }\
 inline CUDA_CALLABLE void adj_sin(T x, T& adj_x, T adj_ret)\
 {\

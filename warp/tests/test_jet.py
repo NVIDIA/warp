@@ -1326,6 +1326,232 @@ def test_builtin_keyword_arguments(test, device):
     test.assertTrue(np.all(keyword[[2, 3, 5, 6, 7]] != 0.0), "the derivatives should be nonzero")
 
 
+J2D_2ND = wp.JetSpace2(2, dtype=wp.float64)
+
+
+@wp.kernel(enable_backward=False)
+def atan_extreme_scales_f32_kernel(
+    scales: wp.array[wp.float32],
+    out_atan: wp.array2d[wp.float32],
+    out_atan2: wp.array2d[wp.float32],
+    out_cancel: wp.array2d[wp.float32],
+    out_hess_atan: wp.array[wp.mat22],
+    out_hess_atan2: wp.array[wp.mat22],
+):
+    i = wp.tid()
+    s = scales[i]
+    t1 = J2.variable(wp.float32(0.0), 0)
+    t2 = J2_2ND.variable(wp.float32(0.0), 0)
+    c1 = J2.constant(s)
+    c2 = J2_2ND.constant(s)
+
+    a1 = wp.atan(s * (wp.float32(1.0) + t1))
+    a2 = wp.atan(s * (wp.float32(1.0) + t2))
+    out_atan[i, 0] = a1.grad[0]
+    out_atan[i, 1] = a2.grad[0]
+    out_atan[i, 2] = a2.hess[0, 0]
+
+    b1 = wp.atan2(c1, s * (wp.float32(1.0) + t1))
+    b2 = wp.atan2(c2, s * (wp.float32(1.0) + t2))
+    out_atan2[i, 0] = b1.grad[0]
+    out_atan2[i, 1] = b2.grad[0]
+    out_atan2[i, 2] = b2.hess[0, 0]
+
+    # Constant angle along a radial ray: exact zero gradient and Hessian.
+    r1 = wp.atan2(s * (wp.float32(1.0) + t1), s * (wp.float32(1.0) + t1))
+    r2 = wp.atan2(s * (wp.float32(1.0) + t2), s * (wp.float32(1.0) + t2))
+    out_cancel[i, 0] = r1.grad[0]
+    out_cancel[i, 1] = r2.grad[0]
+    out_cancel[i, 2] = r2.hess[0, 0]
+
+    # Two-variable Hessian symmetry at extreme scales.
+    x2 = J2_2ND.scalar(s * wp.float32(1.3), wp.vec2(s * wp.float32(0.7), s * wp.float32(-0.4)), wp.mat22())
+    y2 = J2_2ND.scalar(s * wp.float32(-0.7), wp.vec2(s * wp.float32(-0.3), s * wp.float32(0.9)), wp.mat22())
+    out_hess_atan[i] = wp.atan(x2).hess
+    out_hess_atan2[i] = wp.atan2(y2, x2).hess
+
+
+@wp.kernel(enable_backward=False)
+def atan2_mixed_and_special_f32_kernel(
+    ys: wp.array[wp.float32],
+    xs: wp.array[wp.float32],
+    gys: wp.array[wp.float32],
+    gxs: wp.array[wp.float32],
+    out1: wp.array[wp.float32],
+    out2: wp.array[wp.float32],
+):
+    i = wp.tid()
+    g_y = wp.vec2(gys[i], wp.float32(0.0))
+    g_x = wp.vec2(gxs[i], wp.float32(0.0))
+    out1[i] = wp.atan2(J2.with_grad(ys[i], g_y), J2.with_grad(xs[i], g_x)).grad[0]
+    out2[i] = wp.atan2(
+        J2_2ND.scalar(ys[i], g_y, wp.mat22()),
+        J2_2ND.scalar(xs[i], g_x, wp.mat22()),
+    ).grad[0]
+
+
+@wp.kernel(enable_backward=False)
+def atan_extreme_scales_f64_kernel(scales: wp.array[wp.float64], out: wp.array2d[wp.float64]):
+    i = wp.tid()
+    s = scales[i]
+    t1 = J2D.variable(wp.float64(0.0), 0)
+    t2 = J2D_2ND.variable(wp.float64(0.0), 0)
+    out[i, 0] = wp.atan(s * (wp.float64(1.0) + t1)).grad[0]
+    out[i, 1] = wp.atan(s * (wp.float64(1.0) + t2)).hess[0, 0]
+    out[i, 2] = wp.atan2(J2D.constant(s), s * (wp.float64(1.0) + t1)).grad[0]
+    out[i, 3] = wp.atan2(J2D_2ND.constant(s), s * (wp.float64(1.0) + t2)).hess[0, 0]
+
+
+@wp.kernel
+def atan_extreme_adjoints_f32_kernel(
+    y: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    out_atan: wp.array[wp.float32],
+    out_atan2: wp.array[wp.float32],
+):
+    i = wp.tid()
+    out_atan[i] = wp.atan(x[i])
+    out_atan2[i] = wp.atan2(y[i], x[i])
+
+
+@wp.kernel
+def atan_extreme_adjoints_f64_kernel(
+    y: wp.array[wp.float64],
+    x: wp.array[wp.float64],
+    out_atan: wp.array[wp.float64],
+    out_atan2: wp.array[wp.float64],
+):
+    i = wp.tid()
+    out_atan[i] = wp.atan(x[i])
+    out_atan2[i] = wp.atan2(y[i], x[i])
+
+
+def test_atan_atan2_extreme_scales(test, device):
+    """Keep atan and atan2 derivatives accurate, symmetric, and cancellation-preserving at extreme scales."""
+    scales_np = np.array([1.0e-40, 1.0e-30, 1.0e-20, 1.0e10, 1.0e20, 1.0e35], dtype=np.float32)
+    n = len(scales_np)
+    out_atan = wp.zeros((n, 3), dtype=wp.float32, device=device)
+    out_atan2 = wp.zeros((n, 3), dtype=wp.float32, device=device)
+    out_cancel = wp.zeros((n, 3), dtype=wp.float32, device=device)
+    out_hess_atan = wp.zeros(n, dtype=wp.mat22, device=device)
+    out_hess_atan2 = wp.zeros(n, dtype=wp.mat22, device=device)
+    wp.launch(
+        atan_extreme_scales_f32_kernel,
+        dim=n,
+        inputs=[wp.array(scales_np, dtype=wp.float32, device=device)],
+        outputs=[out_atan, out_atan2, out_cancel, out_hess_atan, out_hess_atan2],
+        device=device,
+    )
+    atan_res = out_atan.numpy()
+    atan2_res = out_atan2.numpy()
+    cancel_res = out_cancel.numpy()
+    hess_atan = out_hess_atan.numpy()
+    hess_atan2 = out_hess_atan2.numpy()
+
+    np.testing.assert_allclose(atan2_res[:, 0], -0.5, rtol=1.0e-5)
+    np.testing.assert_allclose(atan2_res[:, 1], -0.5, rtol=1.0e-5)
+    np.testing.assert_allclose(atan2_res[:, 2], 0.5, rtol=1.0e-5)
+    np.testing.assert_array_equal(cancel_res, np.zeros_like(cancel_res))
+
+    for i, s in enumerate(scales_np):
+        sd = float(s)
+        exp_g = sd / (1.0 + sd * sd)
+        exp_h = -2.0 * sd * sd * sd / ((1.0 + sd * sd) ** 2)
+        if abs(exp_g) > 1.0e-37:
+            np.testing.assert_allclose(atan_res[i, 0], exp_g, rtol=1.0e-5)
+            np.testing.assert_allclose(atan_res[i, 1], exp_g, rtol=1.0e-5)
+        if abs(exp_h) > 1.0e-37:
+            np.testing.assert_allclose(atan_res[i, 2], exp_h, rtol=1.0e-5)
+        test.assertEqual(hess_atan[i, 0, 1], hess_atan[i, 1, 0])
+        test.assertEqual(hess_atan2[i, 0, 1], hess_atan2[i, 1, 0])
+        # Compare atan2 Hessian to exact float64 computation on the same float32 inputs.
+        xd = float(s * np.float32(1.3))
+        yd = float(s * np.float32(-0.7))
+        gxd = np.array([float(s * np.float32(0.7)), float(s * np.float32(-0.4))])
+        gyd = np.array([float(s * np.float32(-0.3)), float(s * np.float32(0.9))])
+        dd = xd * xd + yd * yd
+        gt = (xd * gyd - yd * gxd) / dd
+        gr = (xd * gxd + yd * gyd) / dd
+        cross = np.outer(gt, gr)
+        np.testing.assert_allclose(hess_atan2[i], -(cross + cross.T), rtol=1.0e-5, atol=1.0e-6)
+
+    # Mixed extreme scales and special values (origin, NaN, Inf).
+    ys = np.array([2.0**-120, 2.0**65, 2.0**-110, 0.0, np.nan, 1.0, np.inf], dtype=np.float32)
+    xs = np.array([2.0**65, 2.0**-120, 2.0**-100, 0.0, 1.0, np.inf, 1.0], dtype=np.float32)
+    gys = np.array([0.0, 2.0**127, 0.0, 1.0, 1.0, 1.0, 1.0], dtype=np.float32)
+    gxs = np.array([2.0**127, 0.0, 2.0**-145, 1.0, 1.0, 1.0, 1.0], dtype=np.float32)
+    expected = np.array([-(2.0**-123), 2.0**-123, -(2.0**-55), 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    out1 = wp.zeros(len(ys), dtype=wp.float32, device=device)
+    out2 = wp.zeros(len(ys), dtype=wp.float32, device=device)
+    wp.launch(
+        atan2_mixed_and_special_f32_kernel,
+        dim=len(ys),
+        inputs=[
+            wp.array(ys, dtype=wp.float32, device=device),
+            wp.array(xs, dtype=wp.float32, device=device),
+            wp.array(gys, dtype=wp.float32, device=device),
+            wp.array(gxs, dtype=wp.float32, device=device),
+        ],
+        outputs=[out1, out2],
+        device=device,
+    )
+    np.testing.assert_allclose(out1.numpy(), expected, rtol=1.0e-5)
+    np.testing.assert_allclose(out2.numpy(), expected, rtol=1.0e-5)
+
+    # Float64 extreme scales (1e-200 and 1e200).
+    scales_64 = np.array([1.0e-200, 1.0e200], dtype=np.float64)
+    out_64 = wp.zeros((2, 4), dtype=wp.float64, device=device)
+    wp.launch(
+        atan_extreme_scales_f64_kernel,
+        dim=2,
+        inputs=[wp.array(scales_64, dtype=wp.float64, device=device)],
+        outputs=[out_64],
+        device=device,
+    )
+    res_64 = out_64.numpy()
+    np.testing.assert_allclose(res_64[1, 0], 1.0e-200, rtol=1.0e-12)
+    np.testing.assert_allclose(res_64[1, 1], -2.0e-200, rtol=1.0e-12)
+    np.testing.assert_allclose(res_64[:, 2], -0.5, rtol=1.0e-12)
+    np.testing.assert_allclose(res_64[:, 3], 0.5, rtol=1.0e-12)
+
+    # Native reverse-mode adjoints in float32 and float64 must agree at extreme scales.
+    y32 = wp.array([1.0e20, 1.0e-30, 2.0**-120], dtype=wp.float32, device=device, requires_grad=True)
+    x32 = wp.array([1.0e20, 1.0e-30, 2.0**65], dtype=wp.float32, device=device, requires_grad=True)
+    o_atan32 = wp.zeros(3, dtype=wp.float32, device=device, requires_grad=True)
+    o_atan2_32 = wp.zeros(3, dtype=wp.float32, device=device, requires_grad=True)
+    tape = wp.Tape()
+    with tape:
+        wp.launch(
+            atan_extreme_adjoints_f32_kernel, dim=3, inputs=[y32, x32], outputs=[o_atan32, o_atan2_32], device=device
+        )
+    tape.backward(
+        grads={
+            o_atan32: wp.array([1.0e20, 0.0, 0.0], dtype=wp.float32, device=device),
+            o_atan2_32: wp.array([1.0, 1.0e-30, 2.0**127], dtype=wp.float32, device=device),
+        }
+    )
+    np.testing.assert_allclose(x32.grad.numpy(), [1.0e-20 - 5.0e-21, -0.5, -(2.0**-123)], rtol=1.0e-5)
+    np.testing.assert_allclose(y32.grad.numpy(), [5.0e-21, 0.5, 2.0**62], rtol=1.0e-5)
+
+    y64 = wp.array([1.0e200, 1.0e-200], dtype=wp.float64, device=device, requires_grad=True)
+    x64 = wp.array([1.0e200, 1.0e-200], dtype=wp.float64, device=device, requires_grad=True)
+    o_atan64 = wp.zeros(2, dtype=wp.float64, device=device, requires_grad=True)
+    o_atan2_64 = wp.zeros(2, dtype=wp.float64, device=device, requires_grad=True)
+    tape64 = wp.Tape()
+    with tape64:
+        wp.launch(
+            atan_extreme_adjoints_f64_kernel, dim=2, inputs=[y64, x64], outputs=[o_atan64, o_atan2_64], device=device
+        )
+    tape64.backward(
+        grads={
+            o_atan64: wp.array([1.0e200, 0.0], dtype=wp.float64, device=device),
+            o_atan2_64: wp.array([1.0e200, 1.0e-200], dtype=wp.float64, device=device),
+        }
+    )
+    np.testing.assert_allclose(x64.grad.numpy(), [-0.5, -0.5], rtol=1.0e-12)
+    np.testing.assert_allclose(y64.grad.numpy(), [0.5, 0.5], rtol=1.0e-12)
+
+
 devices = get_test_devices()
 
 
@@ -1355,6 +1581,7 @@ add_function_test(
 add_function_test(TestJet, "test_jet2_seed", test_jet2_seed, devices=devices)
 add_function_test(TestJet, "test_jet2_vector_spring", test_jet2_vector_spring, devices=devices)
 add_function_test(TestJet, "test_jet2_vector_ops", test_jet2_vector_ops, devices=devices)
+add_function_test(TestJet, "test_atan_atan2_extreme_scales", test_atan_atan2_extreme_scales, devices=devices)
 
 
 if __name__ == "__main__":
