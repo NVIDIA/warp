@@ -13870,13 +13870,13 @@ def capture_begin(
         deterministic_sort_prefix: Whether deterministic atomic updates in this
           capture sort and reduce only a buffer prefix chosen on the device from
           the records each replay emits, instead of the whole record buffer.
-          Replays then cost about as much as the records they emit, with results
-          identical to an eager launch. The prefix choice records conditional
-          nodes, so the resulting graph cannot be a :class:`Graph` branch of
-          :func:`capture_if` or :func:`capture_while`; pass a callable branch
-          instead, which follows the enclosing capture's setting. Requires
-          conditional graph node support; otherwise the whole buffer is sorted.
-          Ignored on CPU devices.
+          This reduces sort, reduction, and reset work when few records are
+          emitted, with results identical to an eager launch. The prefix
+          choice records conditional nodes, so the resulting graph cannot be a
+          :class:`Graph` branch of :func:`capture_if` or :func:`capture_while`;
+          pass a callable branch instead, which follows the enclosing capture's
+          setting. Requires conditional graph node support; otherwise the
+          whole buffer is sorted. Ignored on CPU devices.
     """
     # IMPORTANT: Keep imports out of capture_begin's shared path. Some hosts retain import
     # tracebacks, which can keep large objects in caller frames alive.
