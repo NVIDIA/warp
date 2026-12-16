@@ -1242,6 +1242,9 @@ def get_or_create_counter_target(
 
 
 DETERMINISTIC_SCATTER_MAX_CAPACITY = (1 << 31) - 1
+DETERMINISTIC_SCATTER_MIN_CAPACITY = 1024
+# Each captured sort prefix is this many times longer than the one before it.
+DETERMINISTIC_SORT_PREFIX_GROWTH = 4
 
 
 class _ScalarTypeIds:
@@ -2068,7 +2071,7 @@ def allocate_scatter_buffers(scatter_targets, meta, dim_size, device, max_record
     buffers = []
     for target in scatter_targets:
         records_per_thread = max(meta.scatter_records_per_thread.get(target, 0), max_records)
-        capacity = max(dim_size * records_per_thread, 1024)
+        capacity = max(dim_size * records_per_thread, DETERMINISTIC_SCATTER_MIN_CAPACITY)
         if capacity > DETERMINISTIC_SCATTER_MAX_CAPACITY:
             raise WarpDeterminismError(
                 f"Deterministic mode cannot allocate temporary storage for array {target.target_label!r}. Cause: "
@@ -2226,15 +2229,7 @@ def run_sort_reduce(
         if record_count <= 0:
             continue
 
-        try:
-            scalar_type_id = warp_scalar_type_to_id(target.scalar_dtype)
-        except ValueError as e:
-            raise _internal_error(
-                "applying deterministic atomic updates",
-                f"array {target.target_label!r} uses unsupported value type {target.value_ctype!r}",
-            ) from e
-
-        components = getattr(target.value_dtype, "_length_", 1)
+        scalar_type_id, components = _sort_reduce_value_layout(target)
         workspace_size = runtime.core.wp_deterministic_sort_reduce_workspace_size(
             record_count,
             target.reduce_op,
@@ -2246,22 +2241,148 @@ def run_sort_reduce(
             workspace = warp.empty(shape=(workspace_size,), dtype=warp.uint8, device=device)
         workspaces.append(workspace)
 
-        dest_size_elements = _det_dest_size_elements(dest_arr)
-        runtime.core.wp_deterministic_sort_reduce_device(
-            keys.ptr,
-            values.ptr,
+        _sort_reduce_records(
+            runtime,
+            target,
+            keys,
+            values,
             record_count,
-            dest_arr.ptr,
-            dest_size_elements,
-            target.reduce_op,
-            scalar_type_id,
-            components,
+            dest_arr,
             determinism_mode_id,
-            workspace.ptr,
+            workspace,
             workspace_size,
         )
 
     return workspaces
+
+
+def captured_sort_prefix_sizes(capacity: int) -> list[int]:
+    """Return the record counts a captured sort-reduce can run with, ascending and ending at ``capacity``.
+
+    Sizes grow geometrically from :data:`DETERMINISTIC_SCATTER_MIN_CAPACITY`, so
+    replay sorts fewer than ``DETERMINISTIC_SORT_PREFIX_GROWTH`` times the
+    emitted records (or ``capacity`` if that is smaller).
+    """
+    sizes = []
+    size = DETERMINISTIC_SCATTER_MIN_CAPACITY
+    while size < capacity:
+        sizes.append(size)
+        size *= DETERMINISTIC_SORT_PREFIX_GROWTH
+    sizes.append(capacity)
+    return sizes
+
+
+def run_captured_sort_reduce(runtime, scatter_targets, scatter_buffers, dest_arrays, device, stream, determinism_mode):
+    """Record a post-kernel sort-reduce that replays over the emitted records only.
+
+    Graph capture cannot read the emitted-record counter back, so sorting the
+    whole buffer would make every replay as expensive as the worst case. This
+    records one conditional sort-reduce per size from
+    :func:`captured_sort_prefix_sizes`; on replay, a selection kernel reads the
+    counter on the device and enables only the smallest prefix covering it. The
+    records past the emitted count are the sentinel records written before the
+    kernel, so the result equals an eager launch, which sorts
+    ``min(emitted, capacity)`` records.
+
+    Returns the temporary arrays the captured graph must keep alive.
+    """
+    import warp  # noqa: PLC0415
+    from warp._src.deterministic_prefix import (  # noqa: PLC0415
+        SORT_PREFIX_MAX_COUNT,
+        select_sort_prefix,
+        sort_prefix_sizes_t,
+    )
+
+    retained = []
+    determinism_mode_id = int(determinism_mode)
+
+    for i, target in enumerate(scatter_targets):
+        keys, values, counter, capacity = scatter_buffers[i]
+        dest_arr = dest_arrays[i]
+        if dest_arr is None:
+            continue
+
+        scalar_type_id, components = _sort_reduce_value_layout(target)
+        prefix_sizes = captured_sort_prefix_sizes(capacity)
+        if len(prefix_sizes) > SORT_PREFIX_MAX_COUNT:
+            raise _internal_error(
+                "capturing deterministic atomic updates",
+                f"array {target.target_label!r} needs {len(prefix_sizes)} sort prefixes, "
+                f"more than the {SORT_PREFIX_MAX_COUNT} supported",
+            )
+        workspace_size = max(
+            runtime.core.wp_deterministic_sort_reduce_workspace_size(
+                size,
+                target.reduce_op,
+                scalar_type_id,
+                components,
+                determinism_mode_id,
+            )
+            for size in prefix_sizes
+        )
+        with det_buffer_allocation_scope(device, True):
+            workspace = warp.empty(shape=(workspace_size,), dtype=warp.uint8, device=device)
+            conditions = warp.zeros(shape=(len(prefix_sizes),), dtype=warp.int32, device=device)
+        retained.extend((workspace, conditions))
+
+        padded_sizes = prefix_sizes + [capacity] * (SORT_PREFIX_MAX_COUNT - len(prefix_sizes))
+        warp.launch(
+            select_sort_prefix,
+            dim=len(prefix_sizes),
+            inputs=[counter, capacity, sort_prefix_sizes_t(*padded_sizes)],
+            outputs=[conditions],
+            device=device,
+            stream=stream,
+        )
+        for prefix_index, record_count in enumerate(prefix_sizes):
+            warp.capture_if(
+                conditions[prefix_index : prefix_index + 1],
+                on_true=_sort_reduce_records,
+                stream=stream,
+                runtime=runtime,
+                target=target,
+                keys=keys,
+                values=values,
+                record_count=record_count,
+                dest_arr=dest_arr,
+                determinism_mode_id=determinism_mode_id,
+                workspace=workspace,
+                workspace_size=workspace_size,
+            )
+
+    return retained
+
+
+def _sort_reduce_value_layout(target):
+    """Return the native scalar type id and component count of a scatter target's values."""
+    try:
+        scalar_type_id = warp_scalar_type_to_id(target.scalar_dtype)
+    except ValueError as e:
+        raise _internal_error(
+            "applying deterministic atomic updates",
+            f"array {target.target_label!r} uses unsupported value type {target.value_ctype!r}",
+        ) from e
+    return scalar_type_id, getattr(target.value_dtype, "_length_", 1)
+
+
+def _sort_reduce_records(
+    runtime, target, keys, values, record_count, dest_arr, determinism_mode_id, workspace, workspace_size
+):
+    """Sort the first ``record_count`` scatter records and reduce them into ``dest_arr`` on the current stream."""
+    scalar_type_id, components = _sort_reduce_value_layout(target)
+    runtime.core.wp_deterministic_sort_reduce_device(
+        keys.ptr,
+        values.ptr,
+        record_count,
+        dest_arr.ptr,
+        _det_dest_size_elements(dest_arr),
+        target.reduce_op,
+        scalar_type_id,
+        components,
+        determinism_mode_id,
+        workspace.ptr,
+        workspace_size,
+    )
 
 
 def run_counter_scan(
@@ -3025,7 +3146,6 @@ def launch_deterministic(
         scatter_targets = []
         scatter_buffers = []
         dest_arrays = []
-        record_counts = []
         for scatter_target, scatter_buffer in zip(active_scatter_targets, scatter_bufs, strict=True):
             dest_array = resolve_det_target_array(scatter_target)
             if dest_array is None:
@@ -3040,19 +3160,35 @@ def launch_deterministic(
             scatter_targets.append(scatter_target)
             scatter_buffers.append(scatter_buffer)
             dest_arrays.append(dest_array)
-            record_counts.append(get_scatter_record_count(scatter_buffer, stream_is_capturing=stream_is_capturing))
 
+        # A conditional node needs a Warp-tracked capture; an untracked external
+        # capture, or a driver without conditional nodes, sorts the whole buffer.
         with warp.ScopedStream(stream, sync_enter=False):
-            sort_reduce_workspaces = run_sort_reduce(
-                runtime,
-                scatter_targets,
-                scatter_buffers,
-                dest_arrays,
-                device,
-                determinism_mode,
-                record_counts=record_counts,
-                stream_is_capturing=stream_is_capturing,
-            )
+            if capture_graph is not None and warp.is_conditional_graph_supported():
+                sort_reduce_workspaces = run_captured_sort_reduce(
+                    runtime,
+                    scatter_targets,
+                    scatter_buffers,
+                    dest_arrays,
+                    device,
+                    stream,
+                    determinism_mode,
+                )
+            else:
+                record_counts = [
+                    get_scatter_record_count(scatter_buffer, stream_is_capturing=stream_is_capturing)
+                    for scatter_buffer in scatter_buffers
+                ]
+                sort_reduce_workspaces = run_sort_reduce(
+                    runtime,
+                    scatter_targets,
+                    scatter_buffers,
+                    dest_arrays,
+                    device,
+                    determinism_mode,
+                    record_counts=record_counts,
+                    stream_is_capturing=stream_is_capturing,
+                )
 
     if capture_graph is not None:
         # Captured graphs replay after this function returns, so keep temporary
