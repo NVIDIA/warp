@@ -491,10 +491,11 @@ CUDA graphs:
 There are a few details to know:
 
 * During graph capture, Warp cannot read the scatter record count back to the
-  host without synchronizing.  Captured Pattern 1 launches therefore sort the
-  full fixed-capacity buffer, including unused sentinel records.  This is
-  correct but can be slower than ordinary non-captured launches, which sort
-  only the emitted record prefix.
+  host without synchronizing.  By default, captured Pattern 1 launches sort
+  the full fixed-capacity buffer, including unused sentinel records.  This can
+  be slower than ordinary non-captured launches, which sort only the emitted
+  record prefix.  The optional prefix optimization below reduces this work
+  with a restriction on how the resulting graph can be reused.
 * Graph replay is asynchronous, so overflows and slot-assignment mismatches
   cannot raise an exception.  Validate kernels with direct launches before
   capturing them, and size buffers conservatively with
@@ -513,6 +514,40 @@ There are a few details to know:
   <warp.capture_save>`) is not currently supported for deterministic CUDA
   kernels.  Use ordinary CUDA graph capture or disable deterministic mode for
   APIC-recorded kernels.
+
+Optional prefix sorting
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Pass ``deterministic_sort_prefix=True`` to :class:`wp.ScopedCapture
+<warp.ScopedCapture>` or :func:`wp.capture_begin <warp.capture_begin>` to
+enable prefix sorting for that capture:
+
+.. code:: python
+
+    with wp.ScopedCapture(device="cuda", deterministic_sort_prefix=True) as capture:
+        output.zero_()
+        wp.launch(accumulate, dim=n, inputs=[values, bins], outputs=[output], device="cuda")
+
+    wp.capture_launch(capture.graph)
+
+On devices with CUDA conditional graph support, a device-side selector chooses
+the smallest prepared buffer prefix that contains the emitted records.  The
+prefix sizes start at the smaller of 1,024 and capacity, grow by a factor of
+four, and end at capacity.
+Only the selected prefix is sorted, reduced, and reset for the next replay.
+Zero emitted records skip those operations.  Accumulation arithmetic and
+buffer capacity are unchanged; this option does not reduce workspace allocation
+or change counter/slot-allocation kernels.  Captures without conditional graph
+support retain the full-capacity path.
+
+The optimization records CUDA conditional nodes.  A graph containing these
+nodes cannot be passed as a ``Graph`` branch to :func:`wp.capture_if
+<warp.capture_if>` or as a ``Graph`` body to :func:`wp.capture_while
+<warp.capture_while>`.  Leave ``deterministic_sort_prefix=False`` (the default)
+when capturing a graph for that use.  Alternatively, pass a callable that
+records the deterministic launch inside the outer capture; enable the option
+on that outer capture.  Graphs that already contain explicit conditional nodes
+have the same composition restriction regardless of this option.
 
 Performance
 -----------
