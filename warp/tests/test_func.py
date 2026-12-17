@@ -377,6 +377,33 @@ def test_grad_in_called_func(test, device):
 
 
 @wp.func
+def plus_grad_func(x: float):
+    return x + grad_func(x)
+
+
+@wp.func
+def grad_of_grad_func_caller(x: float):
+    return wp.grad(plus_grad_func)(x)
+
+
+@wp.kernel(enable_backward=False)
+def nested_grad_kernel(x: wp.array[float], y: wp.array[float]):
+    tid = wp.tid()
+    y[tid] = grad_of_grad_func_caller(x[tid])
+
+
+def test_nested_grad(test, device):
+    """wp.grad() of a function that calls a wp.grad() user: its adjoint precedes the caller."""
+    n = 4
+    x = wp.array(np.arange(n, dtype=np.float32), dtype=float, device=device)
+    y = wp.zeros(n, dtype=float, device=device)
+    wp.launch(nested_grad_kernel, dim=n, inputs=[x, y], device=device)
+    # d/dx (x + grad_func(x)): grad_func uses wp.grad(), so calls into it have no reverse part and
+    # only the + x term is differentiated.
+    assert_np_equal(y.numpy(), np.full(n, 1.0, dtype=np.float32), tol=1e-5)
+
+
+@wp.func
 def scaled_by(op: wp.Function, x: float, scale: float):
     return op(x) * scale
 
@@ -987,6 +1014,7 @@ add_kernel_test(
 )
 add_function_test(TestFunc, func=test_grad, name="test_grad", devices=devices)
 add_function_test(TestFunc, func=test_grad_in_called_func, name="test_grad_in_called_func", devices=devices)
+add_function_test(TestFunc, func=test_nested_grad, name="test_nested_grad", devices=devices)
 add_function_test(TestFunc, func=test_grad_in_func_grad, name="test_grad_in_func_grad", devices=devices)
 
 

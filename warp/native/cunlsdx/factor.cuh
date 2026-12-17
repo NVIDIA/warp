@@ -65,8 +65,11 @@ struct Huber {
 struct Cauchy {
   float a;
   __host__ __device__ Weight operator()(float s) const {
-    const float a2 = a * a;
-    return {a2 * log1pf(s / a2), 1.f / sqrtf(1.f + s / a2)};
+    // t = s / a², without forming a² (it overflows for huge scales); for tiny t, ρ = a² log(1 + t)
+    // = s (1 - t/2 + ...) is s to float32 precision (a² log1p(t) would be inf · 0 or 0 there).
+    const float t = (s / a) / a;
+    const float rho = t < 1e-6f ? s : (a * a) * log1pf(t);
+    return {rho, 1.f / sqrtf(1.f + t)};
   }
 };
 
@@ -74,10 +77,9 @@ struct Cauchy {
 struct SoftL1 {
   float a;
   __host__ __device__ Weight operator()(float s) const {
-    const float a2 = a * a;
-    const float root = sqrtf(1.f + s / a2);
+    const float root = sqrtf(1.f + (s / a) / a);
     // 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it)
-    return {2.f * s / (root + 1.f), 1.f / sqrtf(root)};
+    return {2.f * (s / (root + 1.f)), 1.f / sqrtf(root)};  // divide first: 2s may overflow
   }
 };
 

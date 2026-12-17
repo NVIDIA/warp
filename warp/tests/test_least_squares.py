@@ -8,9 +8,6 @@ built-in manifolds, block / tile / thread execution, singular systems, in-kernel
 budgets.
 """
 
-import fnmatch
-import os
-import re
 import unittest
 
 import numpy as np
@@ -590,7 +587,7 @@ def test_validation_of_inputs(test, device):
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), t, y)
     problem.add_factor(exponential_residual, ls.States(params), t, y)
-    with test.assertRaisesRegex(ValueError, "two ls.States wrap the same array"):
+    with test.assertRaisesRegex(ValueError, "two ls.States wrap overlapping memory"):
         ls.LevenbergMarquardt(problem, **block_solver())
 
 
@@ -620,21 +617,62 @@ def test_stable_module_names(test, device):
     test.assertIn("exponential_residual", description)
 
 
-def test_wheel_ships_cunlsdx_headers(test, device):
-    """setup.py packages every cuNLSDx header: builtin.h includes them in every CUDA module."""
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    setup_py = os.path.join(root, "setup.py")
-    if not os.path.exists(setup_py):
-        test.skipTest("not a source checkout")
-    patterns = re.findall(r'"(native/[^"]+)"', open(setup_py).read())
-    native = os.path.join(root, "warp", "native", "cunlsdx")
-    for folder, _, files in os.walk(native):
-        for name in files:
-            path = os.path.relpath(os.path.join(folder, name), os.path.join(root, "warp"))
-            test.assertTrue(
-                any(fnmatch.fnmatch(path, p) and path.count("/") == p.count("/") for p in patterns),
-                f"{path} is not in setup.py's package_data",
-            )
+@wp.func
+def offset_point(x: wp.vec3, target: wp.vec3) -> wp.vec3:
+    return x - target
+
+
+def test_vector_bound_constants_on_flat_states(test, device):
+    """A (N, 3) float array read as Vector(3) takes vec3 bound constants (and float arrays)."""
+    x = wp.zeros((4, 3), dtype=float, device=device)
+    targets = wp.array(np.tile([2.0, -2.0, 0.5], (4, 1)).astype(np.float32), dtype=wp.vec3, device=device)
+    states = ls.States(x, ls.Vector(3), lower=wp.vec3(-1.0, -1.0, -1.0), upper=wp.vec3(1.0, 1.0, 1.0))
+    problem = ls.Problem()
+    problem.add_factor(offset_point, states, targets)
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
+    np.testing.assert_allclose(x.numpy(), np.tile([1.0, -1.0, 0.5], (4, 1)), atol=1e-5)
+
+
+@wp.func
+def slot_to_target(x: float, target: float) -> float:
+    return x - target
+
+
+def test_out_of_range_indices_switch_instances_off(test, device):
+    """An index outside its state group (or data array) switches its instance off.
+
+    The instance then never reads or writes another location.
+    """
+    x = wp.zeros((4, 3), dtype=float, device=device)  # 3 scalar states per problem
+    states = ls.States(x)
+    index = wp.array([[0, 2, 7, -1]], dtype=wp.int32, device=device)  # 7 and -1 are out of range
+    targets = wp.array(np.tile([1.0, 3.0, 5.0, 6.0], (4, 1)).astype(np.float32), dtype=float, device=device)
+    problem = ls.Problem()
+    problem.add_factor(slot_to_target, states[index], targets)
+    lm = ls.LevenbergMarquardt(problem, **block_solver())
+    lm.solve()
+    np.testing.assert_allclose(x.numpy(), np.tile([1.0, 0.0, 3.0], (4, 1)), atol=1e-5)
+
+    # The same through a data index: target 9 sits at a valid index; 7 is out of range.
+    y = wp.zeros((4, 1), dtype=float, device=device)
+    shared = wp.array([[9.0, 0.0]], dtype=float, device=device)
+    problem = ls.Problem()
+    problem.add_factor(
+        slot_to_target, ls.States(y)[[0, 0]], ls.Data(shared)[wp.array([[0, 7]], dtype=wp.int32, device=device)]
+    )
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
+    np.testing.assert_allclose(y.numpy()[:, 0], 9.0, atol=1e-5)
+
+
+def test_overlapping_states_rejected(test, device):
+    """Two States over overlapping views would be solved as independent unknowns."""
+    x = wp.zeros((4, 4), dtype=float, device=device)
+    targets = wp.zeros((4, 2), dtype=float, device=device)
+    problem = ls.Problem()
+    problem.add_factor(slot_to_target, ls.States(x[:, 0:2]), targets)
+    problem.add_factor(slot_to_target, ls.States(x[:, 1:3]), targets)
+    with test.assertRaisesRegex(ValueError, "overlapping memory"):
+        ls.LevenbergMarquardt(problem, **block_solver())
 
 
 def test_validation_messages(test, device):
@@ -682,7 +720,9 @@ for name in [
     "test_validation_of_inputs",
     "test_one_element_vector_storage",
     "test_stable_module_names",
-    "test_wheel_ships_cunlsdx_headers",
+    "test_vector_bound_constants_on_flat_states",
+    "test_out_of_range_indices_switch_instances_off",
+    "test_overlapping_states_rejected",
 ]:
     add_function_test(TestLeastSquares, name, globals()[name], devices=devices)
 

@@ -112,6 +112,11 @@ class AugmentedLagrangian {
         state.penalties[q] = options.initial_penalty;
         state.violations[q] = detail::Infinity();
       });
+      if (Group::Lane() == 0) {
+        // The inner solve restarts too, also when this call's budget is 0 and it never runs: a
+        // later kContinue must not resume the previous solve's damping.
+        state.inner.started = 0;
+      }
       inner_start = Start::kFresh;
     }
     if (start_mode == Start::kContinue && started) {

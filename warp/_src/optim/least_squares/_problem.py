@@ -11,8 +11,9 @@ follows from its Python type:
 * a ``wp.array`` with leading dimension 1: data shared by all problems;
 * a Python number or Warp value: a compile-time constant.
 
-Connectivity is run-time data: ``states[index]`` reads through an int32 index array that the
-user may rewrite between calls without recompiling.
+Connectivity is run-time data: ``states[index]`` reads through an int32 ``(1, K)`` index array,
+shared by the batch, that the user may rewrite between calls without recompiling. An index out of
+range switches its factor instance off.
 """
 
 from __future__ import annotations
@@ -160,14 +161,16 @@ class States:
         states: leading dimension N or 1, on the states' device."""
         if bound is None or isinstance(bound, (int, float)):
             return
-        storage = wp.float32 if self.flat else self.manifold.storage
         if not isinstance(bound, wp.array):
-            if wp_types.types_equal(type(bound), storage):
+            # A constant is one value of the manifold's storage type, also for flat states.
+            if wp_types.types_equal(type(bound), self.manifold.storage):
                 return
             raise TypeError(
-                f"States.__init__: {name} must be a number, a {wp_types.type_repr(storage)} or an array (got "
-                f"{type(bound).__name__}). Fix: pass one of these."
+                f"States.__init__: {name} must be a number, a {wp_types.type_repr(self.manifold.storage)} or an "
+                f"array (got {type(bound).__name__}). Fix: pass one of these."
             )
+        # An array is read like the states: floats for (N, n) float states, else the storage type.
+        storage = wp.float32 if self.flat else self.manifold.storage
         if bound.device != self.array.device:
             raise ValueError(
                 f"States.__init__: {name} is on {bound.device} but the states are on {self.array.device}. "
@@ -190,8 +193,10 @@ class States:
         return self.lower is not None or self.upper is not None
 
     def __getitem__(self, index) -> IndexedStates:
-        """``states[index]``: read through an index array (int32, ``(1, K)`` shared by the batch
-        or ``(N, K)`` per problem). A Python int or list becomes a ``(1, K)`` index array."""
+        """``states[index]``: read through an int32 index array of shape ``(1, K)``, one
+        connectivity shared by the whole batch (per-problem ``(N, K)`` index arrays are not
+        supported yet). A Python int or list becomes a ``(1, K)`` index array. An index outside
+        ``[0, S)`` (S states per problem) switches its factor instance off."""
         if isinstance(index, int):
             index = [index]
         if isinstance(index, (list, tuple)):
@@ -222,6 +227,11 @@ class Data:
 
     def __init__(self, array):
         _check_array(array, "Data.__init__")
+        if array.ndim != 2:
+            raise ValueError(
+                f"Data.__init__: data read through an index has shape (N or 1, M) (got {array.shape}). "
+                "Fix: pass a 2-D array, e.g. points.reshape((1, -1)) for points shared by the batch."
+            )
         self.array = array
 
     def __getitem__(self, index) -> IndexedData:

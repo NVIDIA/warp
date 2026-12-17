@@ -273,10 +273,18 @@ class Generator:
             self._bind(b.constant_name, self.layout.constants[b.constant_name])
             return [f"v{j} = {b.constant_name}"]
         k = "k" if b.per_instance else "0"  # a single index broadcasts to every instance
+        # Index values are run-time data: an index outside its array (or state group) switches the
+        # instance off instead of reading another location (another problem's scratch, for states).
+        off = ["    meta[0] = 0", "    return 0.0"]
         if b.kind == "data":
             if b.index_name:
-                element = f"args.{b.array_name}[{pp}, args.{b.index_name}[0, {k}]]"
-            elif b.per_instance:
+                return [
+                    f"index{j} = args.{b.index_name}[0, {k}]",
+                    f"if index{j} < 0 or index{j} >= args.{b.array_name}.shape[1]:",
+                    *off,
+                    f"v{j} = args.{b.array_name}[{pp}, index{j}]",
+                ]
+            if b.per_instance:
                 element = f"args.{b.array_name}[{pp}, k]"
             else:
                 element = f"args.{b.array_name}[{pp}]"
@@ -289,8 +297,10 @@ class Generator:
             slot = "k"
         else:
             slot = "0"
+        guard = [f"if slot{j} < 0 or slot{j} >= {g.slots}:", *off] if b.index_name else []
         return [
             f"slot{j} = {slot}",
+            *guard,
             f"v{j} = read_{g.name}(x, {g.ambient_offset} + slot{j} * {m.ambient})",
             f"col{j} = {g.tangent_offset} + slot{j} * {m.tangent}",
         ]
@@ -509,7 +519,7 @@ class Generator:
             if g.states.flat:
                 return f"{field}[{pp}, c]"
             element = f"{field}[{pp}, slot]" if bound.ndim == 2 else f"{field}[{pp}]"
-            return element if g.manifold.ambient == 1 else f"{element}[c]"
+            return element if _is_scalar(g.manifold.storage) else f"{element}[c]"
         if isinstance(bound, (int, float)):
             return repr(float(bound))
         name = self._bind(f"{which}_{g.name}_value", bound)

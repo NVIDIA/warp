@@ -118,11 +118,12 @@ def build_layout(problem: Problem, kind: Kind) -> Layout:
     def group_of(states: States) -> StateGroup:
         if id(states) not in groups:
             for g in layout.groups:
-                if g.states.array.ptr == states.array.ptr and g.states.array.device == states.array.device:
+                if _overlap(g.states.array, states.array):
                     raise ValueError(
-                        "Problem: two ls.States wrap the same array, so the minimizer would solve them as "
-                        "independent unknowns. Fix: create one ls.States per array and index it "
-                        "(states[i]) to read a state in several places."
+                        "Problem: two ls.States wrap overlapping memory (the same array, or views of it), so "
+                        "the minimizer would solve them as independent unknowns and write both back. "
+                        "Fix: create one ls.States per array and index it (states[i]) to read a state in "
+                        "several places."
                     )
             first_slot = sum(g.slots for g in layout.groups)
             ambient = sum(g.slots * g.manifold.ambient for g in layout.groups)
@@ -252,6 +253,24 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
             "expected one K). Fix: pass arrays with the same second dimension, or index arrays of one length."
         )
     return bindings, counts.pop() if counts else 1
+
+
+def _extent(array: wp.array) -> tuple[int, int]:
+    """The byte range [first, last) an array's elements occupy."""
+    last = array.ptr + wp_types.type_size_in_bytes(array.dtype)
+    for size, stride in zip(array.shape, array.strides, strict=True):
+        last += max(size - 1, 0) * stride
+    return array.ptr, last
+
+
+def _overlap(a: wp.array, b: wp.array) -> bool:
+    """Whether two arrays on one device share memory (by their byte ranges: interleaved views of
+    one buffer count as overlapping)."""
+    if a.device != b.device:
+        return False
+    a0, a1 = _extent(a)
+    b0, b1 = _extent(b)
+    return a0 < b1 and b0 < a1
 
 
 def _check_device(array: wp.array, layout: Layout, where: str) -> None:

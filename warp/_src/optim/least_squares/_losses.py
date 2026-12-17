@@ -20,16 +20,21 @@ def loss_huber(s: float, a: float) -> wp.vec2:
 
 @wp.func
 def loss_cauchy(s: float, a: float) -> wp.vec2:
-    a2 = a * a
-    return wp.vec2(a2 * wp.log(1.0 + s / a2), 1.0 / wp.sqrt(1.0 + s / a2))
+    # t = s / a² without forming a² (it overflows for huge scales); for tiny t, a² log(1 + t) is s
+    # to float32 precision, and log(1 + t) itself would round to 0.
+    t = (s / a) / a
+    rho = s
+    if t >= 1.0e-6:
+        rho = (a * a) * wp.log(1.0 + t)
+    return wp.vec2(rho, 1.0 / wp.sqrt(1.0 + t))
 
 
 @wp.func
 def loss_soft_l1(s: float, a: float) -> wp.vec2:
-    a2 = a * a
-    root = wp.sqrt(1.0 + s / a2)
-    # 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it)
-    return wp.vec2(2.0 * s / (root + 1.0), 1.0 / wp.sqrt(root))
+    root = wp.sqrt(1.0 + (s / a) / a)
+    # 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it);
+    # divide before doubling, since 2s may overflow
+    return wp.vec2(2.0 * (s / (root + 1.0)), 1.0 / wp.sqrt(root))
 
 
 @wp.func
