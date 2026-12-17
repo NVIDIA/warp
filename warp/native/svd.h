@@ -662,34 +662,33 @@ inline CUDA_CALLABLE void adj_svd3(
 {
     const Type epsilon = _svd_config<Type>::SVD_EPSILON;
 
-    Type sx2 = sigma[0] * sigma[0];
-    Type sy2 = sigma[1] * sigma[1];
-    Type sz2 = sigma[2] * sigma[2];
+    // Split 1 / (s_j^2 - s_i^2) into skew 1 / (s_i + s_j) and symmetric 1 / (s_i - s_j) modes (as in adj_svd2),
+    // preserving exact polar rotation (U V^T) gradients at repeated singular values while accounting for signed sigma[2].
+    mat_t<3, 3, Type> Ut_adj_U = mul(transpose(U), adj_U);
+    mat_t<3, 3, Type> Vt_adj_V = mul(transpose(V), adj_V);
+    mat_t<3, 3, Type> adj_P = mat_t<3, 3, Type>(adj_sigma[0], 0, 0, 0, adj_sigma[1], 0, 0, 0, adj_sigma[2]);
 
-    Type F01 = Type(1) / min(sy2 - sx2, Type(-epsilon));
-    Type F02 = Type(1) / min(sz2 - sx2, Type(-epsilon));
-    Type F12 = Type(1) / min(sz2 - sy2, Type(-epsilon));
+    for (int i = 0; i < 3; ++i) {
+        for (int j = i + 1; j < 3; ++j) {
+            Type half_a_u = Type(0.5) * (Ut_adj_U.data[i][j] - Ut_adj_U.data[j][i]);
+            Type half_a_v = Type(0.5) * (Vt_adj_V.data[i][j] - Vt_adj_V.data[j][i]);
+            Type half_s_sum = Type(0.5) * sigma[i] + Type(0.5) * sigma[j];
+            Type s_diff = sigma[i] - sigma[j];
+            Type s_scale = Type(0.5) * abs(sigma[i]) + Type(0.5) * abs(sigma[j]);
 
-    mat_t<3, 3, Type> F = mat_t<3, 3, Type>(0, F01, F02, -F01, 0, F12, -F02, -F12, 0);
+            Type c_skew = abs(half_s_sum) > Type(epsilon) * s_scale
+                ? Type(0.5) * (half_a_u - half_a_v) / half_s_sum
+                : Type(0);
+            Type c_sym = abs(s_diff) > Type(2) * Type(epsilon) * s_scale
+                ? -(half_a_u + half_a_v) / s_diff
+                : Type(0);
 
-    mat_t<3, 3, Type> adj_sigma_mat = mat_t<3, 3, Type>(adj_sigma[0], 0, 0, 0, adj_sigma[1], 0, 0, 0, adj_sigma[2]);
-    mat_t<3, 3, Type> s_mat = mat_t<3, 3, Type>(sigma[0], 0, 0, 0, sigma[1], 0, 0, 0, sigma[2]);
+            adj_P.data[i][j] = c_skew + c_sym;
+            adj_P.data[j][i] = c_sym - c_skew;
+        }
+    }
 
-    // https://github.com/pytorch/pytorch/blob/d7ddae8e4fe66fa1330317673438d1eb5aa99ca4/torch/csrc/autograd/FunctionsManual.cpp
-    mat_t<3, 3, Type> UT = transpose(U);
-    mat_t<3, 3, Type> VT = transpose(V);
-
-    mat_t<3, 3, Type> sigma_term = mul(U, mul(adj_sigma_mat, VT));
-
-    mat_t<3, 3, Type> skew_u = cw_mul(F, mul(UT, adj_U) - mul(transpose(adj_U), U));
-    mat_t<3, 3, Type> block_u = mul(skew_u, s_mat);
-    mat_t<3, 3, Type> u_term = mul(mul(U, block_u), VT);
-
-    mat_t<3, 3, Type> skew_v = cw_mul(F, mul(VT, adj_V) - mul(transpose(adj_V), V));
-    mat_t<3, 3, Type> block_v = mul(skew_v, VT);
-    mat_t<3, 3, Type> v_term = mul(U, mul(s_mat, block_v));
-
-    adj_A = adj_A + (u_term + v_term + sigma_term);
+    adj_A = adj_A + mul(U, mul(adj_P, transpose(V)));
 }
 
 template <typename Type>

@@ -957,60 +957,44 @@ inline CUDA_CALLABLE void adj_quat_to_axis_angle(
     const Type& adj_angle
 )
 {
-    Type l = length(vec_t<3, Type>(q.x, q.y, q.z));
+    using Compute = typename range_safe_compute_type<Type>::type;
+    vec_t<3, Compute> v(Compute(q.x), Compute(q.y), Compute(q.z));
+    Compute qw = Compute(q.w);
+    Compute l = length(v);
+    Compute flip = qw < Compute(0) ? Compute(-1) : Compute(1);
 
-    Type ax_qx = Type(0);
-    Type ax_qy = Type(0);
-    Type ax_qz = Type(0);
-    Type ay_qx = Type(0);
-    Type ay_qy = Type(0);
-    Type ay_qz = Type(0);
-    Type az_qx = Type(0);
-    Type az_qy = Type(0);
-    Type az_qz = Type(0);
+    vec_t<3, Compute> adj_v(Compute(0));
+    Compute t_qx = Compute(0);
+    Compute t_qy = Compute(0);
+    Compute t_qz = Compute(0);
+    Compute t_qw = Compute(0);
 
-    Type t_qx = Type(0);
-    Type t_qy = Type(0);
-    Type t_qz = Type(0);
-    Type t_qw = Type(0);
+    if (l > Compute(kEps)) {
+        Compute l_inv = Compute(1) / l;
+        vec_t<3, Compute> u = v * l_inv;
+        vec_t<3, Compute> wide_adj_axis(adj_axis);
+        adj_v = (wide_adj_axis - u * dot(u, wide_adj_axis)) * (flip * l_inv);
 
-    Type flip = q.w < Type(0) ? -1.0 : 1.0;
-
-    if (l > Type(0)) {
-        Type l_sq = l * l;
-        Type l_inv = Type(1) / l;
-        Type l_inv_sq = l_inv * l_inv;
-        Type l_inv_cu = l_inv_sq * l_inv;
-
-        Type C = flip * l_inv_cu;
-        ax_qx = C * (q.y * q.y + q.z * q.z);
-        ax_qy = -C * q.x * q.y;
-        ax_qz = -C * q.x * q.z;
-        ay_qx = -C * q.y * q.x;
-        ay_qy = C * (q.x * q.x + q.z * q.z);
-        ay_qz = -C * q.y * q.z;
-        az_qx = -C * q.z * q.x;
-        az_qy = -C * q.z * q.y;
-        az_qz = C * (q.x * q.x + q.y * q.y);
-
-        Type D = Type(2) * flip / (l_sq + q.w * q.w);
-        t_qx = D * l_inv * q.x * q.w;
-        t_qy = D * l_inv * q.y * q.w;
-        t_qz = D * l_inv * q.z * q.w;
+        Compute D = Compute(2) * flip / (l * l + qw * qw);
+        t_qx = D * u[0] * qw;
+        t_qy = D * u[1] * qw;
+        t_qz = D * u[2] * qw;
         t_qw = -D * l;
     } else {
-        if (abs(q.w) > Type(kEps)) {
-            Type t_qx = Type(2) / (sqrt(Type(3)) * abs(q.w));
-            Type t_qy = Type(2) / (sqrt(Type(3)) * abs(q.w));
-            Type t_qz = Type(2) / (sqrt(Type(3)) * abs(q.w));
+        if (abs(qw) > Compute(kEps)) {
+            Compute c = Compute(2) / (sqrt(Compute(3)) * abs(qw));
+            t_qx = c;
+            t_qy = c;
+            t_qz = c;
         }
         // o/w we have a null quat_t which cannot backpropagate
     }
 
-    adj_q.x += ax_qx * adj_axis[0] + ay_qx * adj_axis[1] + az_qx * adj_axis[2] + t_qx * adj_angle;
-    adj_q.y += ax_qy * adj_axis[0] + ay_qy * adj_axis[1] + az_qy * adj_axis[2] + t_qy * adj_angle;
-    adj_q.z += ax_qz * adj_axis[0] + ay_qz * adj_axis[1] + az_qz * adj_axis[2] + t_qz * adj_angle;
-    adj_q.w += t_qw * adj_angle;
+    Compute wide_adj_angle = Compute(adj_angle);
+    adj_q.x += Type(adj_v[0] + t_qx * wide_adj_angle);
+    adj_q.y += Type(adj_v[1] + t_qy * wide_adj_angle);
+    adj_q.z += Type(adj_v[2] + t_qz * wide_adj_angle);
+    adj_q.w += Type(t_qw * wide_adj_angle);
 }
 
 template <typename Type>
@@ -1312,160 +1296,57 @@ inline CUDA_CALLABLE void adj_quat_slerp(
     const quat_t<Type>& adj_ret
 )
 {
-    vec_t<3, Type> axis;
-    Type angle;
+    using Compute = typename range_safe_compute_type<Type>::type;
     quat_t<Type> q0_inv = quat_inverse(q0);
     quat_t<Type> q_inc = mul(q0_inv, q1);
-    quat_to_axis_angle(q_inc, axis, angle);
-    quat_t<Type> qt = quat_from_axis_angle(axis, angle * t);
-    angle = angle * 0.5;
 
-    // adj_t
-    adj_t += dot(mul(ret, quat_t<Type>(angle * axis[0], angle * axis[1], angle * axis[2], Type(0))), adj_ret);
+    vec_t<3, Compute> v(Compute(q_inc.x), Compute(q_inc.y), Compute(q_inc.z));
+    Compute w = Compute(q_inc.w);
+    Compute wt = Compute(t);
+    Compute l = length(v);
+    Compute abs_w = abs(w);
+    Compute flip = w < Compute(0) ? Compute(-1) : Compute(1);
+    Compute half_angle = atan2(l, abs_w);
+    Compute cs = cos(wt * half_angle);
+    Compute sn = sin(wt * half_angle);
 
-    // adj_q0
-    quat_t<Type> q_inc_x_q0;
-    quat_t<Type> q_inc_y_q0;
-    quat_t<Type> q_inc_z_q0;
-    quat_t<Type> q_inc_w_q0;
+    vec_t<3, Compute> v_hat(Compute(0));
+    vec_t<3, Compute> axis(Compute(0));
+    if (l > Compute(kEps)) {
+        v_hat = v / l;
+        axis = v_hat * flip;
+    }
+    quat_t<Type> qt(Type(axis[0] * sn), Type(axis[1] * sn), Type(axis[2] * sn), Type(cs));
 
-    quat_t<Type> q_inc_x_q1;
-    quat_t<Type> q_inc_y_q1;
-    quat_t<Type> q_inc_z_q1;
-    quat_t<Type> q_inc_w_q1;
+    quat_t<Type> adj_qt(Type(0), Type(0), Type(0), Type(0));
+    adj_mul(q0, qt, adj_q0, adj_qt, adj_ret);
 
-    adj_mul(q0_inv, q1, q_inc_x_q0, q_inc_x_q1, quat_t<Type>(1.f, Type(0), Type(0), Type(0)));
-    adj_mul(q0_inv, q1, q_inc_y_q0, q_inc_y_q1, quat_t<Type>(Type(0), 1.f, Type(0), Type(0)));
-    adj_mul(q0_inv, q1, q_inc_z_q0, q_inc_z_q1, quat_t<Type>(Type(0), Type(0), 1.f, Type(0)));
-    adj_mul(q0_inv, q1, q_inc_w_q0, q_inc_w_q1, quat_t<Type>(Type(0), Type(0), Type(0), 1.f));
+    vec_t<3, Compute> adj_u(Compute(adj_qt.x), Compute(adj_qt.y), Compute(adj_qt.z));
+    Compute adj_c = Compute(adj_qt.w);
 
-    quat_t<Type> a_x_q_inc;
-    quat_t<Type> a_y_q_inc;
-    quat_t<Type> a_z_q_inc;
-    quat_t<Type> t_q_inc;
+    adj_t += Type(half_angle * (cs * dot(axis, adj_u) - sn * adj_c));
 
-    adj_quat_to_axis_angle(q_inc, axis, angle, a_x_q_inc, vec_t<3, Type>(1.f, Type(0), Type(0)), Type(0));
-    adj_quat_to_axis_angle(q_inc, axis, angle, a_y_q_inc, vec_t<3, Type>(Type(0), 1.f, Type(0)), Type(0));
-    adj_quat_to_axis_angle(q_inc, axis, angle, a_z_q_inc, vec_t<3, Type>(Type(0), Type(0), 1.f), Type(0));
-    adj_quat_to_axis_angle(q_inc, axis, angle, t_q_inc, vec_t<3, Type>(Type(0), Type(0), Type(0)), Type(1));
+    quat_t<Type> adj_q_inc(Type(0), Type(0), Type(0), Type(0));
+    if (l > Compute(kEps)) {
+        Compute inv_l = Compute(1) / l;
+        Compute inv_r_sq = Compute(1) / (l * l + w * w);
+        Compute radial = flip * dot(adj_u, v_hat) * (wt * cs * abs_w * inv_r_sq - sn * inv_l)
+            - adj_c * (wt * sn * abs_w * inv_r_sq);
+        vec_t<3, Compute> adj_v = adj_u * (flip * sn * inv_l) + v_hat * radial;
+        Compute adj_w = -(wt * cs * inv_r_sq) * dot(adj_u, v) + adj_c * (flip * wt * sn * l * inv_r_sq);
+        adj_q_inc = quat_t<Type>(Type(adj_v[0]), Type(adj_v[1]), Type(adj_v[2]), Type(adj_w));
+    } else if (abs_w > Compute(kEps)) {
+        // Smooth removable-singularity limit of sin(t * atan2(l, |w|)) / l -> t / w as l -> 0.
+        Compute inv_w = Compute(1) / w;
+        Compute inv_w_sq = inv_w * inv_w;
+        vec_t<3, Compute> adj_v = adj_u * (wt * inv_w) - v * (adj_c * wt * wt * inv_w_sq);
+        Compute adj_w = -(wt * inv_w_sq) * dot(adj_u, v);
+        adj_q_inc = quat_t<Type>(Type(adj_v[0]), Type(adj_v[1]), Type(adj_v[2]), Type(adj_w));
+    }
 
-    Type cs = cos(angle * t);
-    Type sn = sin(angle * t);
-
-    quat_t<Type> q_inc_q0_x = quat_t<Type>(-q_inc_x_q0.x, -q_inc_y_q0.x, -q_inc_z_q0.x, -q_inc_w_q0.x);
-    quat_t<Type> q_inc_q0_y = quat_t<Type>(-q_inc_x_q0.y, -q_inc_y_q0.y, -q_inc_z_q0.y, -q_inc_w_q0.y);
-    quat_t<Type> q_inc_q0_z = quat_t<Type>(-q_inc_x_q0.z, -q_inc_y_q0.z, -q_inc_z_q0.z, -q_inc_w_q0.z);
-    quat_t<Type> q_inc_q0_w = quat_t<Type>(q_inc_x_q0.w, q_inc_y_q0.w, q_inc_z_q0.w, q_inc_w_q0.w);
-
-    Type a_x_q0_x = dot(a_x_q_inc, q_inc_q0_x);
-    Type a_x_q0_y = dot(a_x_q_inc, q_inc_q0_y);
-    Type a_x_q0_z = dot(a_x_q_inc, q_inc_q0_z);
-    Type a_x_q0_w = dot(a_x_q_inc, q_inc_q0_w);
-    Type a_y_q0_x = dot(a_y_q_inc, q_inc_q0_x);
-    Type a_y_q0_y = dot(a_y_q_inc, q_inc_q0_y);
-    Type a_y_q0_z = dot(a_y_q_inc, q_inc_q0_z);
-    Type a_y_q0_w = dot(a_y_q_inc, q_inc_q0_w);
-    Type a_z_q0_x = dot(a_z_q_inc, q_inc_q0_x);
-    Type a_z_q0_y = dot(a_z_q_inc, q_inc_q0_y);
-    Type a_z_q0_z = dot(a_z_q_inc, q_inc_q0_z);
-    Type a_z_q0_w = dot(a_z_q_inc, q_inc_q0_w);
-    Type t_q0_x = dot(t_q_inc, q_inc_q0_x);
-    Type t_q0_y = dot(t_q_inc, q_inc_q0_y);
-    Type t_q0_z = dot(t_q_inc, q_inc_q0_z);
-    Type t_q0_w = dot(t_q_inc, q_inc_q0_w);
-
-    quat_t<Type> q_s_q0_x = mul(quat_t<Type>(1.f, Type(0), Type(0), Type(0)), qt)
-        + mul(q0,
-              quat_t<Type>(
-                  0.5 * t * axis[0] * t_q0_x * cs + a_x_q0_x * sn, 0.5 * t * axis[1] * t_q0_x * cs + a_y_q0_x * sn,
-                  0.5 * t * axis[2] * t_q0_x * cs + a_z_q0_x * sn, -0.5 * t * t_q0_x * sn
-              ));
-
-    quat_t<Type> q_s_q0_y = mul(quat_t<Type>(Type(0), 1.f, Type(0), Type(0)), qt)
-        + mul(q0,
-              quat_t<Type>(
-                  0.5 * t * axis[0] * t_q0_y * cs + a_x_q0_y * sn, 0.5 * t * axis[1] * t_q0_y * cs + a_y_q0_y * sn,
-                  0.5 * t * axis[2] * t_q0_y * cs + a_z_q0_y * sn, -0.5 * t * t_q0_y * sn
-              ));
-
-    quat_t<Type> q_s_q0_z = mul(quat_t<Type>(Type(0), Type(0), 1.f, Type(0)), qt)
-        + mul(q0,
-              quat_t<Type>(
-                  0.5 * t * axis[0] * t_q0_z * cs + a_x_q0_z * sn, 0.5 * t * axis[1] * t_q0_z * cs + a_y_q0_z * sn,
-                  0.5 * t * axis[2] * t_q0_z * cs + a_z_q0_z * sn, -0.5 * t * t_q0_z * sn
-              ));
-
-    quat_t<Type> q_s_q0_w = mul(quat_t<Type>(Type(0), Type(0), Type(0), 1.f), qt)
-        + mul(q0,
-              quat_t<Type>(
-                  0.5 * t * axis[0] * t_q0_w * cs + a_x_q0_w * sn, 0.5 * t * axis[1] * t_q0_w * cs + a_y_q0_w * sn,
-                  0.5 * t * axis[2] * t_q0_w * cs + a_z_q0_w * sn, -0.5 * t * t_q0_w * sn
-              ));
-
-    adj_q0.x += dot(q_s_q0_x, adj_ret);
-    adj_q0.y += dot(q_s_q0_y, adj_ret);
-    adj_q0.z += dot(q_s_q0_z, adj_ret);
-    adj_q0.w += dot(q_s_q0_w, adj_ret);
-
-    // adj_q1
-    quat_t<Type> q_inc_q1_x = quat_t<Type>(q_inc_x_q1.x, q_inc_y_q1.x, q_inc_z_q1.x, q_inc_w_q1.x);
-    quat_t<Type> q_inc_q1_y = quat_t<Type>(q_inc_x_q1.y, q_inc_y_q1.y, q_inc_z_q1.y, q_inc_w_q1.y);
-    quat_t<Type> q_inc_q1_z = quat_t<Type>(q_inc_x_q1.z, q_inc_y_q1.z, q_inc_z_q1.z, q_inc_w_q1.z);
-    quat_t<Type> q_inc_q1_w = quat_t<Type>(q_inc_x_q1.w, q_inc_y_q1.w, q_inc_z_q1.w, q_inc_w_q1.w);
-
-    Type a_x_q1_x = dot(a_x_q_inc, q_inc_q1_x);
-    Type a_x_q1_y = dot(a_x_q_inc, q_inc_q1_y);
-    Type a_x_q1_z = dot(a_x_q_inc, q_inc_q1_z);
-    Type a_x_q1_w = dot(a_x_q_inc, q_inc_q1_w);
-    Type a_y_q1_x = dot(a_y_q_inc, q_inc_q1_x);
-    Type a_y_q1_y = dot(a_y_q_inc, q_inc_q1_y);
-    Type a_y_q1_z = dot(a_y_q_inc, q_inc_q1_z);
-    Type a_y_q1_w = dot(a_y_q_inc, q_inc_q1_w);
-    Type a_z_q1_x = dot(a_z_q_inc, q_inc_q1_x);
-    Type a_z_q1_y = dot(a_z_q_inc, q_inc_q1_y);
-    Type a_z_q1_z = dot(a_z_q_inc, q_inc_q1_z);
-    Type a_z_q1_w = dot(a_z_q_inc, q_inc_q1_w);
-    Type t_q1_x = dot(t_q_inc, q_inc_q1_x);
-    Type t_q1_y = dot(t_q_inc, q_inc_q1_y);
-    Type t_q1_z = dot(t_q_inc, q_inc_q1_z);
-    Type t_q1_w = dot(t_q_inc, q_inc_q1_w);
-
-    quat_t<Type> q_s_q1_x = mul(
-        q0,
-        quat_t<Type>(
-            0.5 * t * axis[0] * t_q1_x * cs + a_x_q1_x * sn, 0.5 * t * axis[1] * t_q1_x * cs + a_y_q1_x * sn,
-            0.5 * t * axis[2] * t_q1_x * cs + a_z_q1_x * sn, -0.5 * t * t_q1_x * sn
-        )
-    );
-
-    quat_t<Type> q_s_q1_y = mul(
-        q0,
-        quat_t<Type>(
-            0.5 * t * axis[0] * t_q1_y * cs + a_x_q1_y * sn, 0.5 * t * axis[1] * t_q1_y * cs + a_y_q1_y * sn,
-            0.5 * t * axis[2] * t_q1_y * cs + a_z_q1_y * sn, -0.5 * t * t_q1_y * sn
-        )
-    );
-
-    quat_t<Type> q_s_q1_z = mul(
-        q0,
-        quat_t<Type>(
-            0.5 * t * axis[0] * t_q1_z * cs + a_x_q1_z * sn, 0.5 * t * axis[1] * t_q1_z * cs + a_y_q1_z * sn,
-            0.5 * t * axis[2] * t_q1_z * cs + a_z_q1_z * sn, -0.5 * t * t_q1_z * sn
-        )
-    );
-
-    quat_t<Type> q_s_q1_w = mul(
-        q0,
-        quat_t<Type>(
-            0.5 * t * axis[0] * t_q1_w * cs + a_x_q1_w * sn, 0.5 * t * axis[1] * t_q1_w * cs + a_y_q1_w * sn,
-            0.5 * t * axis[2] * t_q1_w * cs + a_z_q1_w * sn, -0.5 * t * t_q1_w * sn
-        )
-    );
-
-    adj_q1.x += dot(q_s_q1_x, adj_ret);
-    adj_q1.y += dot(q_s_q1_y, adj_ret);
-    adj_q1.z += dot(q_s_q1_z, adj_ret);
-    adj_q1.w += dot(q_s_q1_w, adj_ret);
+    quat_t<Type> adj_q0_inv(Type(0), Type(0), Type(0), Type(0));
+    adj_mul(q0_inv, q1, adj_q0_inv, adj_q1, adj_q_inc);
+    adj_quat_inverse(q0, adj_q0, adj_q0_inv);
 }
 
 template <typename Type>
