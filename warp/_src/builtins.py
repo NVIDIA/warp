@@ -6799,27 +6799,28 @@ def tile_value_func(arg_types, arg_values):
 
 def tile_dispatch_func(arg_types: Mapping[str, type], return_type: Any, arg_values: Mapping[str, Var]):
     x = arg_values["x"]
+    x_type = strip_reference(x.type)
     preserve_type = get_arg_value(arg_values["preserve_type"])
 
     if preserve_type:
-        dtype = x.type
+        dtype = x_type
         return ((x,), (dtype,))
 
     else:
-        if type_is_vector(x.type):
-            dtype = x.type._wp_scalar_type_
-            length = x.type._shape_[0]
+        if type_is_vector(x_type):
+            dtype = x_type._wp_scalar_type_
+            length = x_type._shape_[0]
             return ((x,), (dtype, length))
-        elif type_is_quaternion(x.type):
-            dtype = x.type._wp_scalar_type_
+        elif type_is_quaternion(x_type):
+            dtype = x_type._wp_scalar_type_
             return ((x,), (dtype, 4))
-        elif type_is_matrix(x.type):
-            dtype = x.type._wp_scalar_type_
-            rows = x.type._shape_[0]
-            cols = x.type._shape_[1]
+        elif type_is_matrix(x_type):
+            dtype = x_type._wp_scalar_type_
+            rows = x_type._shape_[0]
+            cols = x_type._shape_[1]
             return ((x,), (rows, cols, dtype))
         else:
-            dtype = x.type
+            dtype = x_type
             return ((x,), (dtype,))
 
 

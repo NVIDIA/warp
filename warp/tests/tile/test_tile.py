@@ -2984,6 +2984,75 @@ def test_tile_scalar_div_tile_vec(test, device):
 devices = get_test_devices()
 
 
+@wp.struct
+class TileConstructorParams:
+    scalar: float
+    vector: wp.vec3
+    matrix: wp.mat22
+
+
+@wp.kernel
+def tile_reference_constructor_kernel(
+    scalars: wp.array[float],
+    vectors: wp.array[wp.vec3],
+    matrices: wp.array[wp.mat22],
+    params: TileConstructorParams,
+    scalar_output: wp.array2d[float],
+    vector_output: wp.array2d[wp.vec3],
+    matrix_output: wp.array2d[wp.mat22],
+):
+    i = wp.tid()
+    scalar_output[0, i] = wp.untile(wp.tile(scalars[i]))
+    scalar_output[1, i] = wp.untile(wp.tile(params.scalar))
+    scalar_output[2, i] = wp.untile(wp.tile(scalars[i], preserve_type=True))
+    scalar_output[3, i] = wp.untile(wp.tile(params.scalar, preserve_type=True))
+    vector_output[0, i] = wp.untile(wp.tile(vectors[i]))
+    vector_output[1, i] = wp.untile(wp.tile(params.vector))
+    vector_output[2, i] = wp.untile(wp.tile(vectors[i], preserve_type=True))
+    vector_output[3, i] = wp.untile(wp.tile(params.vector, preserve_type=True))
+    matrix_output[0, i] = wp.untile(wp.tile(matrices[i]))
+    matrix_output[1, i] = wp.untile(wp.tile(params.matrix))
+    matrix_output[2, i] = wp.untile(wp.tile(matrices[i], preserve_type=True))
+    matrix_output[3, i] = wp.untile(wp.tile(params.matrix, preserve_type=True))
+
+
+def test_tile_reference_constructor(test, device):
+    scalar_values = np.arange(TILE_DIM, dtype=np.float32)
+    vector_values = np.stack((scalar_values, scalar_values + 1, scalar_values + 2), axis=-1)
+    matrix_values = np.stack((scalar_values, scalar_values + 1, scalar_values + 2, scalar_values + 3), axis=-1)
+    matrix_values = matrix_values.reshape(TILE_DIM, 2, 2)
+    scalars = wp.array(scalar_values, device=device)
+    vectors = wp.array(vector_values, dtype=wp.vec3, device=device)
+    matrices = wp.array(matrix_values, dtype=wp.mat22, device=device)
+    params = TileConstructorParams()
+    params.scalar = 3.5
+    params.vector = wp.vec3(4.0, 5.0, 6.0)
+    params.matrix = wp.mat22(7.0, 8.0, 9.0, 10.0)
+    scalar_output = wp.empty((4, TILE_DIM), dtype=float, device=device)
+    vector_output = wp.empty((4, TILE_DIM), dtype=wp.vec3, device=device)
+    matrix_output = wp.empty((4, TILE_DIM), dtype=wp.mat22, device=device)
+    wp.launch(
+        tile_reference_constructor_kernel,
+        dim=TILE_DIM,
+        inputs=[scalars, vectors, matrices, params],
+        outputs=[scalar_output, vector_output, matrix_output],
+        block_dim=TILE_DIM,
+        device=device,
+    )
+    field_scalars = np.full(TILE_DIM, params.scalar, dtype=np.float32)
+    field_vectors = np.tile(np.array(params.vector), (TILE_DIM, 1))
+    field_matrices = np.tile(np.array(params.matrix).reshape(2, 2), (TILE_DIM, 1, 1))
+    np.testing.assert_array_equal(
+        scalar_output.numpy(), np.stack((scalar_values, field_scalars, scalar_values, field_scalars))
+    )
+    np.testing.assert_array_equal(
+        vector_output.numpy(), np.stack((vector_values, field_vectors, vector_values, field_vectors))
+    )
+    np.testing.assert_array_equal(
+        matrix_output.numpy(), np.stack((matrix_values, field_matrices, matrix_values, field_matrices))
+    )
+
+
 class TestTile(unittest.TestCase):
     pass
 
@@ -3155,6 +3224,7 @@ cpu_block_equivalence_tests = (
     ("test_tile_vec_mul_tile_scalar", test_tile_vec_mul_tile_scalar),
     ("test_tile_div_elementwise", test_tile_div_elementwise),
     ("test_tile_scalar_div_tile_vec", test_tile_scalar_div_tile_vec),
+    ("test_tile_reference_constructor", test_tile_reference_constructor),
 )
 for name, func in cpu_block_equivalence_tests:
     add_function_test(
@@ -3164,6 +3234,9 @@ for name, func in cpu_block_equivalence_tests:
         devices=get_cpu_test_devices(),
         enable_cpu_blocks=True,
     )
+
+
+add_function_test(TestTile, "test_tile_reference_constructor", test_tile_reference_constructor, devices=devices)
 
 
 if __name__ == "__main__":
