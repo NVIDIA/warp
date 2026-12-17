@@ -549,6 +549,12 @@ records the deterministic launch inside the outer capture; enable the option
 on that outer capture.  Graphs that already contain explicit conditional nodes
 have the same composition restriction regardless of this option.
 
+The option also requires Warp to own the CUDA capture lifecycle. Combining
+``external=True`` with ``deterministic_sort_prefix=True`` raises ``ValueError``
+before Warp registers or modifies the external capture. Leave the option at
+its default when another library owns the capture; deterministic updates then
+sort the whole record buffer.
+
 Performance
 -----------
 
