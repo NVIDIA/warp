@@ -23,6 +23,7 @@ The source is registered with :mod:`linecache`, so Warp reads and hashes it like
 from __future__ import annotations
 
 import hashlib
+import inspect
 import linecache
 import sys
 import types
@@ -33,8 +34,49 @@ from warp._src import types as wp_types
 
 from . import _losses
 from ._layout import Binding, Layout, StateGroup, TermLayout
+from ._manifolds import Manifold
 from ._native import OPTIONS_STRUCT, Kind, Result, minimize_builtin
 from ._problem import Autodiff, Numeric
+
+
+def _is_scalar(storage) -> bool:
+    """A float state (read and written as a float), as opposed to a one-element vector."""
+    return storage in (float, wp.float32)
+
+
+def _stable(value) -> str:
+    """A description of a configuration key that is the same in every run: functions by module,
+    name and source, manifolds by their parts (repr() and id() hold addresses)."""
+    if isinstance(value, tuple):
+        return "(" + ", ".join(_stable(v) for v in value) + ")"
+    if isinstance(value, wp._src.context.Function):
+        try:
+            source = inspect.getsource(value.func)
+        except (OSError, TypeError):
+            source = ""
+        digest = hashlib.sha1(source.encode()).hexdigest()[:12]
+        return f"{value.func.__module__}.{value.func.__qualname__}:{digest}"
+    if isinstance(value, Manifold):
+        return (
+            f"Manifold({value.name}, {wp_types.type_repr(value.storage)}, {value.tangent}, "
+            f"{_stable(value.plus)}, {value.euclidean})"
+        )
+    return repr(value)
+
+
+# Module name -> configuration key, so two different keys with one stable name stay apart.
+_module_names: dict = {}
+
+
+def _module_digest(key: tuple) -> str:
+    """The generated module's name: stable across runs (Warp's disk cache then finds its
+    compiled code), and unique within this process."""
+    base = hashlib.sha1(_stable(key).encode()).hexdigest()[:12]
+    digest, suffix = base, 1
+    while _module_names.setdefault(digest, key) != key:
+        suffix += 1
+        digest = f"{base}_{suffix}"
+    return digest
 
 
 class _Source:
@@ -59,7 +101,7 @@ class Generator:
         self.tile_dim = tile_dim  # threads per problem (1: one per thread)
         self.problems_per_block = problems_per_block  # > 1: tile execution
         self.n = layout.sizes.tangent
-        self.digest = hashlib.sha1(repr(key).encode()).hexdigest()[:12]
+        self.digest = _module_digest(key)
         self.namespace: dict = {
             "wp": wp,
             "Result": Result,
@@ -137,7 +179,7 @@ class Generator:
         self._bind(f"plus_{g.name}", m.plus)
         src("@wp.func")
         src(f"def read_{g.name}(x: wp.array(dtype=float), o: int) -> {storage}:")
-        if m.ambient == 1:
+        if _is_scalar(m.storage):
             src("return x[o]", 1)
         elif wp_types.type_is_transformation(m.storage):
             src(
@@ -154,7 +196,7 @@ class Generator:
         src()
         src("@wp.func")
         src(f"def write_{g.name}(x: wp.array(dtype=float), o: int, v: {storage}):")
-        if m.ambient == 1:
+        if _is_scalar(m.storage):
             src("x[o] = v", 1)
         elif wp_types.type_is_transformation(m.storage):
             src("p = wp.transform_get_translation(v)", 1)
@@ -340,14 +382,16 @@ class Generator:
             for j in states:
                 g = groups[j]
                 tangent = self._type_name(f"{g.name}_tangent", g.manifold.tangent_type)
+                # One step variable per state input: Warp keeps one type per local variable, and
+                # the inputs' tangents differ in size.
                 src(f"for c in range({g.manifold.tangent}):", indent)
-                src(f"step = {tangent}()", indent + 1)
-                src(f"step[c] = {h!r}", indent + 1)
-                forward = self._call_perturbed(fn, t, j, "step")
-                backward = self._call_perturbed(fn, t, j, "-step")
-                src(f"diff = ({forward} - {backward}) / {2.0 * h!r}", indent + 1)
+                src(f"step{j} = {tangent}()", indent + 1)
+                src(f"step{j}[c] = {h!r}", indent + 1)
+                forward = self._call_perturbed(fn, t, j, f"step{j}")
+                backward = self._call_perturbed(fn, t, j, f"-step{j}")
+                src(f"diff{j} = ({forward} - {backward}) / {2.0 * h!r}", indent + 1)
                 src(f"for i in range({dim}):", indent + 1)
-                self._write_jacobian("i", f"{offsets[j]} + c", "diff" + ("" if dim == 1 else "[i]"), indent + 2)
+                self._write_jacobian("i", f"{offsets[j]} + c", f"diff{j}" + ("" if dim == 1 else "[i]"), indent + 2)
         elif isinstance(term.jacobian, Autodiff):
             weight = "float" if dim == 1 else self._type_name(f"{t.name}_weights", wp.types.vector(dim, wp.float32))
             zeros = ", ".join(

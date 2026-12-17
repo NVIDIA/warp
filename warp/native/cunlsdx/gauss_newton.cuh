@@ -79,6 +79,9 @@ class GaussNewton {
     } else if (s.termination == kNotDetermined && cost < options.cost_tolerance) {
       s.termination = kCostTolerance;
     }
+    if (s.termination == kNotDetermined && s.iterations >= options.max_num_iterations) {
+      s.termination = kMaxIterations;  // a continued solve whose limit was lowered in between
+    }
     for (int step = 0; step < iteration_budget && s.termination == kNotDetermined; ++step) {
       cost = Step(problem, index, options, cost, s);
     }
@@ -87,6 +90,7 @@ class GaussNewton {
     if (Group::Lane() == 0) {
       state = s;
     }
+    Group::Sync();  // the state is written before any thread can read it again (a next call)
     return {s.termination, s.iterations, 0, initial_cost, cost, 0.f};
   }
 

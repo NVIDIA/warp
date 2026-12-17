@@ -4089,9 +4089,13 @@ class ModuleBuilder:
         # This ensures custom grads are defined before any auto-adjoints that call them
         source += self._codegen_functions(custom_grad_functions + other_functions, device, reverse_only=True)
 
-        # Pass 3: Forward functions that use wp.grad()
-        # These must come after pass 2 because they call adjoint functions
+        # Pass 3: Forward functions that use wp.grad(), and their callers
+        # These must come after pass 2 because they call adjoint functions. The callers (functions
+        # that do not use wp.grad() themselves) still need their own adjoints, after all forwards
+        # of pass 3; calls into wp.grad() users have no reverse part.
         source += self._codegen_functions(grad_functions, device, forward_only=True)
+        callers = [f for f in grad_functions if not f.adj.uses_grad_call]
+        source += self._codegen_functions(callers, device, reverse_only=True)
 
         for kernel in self.kernels:
             source += warp._src.codegen.codegen_kernel(kernel, device=device, options=self.options)

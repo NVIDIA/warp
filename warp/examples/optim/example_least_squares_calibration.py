@@ -235,7 +235,9 @@ class Example:
         )
         problem.add_factor(gravity_alignment, gravity_s, robot_d, accel_d)  # (b) Warp autodiff
         problem.add_factor(intrinsics_prior, intrinsics_s, nominal_d, jacobian=ls.Numeric(1e-2))  # (c) numeric
-        self.lm = ls.LevenbergMarquardt(problem, max_num_iterations=30)
+        # cuSolverDx where this Warp build has it (MathDx), else the built-in Cholesky.
+        solver = "cusolverdx" if ls.cusolverdx_available() else "cholesky"
+        self.lm = ls.LevenbergMarquardt(problem, linear_solver=solver, max_num_iterations=30)
 
     def reset(self):
         self.mount.assign(self.initial[0])

@@ -110,8 +110,9 @@ struct NoBounds {};
 
 /**
  * @brief Bounds from two arrays of Shape::tangent floats, shared by all problems (stride 0) or
- * one pair per problem (stride Shape::tangent). Bounds apply to Euclidean states (Vector<N>);
- * coordinates of other manifolds are unbounded whatever the arrays hold.
+ * one pair per problem (stride Shape::tangent). Bounds apply to Euclidean states (manifolds with
+ * kEuclidean = true, i.e. Vector<N>); coordinates of other manifolds (SO2, SE2, SE3, ...) are
+ * unbounded whatever the arrays hold, since their tangent steps are not coordinate moves.
  */
 template <class Shape>
 struct BoxBounds {
@@ -121,7 +122,7 @@ struct BoxBounds {
 
   __device__ Bound bound(int index, int i, const float* x) const {
     const detail::StateLocation l = Shape::StateList::LocateTangent(i);
-    if (l.ambient != l.tangent) {
+    if (!l.euclidean) {
       return {-detail::Infinity(), detail::Infinity(), 0.f};
     }
     const int at = index * stride + i;

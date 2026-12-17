@@ -8,16 +8,31 @@ built-in manifolds, block / tile / thread execution, singular systems, in-kernel
 budgets.
 """
 
+import fnmatch
+import os
+import re
 import unittest
 
 import numpy as np
 
 import warp as wp
 import warp.optim.least_squares as ls
+from warp._src.optim.least_squares import _codegen as ls_codegen
+from warp._src.optim.least_squares import _losses as ls_losses
+from warp._src.optim.least_squares import _minimizers as ls_minimizers
 from warp.tests.unittest_utils import *
 
 # ---------------------------------------------------------------------------------------------
 # Problems
+
+
+def block_solver() -> dict:
+    """Return the linear-solver keyword for block execution on this build.
+
+    Block execution solves with cuSolverDx by default; Warp builds without MathDx use the built-in
+    Cholesky, so these tests run on every build.
+    """
+    return {} if ls.cusolverdx_available() else {"linear_solver": "cholesky"}
 
 
 @wp.func
@@ -50,7 +65,7 @@ def test_jacobian_modes_agree(test, device):
         params, t, y, truth = exponential_data(16, 32, device)
         problem = ls.Problem()
         problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=jacobian)
-        lm = ls.LevenbergMarquardt(problem)
+        lm = ls.LevenbergMarquardt(problem, **block_solver())
         lm.solve()
         np.testing.assert_allclose(params.numpy(), truth, atol=1e-3)
         result = lm.result.numpy()
@@ -61,7 +76,7 @@ def test_gauss_newton(test, device):
     params, t, y, truth = exponential_data(8, 32, device)
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=exponential_jacobian)
-    ls.GaussNewton(problem).solve()
+    ls.GaussNewton(problem, **block_solver()).solve()
     np.testing.assert_allclose(params.numpy(), truth, atol=1e-3)
 
 
@@ -100,7 +115,7 @@ def test_augmented_lagrangian_accumulated(test, device):
     problem = ls.Problem()
     problem.add_factor(to_target, states, targets)
     problem.add_constraint(on_unit_sphere, states, kind="equality")
-    ls.AugmentedLagrangian(problem, jacobian_storage="accumulate", constraint_tolerance=1e-5).solve()
+    ls.AugmentedLagrangian(problem, jacobian_storage="accumulate", constraint_tolerance=1e-5, **block_solver()).solve()
     np.testing.assert_allclose(x.numpy(), np.tile([0.5**0.5, 0.0, 0.5**0.5], (8, 1)), atol=1e-4)
 
 
@@ -121,7 +136,7 @@ def test_box_bounds(test, device):
     upper = wp.vec3(1.0, 3.0, 0.5)
     problem = ls.Problem()
     problem.add_factor(to_target, ls.States(x, lower=-1.0, upper=upper), targets)
-    ls.LevenbergMarquardt(problem).solve()
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
     np.testing.assert_allclose(x.numpy(), np.tile([1.0, 2.0, 0.5], (n, 1)), atol=1e-5)
 
 
@@ -146,7 +161,7 @@ def test_augmented_lagrangian(test, device):
     problem.add_factor(to_target, states, targets)
     problem.add_constraint(on_unit_sphere, states, kind="equality")
     problem.add_constraint(above_plane, states, 0.2, kind="inequality")
-    al = ls.AugmentedLagrangian(problem, constraint_tolerance=1e-5)
+    al = ls.AugmentedLagrangian(problem, constraint_tolerance=1e-5, **block_solver())
     al.solve()
     solution = x.numpy()
     np.testing.assert_allclose(np.linalg.norm(solution, axis=1), 1.0, atol=1e-4)
@@ -164,7 +179,7 @@ def test_constraints_need_augmented_lagrangian(test, device):
     problem = ls.Problem()
     problem.add_constraint(on_unit_sphere, ls.States(x))
     with test.assertRaisesRegex(ValueError, "AugmentedLagrangian"):
-        ls.LevenbergMarquardt(problem)
+        ls.LevenbergMarquardt(problem, **block_solver())
 
 
 def test_trajectory_index_arrays(test, device):
@@ -183,7 +198,7 @@ def test_trajectory_index_arrays(test, device):
     problem = ls.Problem()
     problem.add_factor(ls.factors.se2_between, x[prev], x[nxt], odo)
     problem.add_factor(ls.factors.se2_prior, x[0], wp.vec3(0.0, 0.0, 0.0))
-    lm = ls.LevenbergMarquardt(problem)
+    lm = ls.LevenbergMarquardt(problem, **block_solver())
     lm.solve()
     np.testing.assert_allclose(traj.numpy(), truth, atol=1e-4)
 
@@ -224,7 +239,7 @@ def test_custom_manifold(test, device):
     observed = wp.array(noisy, dtype=wp.vec3, device=device)
     problem = ls.Problem()
     problem.add_factor(direction_error, ls.States(directions, S2), observed)
-    ls.LevenbergMarquardt(problem).solve()
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
     solution = directions.numpy()
     np.testing.assert_allclose(np.linalg.norm(solution, axis=1), 1.0, atol=1e-5)
     mean = noisy.mean(axis=1)
@@ -235,7 +250,7 @@ def test_minimize_in_user_kernel_and_graph(test, device):
     params, t, y, truth = exponential_data(8, 32, device)
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=exponential_jacobian)
-    lm = ls.LevenbergMarquardt(problem)
+    lm = ls.LevenbergMarquardt(problem, **block_solver())
     iterations = wp.zeros(8, dtype=int, device=device)
 
     @wp.kernel(enable_backward=False)
@@ -262,7 +277,7 @@ def test_budgeted_calls_continue(test, device):
     params, t, y, truth = exponential_data(4, 32, device)
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=exponential_jacobian)
-    lm = ls.LevenbergMarquardt(problem)
+    lm = ls.LevenbergMarquardt(problem, **block_solver())
     lm.solve(iteration_budget=1, start_mode=ls.Start.FRESH)
     test.assertTrue(np.all(lm.result.numpy()["termination"] == int(ls.Termination.NOT_DETERMINED)))
     for _ in range(50):
@@ -274,7 +289,7 @@ def test_problem_mask(test, device):
     params, t, y, truth = exponential_data(4, 32, device)
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=exponential_jacobian)
-    lm = ls.LevenbergMarquardt(problem)
+    lm = ls.LevenbergMarquardt(problem, **block_solver())
     lm.solve(problem_mask=wp.array([1, 0, 1, 0], dtype=wp.int32, device=device))
     solution = params.numpy()
     np.testing.assert_allclose(solution[[0, 2]], truth[[0, 2]], atol=1e-3)
@@ -345,7 +360,9 @@ def test_singular_systems(test, device):
                 wp.array(t[None, :], dtype=float, device=device),
                 wp.array(y.astype(np.float32), dtype=float, device=device),
             )
-            solver = minimizer(problem, execution=execution, **options)
+            solver = minimizer(
+                problem, execution=execution, **options, **(block_solver() if execution == "block" else {})
+            )
             solver.solve()
             solution = x.numpy()
             message = f"{minimizer.__name__}, {execution}"
@@ -400,7 +417,7 @@ def test_similarity_manifolds(test, device):
         wp.array(points2, dtype=wp.vec2, device=device),
         wp.array(rotated, dtype=wp.vec2, device=device),
     )
-    ls.LevenbergMarquardt(problem).solve()
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
     np.testing.assert_allclose(theta.numpy(), angle, atol=1e-4)
 
     sim2 = wp.array(np.tile([0.0, 0.0, 0.0, 1.0], (n, 1)).astype(np.float32), dtype=ls.Sim2.storage, device=device)
@@ -411,7 +428,7 @@ def test_similarity_manifolds(test, device):
         wp.array(points2, dtype=wp.vec2, device=device),
         wp.array(scale[:, None, None] * rotated + shift2[:, None, :], dtype=wp.vec2, device=device),
     )
-    ls.LevenbergMarquardt(problem).solve()
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
     expected = np.concatenate([shift2, angle[:, None], scale[:, None]], axis=1)
     np.testing.assert_allclose(sim2.numpy(), expected, atol=1e-4)
 
@@ -441,7 +458,7 @@ def test_similarity_manifolds(test, device):
         wp.array(points3, dtype=wp.vec3, device=device),
         wp.array(targets, dtype=wp.vec3, device=device),
     )
-    ls.LevenbergMarquardt(problem).solve()
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
     solved = sim3.numpy()
     sign = np.sign(solved[:, 6] * quats[:, 3])[:, None]  # q and -q are the same rotation
     np.testing.assert_allclose(solved[:, :3], shift3, atol=1e-4)
@@ -463,7 +480,7 @@ def test_constraint_order(test, device):
     problem.add_factor(to_target, states, targets)
     problem.add_constraint(first_coordinate_at_most_half, states, kind="inequality")
     problem.add_constraint(on_unit_sphere, states, kind="equality")
-    ls.AugmentedLagrangian(problem, constraint_tolerance=1e-6).solve()
+    ls.AugmentedLagrangian(problem, constraint_tolerance=1e-6, **block_solver()).solve()
     np.testing.assert_allclose(x.numpy(), np.tile([0.5, 0.0, 0.75**0.5], (4, 1)), atol=1e-3)
 
 
@@ -474,9 +491,150 @@ def test_single_index_broadcasts(test, device):
     states = ls.States(slots)
     problem = ls.Problem()
     problem.add_factor(exponential_residual, states[1], t, y)
-    ls.LevenbergMarquardt(problem).solve()
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
     np.testing.assert_allclose(slots.numpy()[:, 1], truth, atol=1e-3)
     np.testing.assert_allclose(slots.numpy()[:, 0], 5.0)  # unused slot: unchanged
+
+
+# ---------------------------------------------------------------------------------------------
+# Review fixes
+
+
+def test_mask_types_get_their_own_code(test, device):
+    """Masks of different dtypes or ranks shape the code differently, so they must not share it."""
+    for dtype in (wp.int32, wp.bool):
+        params, t, y, truth = exponential_data(4, 32, device)
+        mask = wp.array(np.ones((4, 32)), dtype=dtype, device=device)
+        problem = ls.Problem()
+        problem.add_factor(exponential_residual, ls.States(params), t, y, active=mask)
+        ls.LevenbergMarquardt(problem, **block_solver()).solve()
+        np.testing.assert_allclose(params.numpy(), truth, atol=1e-3, err_msg=str(dtype))
+
+
+@wp.func
+def sum_minus_target(a: wp.vec2, b: wp.vec2, target: wp.vec2) -> wp.vec2:
+    return a + b - target
+
+
+def test_state_read_twice(test, device):
+    """A factor may read the same state twice: more Jacobian columns than unknowns."""
+    x = wp.zeros(4, dtype=wp.vec2, device=device)
+    states = ls.States(x)
+    targets = wp.array(np.tile([4.0, -2.0], (4, 1)).astype(np.float32), dtype=wp.vec2, device=device)
+    for storage in ("dense", "accumulate"):
+        x.zero_()
+        problem = ls.Problem()
+        problem.add_factor(sum_minus_target, states, states, targets)
+        ls.LevenbergMarquardt(problem, jacobian_storage=storage, **block_solver()).solve()
+        np.testing.assert_allclose(x.numpy(), np.tile([2.0, -1.0], (4, 1)), atol=1e-4, err_msg=storage)
+
+
+@wp.func
+def mixed_sizes(a: wp.vec2, b: wp.vec3, target: wp.vec3) -> wp.vec3:
+    return wp.vec3(a[0] + b[0], a[1] + b[1], b[2]) - target
+
+
+def test_numeric_jacobian_mixed_tangents(test, device):
+    """Numeric Jacobians of a factor reading states with different tangent sizes."""
+    a = wp.zeros(4, dtype=wp.vec2, device=device)
+    b = wp.zeros(4, dtype=wp.vec3, device=device)
+    targets = wp.array(np.tile([1.0, 2.0, 3.0], (4, 1)).astype(np.float32), dtype=wp.vec3, device=device)
+    problem = ls.Problem()
+    problem.add_factor(mixed_sizes, ls.States(a), ls.States(b), targets, jacobian=ls.Numeric(1e-3))
+    lm = ls.LevenbergMarquardt(problem, **block_solver())
+    lm.solve()
+    test.assertLess(float(lm.result.numpy()["final_cost"].max()), 1e-8)
+    np.testing.assert_allclose(b.numpy()[:, 2], 3.0, atol=1e-4)
+
+
+@wp.kernel(module="unique")  # its own block size: other kernels of this file call minimize()
+def evaluate_soft_l1(s: wp.array(dtype=float), out: wp.array(dtype=float)):
+    i = wp.tid()
+    out[i] = ls_losses.loss_soft_l1(s[i], 1.0)[0]
+
+
+def test_soft_l1_small_residuals(test, device):
+    """rho(s) ≈ s for small s: the cancelling form 2a²(√(1+s/a²) - 1) gave 0 in float32."""
+    s = wp.array([1e-8, 1e-4, 8.0], dtype=float, device=device)
+    out = wp.zeros(3, dtype=float, device=device)
+    wp.launch(evaluate_soft_l1, dim=3, inputs=[s, out], device=device)
+    np.testing.assert_allclose(out.numpy(), [1e-8, 1e-4, 2.0 * (3.0 - 1.0)], rtol=1e-4)
+
+
+@wp.func
+def scalar_vector_plus(x: wp.types.vector(1, wp.float32), d: wp.types.vector(1, wp.float32)) -> wp.types.vector(
+    1, wp.float32
+):
+    return x + d
+
+
+@wp.func
+def one_element_residual(x: wp.types.vector(1, wp.float32), target: float) -> float:
+    return x[0] - target
+
+
+def test_validation_of_inputs(test, device):
+    """Bad steps, scales, bounds, devices and duplicate states are rejected at construction."""
+    with test.assertRaisesRegex(ValueError, "step must be a positive"):
+        ls.Numeric(0.0)
+    with test.assertRaisesRegex(ValueError, "loss scale must be a positive"):
+        ls.Huber(-1.0)
+    x = wp.zeros(4, dtype=wp.vec3, device=device)
+    with test.assertRaisesRegex(ValueError, "lower must be a vec3f array"):
+        ls.States(x, lower=wp.zeros((4, 2), dtype=float, device=device))
+    params, t, y, _ = exponential_data(4, 32, device)
+    problem = ls.Problem()
+    problem.add_factor(exponential_residual, ls.States(params), t, wp.array(y.numpy(), dtype=float, device="cpu"))
+    with test.assertRaisesRegex(ValueError, "is on cpu but the states are on"):
+        ls.LevenbergMarquardt(problem, **block_solver())
+    problem = ls.Problem()
+    problem.add_factor(exponential_residual, ls.States(params), t, y)
+    problem.add_factor(exponential_residual, ls.States(params), t, y)
+    with test.assertRaisesRegex(ValueError, "two ls.States wrap the same array"):
+        ls.LevenbergMarquardt(problem, **block_solver())
+
+
+def test_one_element_vector_storage(test, device):
+    """A custom manifold stored as a one-element vector is read and written as a vector."""
+    vec1 = wp.types.vector(1, wp.float32)
+    manifold = ls.Manifold(vec1, 1, scalar_vector_plus)
+    x = wp.zeros(4, dtype=vec1, device=device)
+    problem = ls.Problem()
+    problem.add_factor(one_element_residual, ls.States(x, manifold), 2.5)
+    ls.LevenbergMarquardt(problem, **block_solver()).solve()
+    np.testing.assert_allclose(x.numpy()[:, 0], 2.5, atol=1e-5)
+
+
+def test_stable_module_names(test, device):
+    """The generated module's name holds no addresses.
+
+    It is then the same in every run, and Warp's disk cache finds the compiled code after a restart.
+    """
+    params, t, y, _ = exponential_data(4, 32, device)
+    problem = ls.Problem()
+    problem.add_factor(exponential_residual, ls.States(params), t, y, loss=ls.Huber(1.0))
+    lm = ls.LevenbergMarquardt(problem, **block_solver())
+    key = next(k for k, v in ls_minimizers._generated.items() if v["Args"] is lm.Args)
+    description = ls_codegen._stable(key)
+    test.assertNotIn("0x", description)
+    test.assertIn("exponential_residual", description)
+
+
+def test_wheel_ships_cunlsdx_headers(test, device):
+    """setup.py packages every cuNLSDx header: builtin.h includes them in every CUDA module."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    setup_py = os.path.join(root, "setup.py")
+    if not os.path.exists(setup_py):
+        test.skipTest("not a source checkout")
+    patterns = re.findall(r'"(native/[^"]+)"', open(setup_py).read())
+    native = os.path.join(root, "warp", "native", "cunlsdx")
+    for folder, _, files in os.walk(native):
+        for name in files:
+            path = os.path.relpath(os.path.join(folder, name), os.path.join(root, "warp"))
+            test.assertTrue(
+                any(fnmatch.fnmatch(path, p) and path.count("/") == p.count("/") for p in patterns),
+                f"{path} is not in setup.py's package_data",
+            )
 
 
 def test_validation_messages(test, device):
@@ -485,7 +643,7 @@ def test_validation_messages(test, device):
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), 0.5, y)
     with test.assertRaisesRegex(ValueError, "leading dimension 3"):
-        ls.LevenbergMarquardt(problem)
+        ls.LevenbergMarquardt(problem, **block_solver())
     with test.assertRaisesRegex(TypeError, "dtype does not match"):
         ls.States(wp.zeros(4, dtype=wp.vec3, device=device), ls.SE3)
 
@@ -517,6 +675,14 @@ for name in [
     "test_similarity_manifolds",
     "test_constraint_order",
     "test_single_index_broadcasts",
+    "test_mask_types_get_their_own_code",
+    "test_state_read_twice",
+    "test_numeric_jacobian_mixed_tangents",
+    "test_soft_l1_small_residuals",
+    "test_validation_of_inputs",
+    "test_one_element_vector_storage",
+    "test_stable_module_names",
+    "test_wheel_ships_cunlsdx_headers",
 ]:
     add_function_test(TestLeastSquares, name, globals()[name], devices=devices)
 

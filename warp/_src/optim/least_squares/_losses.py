@@ -28,7 +28,8 @@ def loss_cauchy(s: float, a: float) -> wp.vec2:
 def loss_soft_l1(s: float, a: float) -> wp.vec2:
     a2 = a * a
     root = wp.sqrt(1.0 + s / a2)
-    return wp.vec2(2.0 * a2 * (root - 1.0), 1.0 / wp.sqrt(root))
+    # 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it)
+    return wp.vec2(2.0 * s / (root + 1.0), 1.0 / wp.sqrt(root))
 
 
 @wp.func

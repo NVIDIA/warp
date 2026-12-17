@@ -83,10 +83,11 @@ class Example:
 
     def errors(self):
         solution = self.poses.numpy()
-        sign = np.sign(np.sum(solution[:, 3:] * self.truth[:, 3:], axis=1, keepdims=True))
-        rotation = 2.0 * np.degrees(
-            np.arcsin(np.clip(np.linalg.norm(sign * solution[:, 3:6] - self.truth[:, 3:6], axis=1) / 2, 0, 1))
-        )
+        # Angle between unit quaternions q1, q2 (sign-aligned, q and -q are one rotation):
+        # |q1 - q2| = 2 sin(angle / 4), so angle = 4 asin(|q1 - q2| / 2).
+        sign = np.where(np.sum(solution[:, 3:] * self.truth[:, 3:], axis=1, keepdims=True) < 0.0, -1.0, 1.0)
+        distance = np.linalg.norm(sign * solution[:, 3:] - self.truth[:, 3:], axis=1)
+        rotation = np.degrees(4.0 * np.arcsin(np.clip(distance / 2.0, 0.0, 1.0)))
         translation = np.linalg.norm(solution[:, :3] - self.truth[:, :3], axis=1)
         return rotation, translation
 

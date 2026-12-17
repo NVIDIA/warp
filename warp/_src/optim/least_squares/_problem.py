@@ -17,6 +17,7 @@ user may rewrite between calls without recompiling.
 
 from __future__ import annotations
 
+import math
 import typing
 from dataclasses import dataclass, field
 
@@ -50,6 +51,12 @@ class Numeric:
 
     step: float = 1e-3
 
+    def __post_init__(self):
+        if not (isinstance(self.step, (int, float)) and math.isfinite(self.step) and self.step > 0):
+            raise ValueError(
+                f"Numeric: step must be a positive finite number (got {self.step!r}). Fix: pass e.g. ls.Numeric(1e-3)."
+            )
+
 
 @dataclass(frozen=True)
 class Loss:
@@ -57,6 +64,13 @@ class Loss:
 
     name: str
     scale: float
+
+    def __post_init__(self):
+        if not (math.isfinite(self.scale) and self.scale > 0):
+            raise ValueError(
+                f"{self.name}: the loss scale must be a positive finite number (got {self.scale!r}). "
+                "Fix: pass the residual norm where the loss starts to discount, e.g. 1.0."
+            )
 
 
 def Huber(scale: float) -> Loss:
@@ -70,7 +84,7 @@ def Cauchy(scale: float) -> Loss:
 
 
 def SoftL1(scale: float) -> Loss:
-    """rho(s) = 2a² (sqrt(1 + s/a²) - 1)."""
+    """rho(s) = 2a² (sqrt(1 + s/a²) - 1), evaluated as 2s / (sqrt(1 + s/a²) + 1)."""
     return Loss("soft_l1", float(scale))
 
 
@@ -135,9 +149,41 @@ class States:
                 f"States.__init__: box bounds need a Euclidean manifold (got {manifold}). "
                 "Fix: bound only vector or scalar states."
             )
+        for bound, name in ((lower, "lower"), (upper, "upper")):
+            self._check_bound(bound, name)
         self.lower = lower
         self.upper = upper
         self._owned_indices: list = []  # keep convenience index arrays alive
+
+    def _check_bound(self, bound, name: str) -> None:
+        """A bound is None, a number, a value of the storage dtype, or an array read like the
+        states: leading dimension N or 1, on the states' device."""
+        if bound is None or isinstance(bound, (int, float)):
+            return
+        storage = wp.float32 if self.flat else self.manifold.storage
+        if not isinstance(bound, wp.array):
+            if wp_types.types_equal(type(bound), storage):
+                return
+            raise TypeError(
+                f"States.__init__: {name} must be a number, a {wp_types.type_repr(storage)} or an array (got "
+                f"{type(bound).__name__}). Fix: pass one of these."
+            )
+        if bound.device != self.array.device:
+            raise ValueError(
+                f"States.__init__: {name} is on {bound.device} but the states are on {self.array.device}. "
+                "Fix: allocate the bound array on the states' device."
+            )
+        expected = self.array.shape[1:]
+        if (
+            not wp_types.types_equal(bound.dtype, storage)
+            or bound.shape[0] not in (1, self.num_problems)
+            or bound.shape[1:] != expected
+        ):
+            raise ValueError(
+                f"States.__init__: {name} must be a {wp_types.type_repr(storage)} array of shape "
+                f"({self.num_problems} or 1{''.join(f', {d}' for d in expected)}) (got {wp_types.type_repr(bound.dtype)} "
+                f"with shape {bound.shape}). Fix: shape it like the states, with one row per problem or one shared row."
+            )
 
     @property
     def bounded(self) -> bool:

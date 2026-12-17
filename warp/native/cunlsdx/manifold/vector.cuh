@@ -20,6 +20,8 @@ struct Vector {
   static_assert(N > 0, "Vector<N>: N must be positive");
   static constexpr int kAmbient = N;
   static constexpr int kTangent = N;
+  /** @brief x ⊞ δ = x + δ coordinate-wise: box bounds apply (BoxBounds). */
+  static constexpr bool kEuclidean = true;
 
   static CUNLSDX_HOST_DEVICE void Plus(const float* x, const float* delta, float* y) {
     for (int i = 0; i < N; ++i) {

@@ -64,16 +64,22 @@ struct TileGroup {
     Sync();
   }
 
-  /** @brief Sum of one value per lane, returned to every lane (`buffer` is unused). */
+  /**
+   * @brief Sum of one value per lane, returned to every lane (`buffer` is unused). Also a barrier:
+   * shuffles do not order memory, so the tile synchronizes first, and shared-memory writes made
+   * before the reduction are visible after it (as with BlockGroup).
+   */
   static __device__ float Sum(float value, float*) {
+    Sync();
     for (int offset = W / 2; offset > 0; offset /= 2) {
       value += __shfl_xor_sync(Mask(), value, offset, W);
     }
     return value;
   }
 
-  /** @brief Maximum of one value per lane, returned to every lane. */
+  /** @brief Maximum of one value per lane, returned to every lane; also a barrier (see Sum). */
   static __device__ float Max(float value, float*) {
+    Sync();
     for (int offset = W / 2; offset > 0; offset /= 2) {
       value = fmaxf(value, __shfl_xor_sync(Mask(), value, offset, W));
     }

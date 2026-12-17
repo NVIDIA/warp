@@ -199,11 +199,16 @@ class Example:
         q = ls.States(self.q, ls.Vector(DOF), lower=wp.array(LOWER[None]), upper=wp.array(UPPER[None]))
         problem = ls.Problem()
         problem.add_factor(reach, q, self.panda, self.targets, jacobian=jacobian or reach_jacobian)
+        # Blocks solve with cuSolverDx where this Warp build has it (MathDx); tiles and threads
+        # always use the built-in Cholesky.
+        solver = "cusolverdx" if execution == "block" and ls.cusolverdx_available() else "cholesky"
         if constrained:
             problem.add_constraint(elbow_above, q, self.panda, 0.25, kind="inequality")
-            self.solver = ls.AugmentedLagrangian(problem, execution=execution, constraint_tolerance=1e-4)
+            self.solver = ls.AugmentedLagrangian(
+                problem, execution=execution, linear_solver=solver, constraint_tolerance=1e-4
+            )
         else:
-            self.solver = ls.LevenbergMarquardt(problem, execution=execution)
+            self.solver = ls.LevenbergMarquardt(problem, execution=execution, linear_solver=solver)
 
         # Settle on the first targets, then capture one control step.
         wp.launch(

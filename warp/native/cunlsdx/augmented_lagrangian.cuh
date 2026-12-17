@@ -172,6 +172,7 @@ class AugmentedLagrangian {
       state.inner_running = running;
       state.termination = termination;
     }
+    Group::Sync();  // the state is written before any thread can read it again (a next call)
     return {termination, iterations, outer, initial_cost, final_cost, max_violation};
   }
 

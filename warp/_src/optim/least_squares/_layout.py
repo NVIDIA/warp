@@ -17,7 +17,7 @@ import warp as wp
 from warp._src import types as wp_types
 
 from ._native import Kind, Sizes
-from ._problem import Autodiff, IndexedData, IndexedStates, Numeric, Problem, States, Term
+from ._problem import IndexedData, IndexedStates, Problem, States, Term
 
 
 @dataclass
@@ -117,6 +117,13 @@ def build_layout(problem: Problem, kind: Kind) -> Layout:
 
     def group_of(states: States) -> StateGroup:
         if id(states) not in groups:
+            for g in layout.groups:
+                if g.states.array.ptr == states.array.ptr and g.states.array.device == states.array.device:
+                    raise ValueError(
+                        "Problem: two ls.States wrap the same array, so the minimizer would solve them as "
+                        "independent unknowns. Fix: create one ls.States per array and index it "
+                        "(states[i]) to read a state in several places."
+                    )
             first_slot = sum(g.slots for g in layout.groups)
             ambient = sum(g.slots * g.manifold.ambient for g in layout.groups)
             tangent = sum(g.slots * g.manifold.tangent for g in layout.groups)
@@ -190,6 +197,7 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
             binding = Binding("state", states.manifold.storage, group=group_of(states))
             if isinstance(item, IndexedStates):
                 _check_index(item.index, layout.num_problems or states.num_problems, where)
+                _check_device(item.index, layout, where)
                 binding.index_name = f"{name}_i{j}"
                 layout.arrays[binding.index_name] = item.index
                 # One index broadcasts to every instance, like numpy; K indices give K instances.
@@ -201,6 +209,7 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
                 counts.add(states.slots)
         elif isinstance(item, (wp.array, IndexedData)):
             array = item if isinstance(item, wp.array) else item.array
+            _check_device(array, layout, where)
             leading = array.shape[0]
             if leading not in (1, layout.num_problems):
                 raise ValueError(
@@ -213,6 +222,7 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
             layout.arrays[binding.array_name] = array
             if isinstance(item, IndexedData):
                 _check_index(item.index, layout.num_problems, where)
+                _check_device(item.index, layout, where)
                 binding.index_name = f"{name}_i{j}"
                 layout.arrays[binding.index_name] = item.index
                 binding.per_instance = item.index.shape[1] > 1
@@ -244,6 +254,14 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
     return bindings, counts.pop() if counts else 1
 
 
+def _check_device(array: wp.array, layout: Layout, where: str) -> None:
+    if array.device != layout.device:
+        raise ValueError(
+            f"{where} is on {array.device} but the states are on {layout.device}. "
+            "Fix: allocate every array of a problem on the same CUDA device."
+        )
+
+
 def _check_index(index: wp.array, num_problems: int, where: str) -> None:
     if index.shape[0] != 1:
         raise ValueError(
@@ -262,6 +280,7 @@ def _bind_active(term: Term, entry: TermLayout, layout: Layout) -> None:
             f"Problem: active= must be an int32 or bool wp.array shaped (N, K) or (1, K) (got {active!r}). "
             "Fix: pass a mask array."
         )
+    _check_device(active, layout, f"Problem: active= of {term.fn.key}")
     leading = active.shape[0]
     columns = active.shape[1] if active.ndim == 2 else 1
     if leading not in (1, layout.num_problems) or columns != entry.count:
@@ -276,10 +295,11 @@ def _bind_active(term: Term, entry: TermLayout, layout: Layout) -> None:
 
 def configuration_key(layout: Layout, kind: Kind, block_dim: int) -> tuple:
     """Everything that shapes the generated code, and nothing else: no array identities, no N, no
-    index values. Two problems with equal keys share their compiled code."""
+    index values. Two problems with equal keys share their compiled code. Functions and manifolds
+    are held by the key itself (not by id(), which Python may reuse once they are freed)."""
     groups = tuple(
         (
-            id(g.manifold),
+            g.manifold,
             wp_types.type_repr(g.states.array.dtype),
             g.states.array.ndim,
             g.slots,
@@ -291,14 +311,13 @@ def configuration_key(layout: Layout, kind: Kind, block_dim: int) -> tuple:
     )
     terms = tuple(
         (
-            id(t.term.fn),
+            t.term.fn,
             t.term.kind,
             t.term.loss,
             t.term.weight,
-            id(t.term.jacobian) if not isinstance(t.term.jacobian, (Autodiff, Numeric)) else t.term.jacobian,
+            t.term.jacobian,
             t.count,
-            t.active_name is not None,
-            t.active_per_problem,
+            _mask_key(t, layout),
             tuple(
                 (
                     b.kind,
@@ -316,6 +335,14 @@ def configuration_key(layout: Layout, kind: Kind, block_dim: int) -> tuple:
         for t in layout.factors + layout.constraints
     )
     return (int(kind), block_dim, groups, terms, layout.num_problems > 1)
+
+
+def _mask_key(t: TermLayout, layout: Layout):
+    """An active= mask shapes the code through its dtype, rank and whether it is per problem."""
+    if t.active_name is None:
+        return None
+    mask = layout.arrays[t.active_name]
+    return (wp_types.type_repr(mask.dtype), mask.ndim, t.active_per_problem)
 
 
 def _bound_key(bound, layout: Layout):

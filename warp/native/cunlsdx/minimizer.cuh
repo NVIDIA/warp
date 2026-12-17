@@ -42,7 +42,8 @@ struct Block {
  * 16) that leave most of a block idle. Barriers and reductions stay within the tile's warp
  * (__syncwarp, shuffles); each tile needs its own scratch, in shared memory. The tiles of a block
  * are independent: each calls the minimizer for its own problem (problem = blockIdx.x ·
- * (BlockDim / W) + threadIdx.x / W) and stops on its own. 1-D blocks only.
+ * (BlockDim / W) + threadIdx.x / W) and stops on its own. 1-D blocks only. Every tile of a block
+ * runs the same minimizer type (the tiles' scratch slices are laid out by its scratch_bytes).
  */
 template <int W>
 struct Tile {

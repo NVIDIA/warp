@@ -16,6 +16,20 @@ namespace detail {
 
 constexpr int Max(int a, int b) { return a > b ? a : b; }
 
+/** @brief Whether a manifold is Euclidean (Manifold::kEuclidean; false if it does not say). */
+template <class Manifold>
+struct IsEuclidean {
+  template <class M>
+  static constexpr auto Check(int) -> decltype(M::kEuclidean, true) {
+    return M::kEuclidean;
+  }
+  template <class M>
+  static constexpr bool Check(...) {
+    return false;
+  }
+  static constexpr bool value = Check<Manifold>(0);
+};
+
 /** @brief Where one state lives: its block, and its offsets and sizes in the storage and tangent
  * vectors of the problem. */
 struct StateLocation {
@@ -26,6 +40,7 @@ struct StateLocation {
   int ambient;         ///< Storage floats.
   int tangent_offset;  ///< First tangent coordinate.
   int tangent;         ///< Tangent coordinates.
+  bool euclidean;      ///< Whether its manifold is Euclidean (x ⊞ δ = x + δ, coordinate-wise).
 };
 
 /** @brief Sizes of a list of state blocks, where each state lives, and their manifolds' plus. */
@@ -38,8 +53,10 @@ struct StateList<> {
   static constexpr int count = 0;
   static constexpr int ambient = 0;
   static constexpr int tangent = 0;
-  static __host__ __device__ StateLocation Locate(int) { return {0, 0, 0, 0, 0, 0, 0}; }
-  static __host__ __device__ StateLocation LocateTangent(int) { return {0, 0, 0, 0, 0, 0, 0}; }
+  static __host__ __device__ StateLocation Locate(int) { return {0, 0, 0, 0, 0, 0, 0, false}; }
+  static __host__ __device__ StateLocation LocateTangent(int) {
+    return {0, 0, 0, 0, 0, 0, 0, false};
+  }
   static __device__ void Plus(int, const float*, const float*, float*) {}
 };
 
@@ -54,8 +71,14 @@ struct StateList<First, Rest...> {
   /** @brief The location of state s (0 <= s < count). */
   static __host__ __device__ StateLocation Locate(int s) {
     if (s < First::count) {
-      return {0, s, First::count, s * First::ambient, First::ambient, s * First::tangent,
-              First::tangent};
+      return {0,
+              s,
+              First::count,
+              s * First::ambient,
+              First::ambient,
+              s * First::tangent,
+              First::tangent,
+              IsEuclidean<typename First::manifold>::value};
     }
     return Shift(Tail::Locate(s - First::count));
   }

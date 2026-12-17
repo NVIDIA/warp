@@ -53,7 +53,8 @@ struct StateBlock {
 
 /**
  * @brief Count objective factor instances, each with ResidualDim residuals whose Jacobian spans
- * Columns tangent coordinates (Σ tangent of the states one instance reads).
+ * Columns tangent coordinates (Σ tangent of the states one instance reads; a state read twice
+ * counts twice).
  */
 template <int Count, int ResidualDim, int Columns>
 struct FactorBlock {
@@ -122,9 +123,6 @@ struct Shape<States<S...>, Factors<F...>, Constraints<C...>> {
 
   static_assert(sizeof...(S) > 0, "Shape: States<...> needs at least one StateBlock");
   static_assert(sizeof...(F) > 0, "Shape: Factors<...> needs at least one FactorBlock");
-  static_assert(max_columns <= tangent,
-                "Shape: a block spans more Jacobian columns than the problem has tangent "
-                "coordinates");
 };
 
 }  // namespace cunlsdx

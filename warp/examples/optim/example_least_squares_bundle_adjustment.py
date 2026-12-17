@@ -150,7 +150,11 @@ class Example:
         problem.add_factor(ls.factors.pose_error, cam[1], self.anchor1, weight=100.0)
         # Each observation touches one camera and one marker out of 4 + 16: accumulate the normal
         # equations block by block instead of storing the dense Jacobian, and factor with cuSolverDx.
-        self.lm = ls.LevenbergMarquardt(problem, jacobian_storage="accumulate", max_num_iterations=20)
+        # cuSolverDx where this Warp build has it (MathDx), else the built-in Cholesky.
+        solver = "cusolverdx" if ls.cusolverdx_available() else "cholesky"
+        self.lm = ls.LevenbergMarquardt(
+            problem, jacobian_storage="accumulate", linear_solver=solver, max_num_iterations=20
+        )
 
     def reset(self):
         self.cams.assign(self.initial[0])

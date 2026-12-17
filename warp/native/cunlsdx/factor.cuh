@@ -45,13 +45,13 @@ struct Weight {
 
 /** @brief No robust loss: ρ(s) = s. */
 struct Trivial {
-  __device__ Weight operator()(float s) const { return {s, 1.f}; }
+  __host__ __device__ Weight operator()(float s) const { return {s, 1.f}; }
 };
 
 /** @brief Huber with threshold a: quadratic for |r| <= a, linear beyond. */
 struct Huber {
   float a;
-  __device__ Weight operator()(float s) const {
+  __host__ __device__ Weight operator()(float s) const {
     const float a2 = a * a;
     if (s <= a2) {
       return {s, 1.f};
@@ -64,28 +64,29 @@ struct Huber {
 /** @brief Cauchy with scale a: ρ(s) = a² log(1 + s/a²). */
 struct Cauchy {
   float a;
-  __device__ Weight operator()(float s) const {
+  __host__ __device__ Weight operator()(float s) const {
     const float a2 = a * a;
-    return {a2 * log1pf(s / a2), rsqrtf(1.f + s / a2)};
+    return {a2 * log1pf(s / a2), 1.f / sqrtf(1.f + s / a2)};
   }
 };
 
 /** @brief Soft L1 with scale a: ρ(s) = 2a²(√(1 + s/a²) - 1). */
 struct SoftL1 {
   float a;
-  __device__ Weight operator()(float s) const {
+  __host__ __device__ Weight operator()(float s) const {
     const float a2 = a * a;
     const float root = sqrtf(1.f + s / a2);
-    return {2.f * a2 * (root - 1.f), rsqrtf(root)};
+    // 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it)
+    return {2.f * s / (root + 1.f), 1.f / sqrtf(root)};
   }
 };
 
 /** @brief Arctan with scale a: ρ(s) = a atan(s / a), bounded by aπ/2. */
 struct Arctan {
   float a;
-  __device__ Weight operator()(float s) const {
+  __host__ __device__ Weight operator()(float s) const {
     const float ratio = s / a;
-    return {a * atanf(ratio), rsqrtf(1.f + ratio * ratio)};
+    return {a * atanf(ratio), 1.f / sqrtf(1.f + ratio * ratio)};
   }
 };
 
