@@ -15,7 +15,7 @@
 
 #pragma once
 
-#include "cunlsdx/config.cuh"
+#include "cunlsdx/detail/block.cuh"
 #include "cunlsdx/detail/problem_calls.cuh"
 #include "cunlsdx/problem.cuh"
 #include "cunlsdx/shape.cuh"
@@ -64,13 +64,14 @@ struct AugmentedProblem {
       return inner.linearize(index, item, x, out);
     }
     // A constraint instance: the inner problem numbers constraint blocks from 0.
-    out.set_block(out.block() - Constrained::FactorList::blocks);
+    auto& data = LinearizationAccess::Data(out);
+    data.block -= Constrained::FactorList::blocks;
     inner.constrain(index, item - Constrained::factors, x, out);
     // Its residuals live after the objective residuals.
-    const int first = out.first_residual() - Constrained::residuals;
+    const int first = data.first_residual - Constrained::residuals;
     float cost = 0.f;
-    for (int i = 0; i < out.written_residuals(); ++i) {
-      cost += Augment(first + i, i, out);
+    for (int i = 0; i < data.written_residuals(); ++i) {
+      cost += Augment(first + i, i, data);
     }
     return cost;
   }
@@ -80,16 +81,17 @@ struct AugmentedProblem {
    * @brief Rewrites residual i of the instance, constraint residual q, from c(x) to its augmented
    * residual; returns ½ r².
    */
-  __device__ float Augment(int q, int i, cunlsdx::Linearization<Shape>& out) const {
+  template <class Data>
+  __device__ float Augment(int q, int i, Data& out) const {
     const float rho = penalties[q];
-    float& r = out.residual_data()[i];
+    float& r = out.residuals[i];
     const float shifted = r + multipliers[q] / rho;
     const bool active = !Constrained::ConstraintList::IsInequality(q) || shifted > 0.f;
     const float scale = active ? sqrtf(rho) : 0.f;
     r = scale * shifted;
-    if (out.want_jacobian()) {
-      for (int c = 0; c < out.num_columns(); ++c) {
-        out.jacobian(i, c) *= scale;
+    if (out.want_jacobian) {
+      for (int c = 0; c < out.written_columns(); ++c) {
+        out.J(i, c) *= scale;
       }
     }
     return 0.5f * r * r;

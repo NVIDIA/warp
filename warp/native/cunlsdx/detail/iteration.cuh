@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "cunlsdx/config.cuh"
+#include "cunlsdx/detail/block.cuh"
 #include "cunlsdx/detail/active_set.cuh"
 #include "cunlsdx/detail/problem_calls.cuh"
 #include "cunlsdx/detail/normal_equations.cuh"

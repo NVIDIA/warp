@@ -15,7 +15,7 @@
 
 #pragma once
 
-#include "cunlsdx/bounds.cuh"
+#include "cunlsdx/problem.cuh"
 #include "cunlsdx/detail/block.cuh"
 #include "cunlsdx/detail/workspace.cuh"
 

@@ -4,7 +4,7 @@
  */
 
 /**
- * @file cholesky.cuh
+ * @file linear_solver.cuh
  * @brief The linear-solver contract, and the built-in dense Cholesky that implements it.
  *
  * A linear solver factors and solves the damped normal equations of one problem. Any type with

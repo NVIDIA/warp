@@ -17,21 +17,31 @@
  *     const float* points;
  *     const float* pixels;
  *     // Instance k (of its block) of problem `index` at the states x: write the residuals and
- *     // the Jacobian through `out` (linearization.cuh); return out.finish(loss), or
+ *     // the Jacobian through `out` (factor.cuh); return out.finish(loss), or
  *     // out.deactivate() for an instance that is switched off.
  *     __device__ float linearize(int index, int k, const float* x,
  *                                dx::Linearization<Shape>& out) const;
  *   };
  *
  *   dx::Problem<Shape, dx::StateArrays<Shape>, dx::Factors<Reprojection>> problem{
- *       {{poses}},                       // states.cuh: one array per state block
+ *       {{poses}},                       // StateArrays: one array per state block
  *       {Reprojection{points, pixels}}}; // one factor object per factor block
  *   lm.minimize(problem, index, options, state);
  *
  * Constraints (AugmentedLagrangian) are listed the same way, one per Equalities / Inequalities
  * block: dx::Problem<Shape, States, dx::Factors<...>, dx::Constraints<...>, Bounds>. A constraint
  * has the same linearize() but writes the raw values c(x) (no loss, no finish()) and returns
- * nothing. Bounds: bounds.cuh.
+ * nothing.
+ *
+ * States: StateArrays (one array per state block), or any type with
+ *   void load(int index, int s, float* x) const;  void store(int index, int s, const float* x) const;
+ *   void plus(int s, const float* x, const float* delta, float* y) const;   // optional
+ * where x holds the storage floats of all states and `index` is the problem in the batch; plus()
+ * replaces the manifolds' Plus (for manifolds the Shape knows only by size, Dims<a, t>).
+ *
+ * Bounds: BoxBounds (arrays of lower and upper bounds), NoBounds, or any type with
+ *   Bound bound(int index, int i, const float* x) const;   // tangent coordinate i, value in x
+ * Unbounded coordinates return ±infinity; the minimizers keep the others inside their box.
  *
  * What a minimizer calls. Problem provides it; a hand-written type with these members works too:
  *
@@ -49,86 +59,78 @@
 
 #pragma once
 
-#include "cunlsdx/bounds.cuh"
-#include "cunlsdx/linearization.cuh"
+#include "cunlsdx/detail/block.cuh"
+#include "cunlsdx/detail/problem_traits.cuh"
+#include "cunlsdx/factor.cuh"
 #include "cunlsdx/shape.cuh"
-#include "cunlsdx/states.cuh"
 
 namespace cunlsdx {
-namespace detail {
 
-/** @brief Whether two types are the same (no <type_traits> under NVRTC). */
-template <class A, class B>
-struct IsSame {
-  static constexpr bool value = false;
-};
-template <class A>
-struct IsSame<A, A> {
-  static constexpr bool value = true;
-};
+// ---- Where the states live ----------------------------------------------------------------
 
-/** @brief Whether P has plus(int, const float*, const float*, float*). */
-template <class P>
-struct HasPlus {
-  template <class T>
-  static constexpr auto Check(int) -> decltype(static_cast<const T*>(nullptr)->plus(
-                                                   0, static_cast<const float*>(nullptr),
-                                                   static_cast<const float*>(nullptr),
-                                                   static_cast<float*>(nullptr)),
-                                               true) {
-    return true;
+/**
+ * @brief One array per StateBlock, each holding (problems, Count, Manifold::kAmbient) floats:
+ * the layout of a Warp array of the manifold's type with one row per problem.
+ *
+ *   cunlsdx::StateArrays<Shape> states{{poses, points}};   // in StateBlock order
+ */
+template <class Shape>
+struct StateArrays {
+  float* data[Shape::StateList::blocks];  ///< One array per state block.
+
+  __device__ void load(int index, int s, float* x) const {
+    const detail::StateLocation l = Shape::StateList::Locate(s);
+    const float* from = data[l.block] + (index * l.count + l.slot) * l.ambient;
+    for (int i = 0; i < l.ambient; ++i) {
+      x[l.ambient_offset + i] = from[i];
+    }
   }
-  template <class T>
-  static constexpr bool Check(...) {
-    return false;
-  }
-  static constexpr bool value = Check<P>(0);
-};
 
-/** @brief Whether P has bound(int, int, const float*): the problem has box bounds. */
-template <class P>
-struct HasBound {
-  template <class T>
-  static constexpr auto Check(int) -> decltype(static_cast<const T*>(nullptr)->bound(
-                                                   0, 0, static_cast<const float*>(nullptr)),
-                                               true) {
-    return true;
-  }
-  template <class T>
-  static constexpr bool Check(...) {
-    return false;
-  }
-  static constexpr bool value = Check<P>(0);
-};
-
-/** @brief A tuple of factor (or constraint) objects, one per block (no <tuple> under NVRTC). */
-template <class... T>
-struct Tuple;
-
-template <>
-struct Tuple<> {
-  /** @brief Calls f(element b) and returns its result (never reached for an empty tuple). */
-  template <class F>
-  __device__ __forceinline__ float Apply(int, F&&) const {
-    return 0.f;
+  __device__ void store(int index, int s, const float* x) const {
+    const detail::StateLocation l = Shape::StateList::Locate(s);
+    float* to = data[l.block] + (index * l.count + l.slot) * l.ambient;
+    for (int i = 0; i < l.ambient; ++i) {
+      to[i] = x[l.ambient_offset + i];
+    }
   }
 };
 
-template <class Head, class... Rest>
-struct Tuple<Head, Rest...> {
-  Head head;
-  Tuple<Rest...> rest;
 
-  __host__ __device__ Tuple(Head h, Rest... r) : head(h), rest(r...) {}
+// ---- Box bounds -----------------------------------------------------------------------------
 
-  /** @brief Calls f(element b) and returns its float result. */
-  template <class F>
-  __device__ __forceinline__ float Apply(int b, F&& f) const {
-    return b == 0 ? f(head) : rest.Apply(b - 1, f);
+/** @brief The box bounds of one tangent coordinate and its current value. */
+struct Bound {
+  float lower;
+  float upper;
+  float value;
+};
+
+/** @brief A problem without bounds. */
+struct NoBounds {};
+
+/**
+ * @brief Bounds from two arrays of Shape::tangent floats, shared by all problems (stride 0) or
+ * one pair per problem (stride Shape::tangent). Bounds apply to Euclidean states (Vector<N>);
+ * coordinates of other manifolds are unbounded whatever the arrays hold.
+ */
+template <class Shape>
+struct BoxBounds {
+  const float* lower;  ///< Lower bounds (may be -infinity).
+  const float* upper;  ///< Upper bounds (may be +infinity).
+  int stride = 0;      ///< Floats between two problems' bounds: 0 (shared) or Shape::tangent.
+
+  __device__ Bound bound(int index, int i, const float* x) const {
+    const detail::StateLocation l = Shape::StateList::LocateTangent(i);
+    if (l.ambient != l.tangent) {
+      return {-detail::Infinity(), detail::Infinity(), 0.f};
+    }
+    const int at = index * stride + i;
+    return {lower[at], upper[at], x[l.ambient_offset + (i - l.tangent_offset)]};
   }
 };
 
-}  // namespace detail
+
+// ---- The problem --------------------------------------------------------------------------
 
 /** @brief One problem structure (see the file comment). */
 template <class ShapeT, class StatesT, class FactorsT, class ConstraintsT = Constraints<>,
@@ -148,10 +150,10 @@ struct Problem<ShapeT, StatesT, Factors<F...>, Constraints<C...>, BoundsT> {
 
   using Shape = ShapeT;
 
-  StatesT states;                    ///< Where the states live (states.cuh).
+  StatesT states;                    ///< Where the states live (StateArrays, or the user's).
   detail::Tuple<F...> factors;       ///< One factor per FactorBlock.
   detail::Tuple<C...> constraints;   ///< One constraint per constraint block.
-  BoundsT bounds;                    ///< Box bounds (bounds.cuh), or NoBounds.
+  BoundsT bounds;                    ///< Box bounds (BoxBounds, or the user's), or NoBounds.
 
   // Thin forwarding: forced inline so the factors' code inlines into the minimizer as if called
   // directly (a deeper call chain makes nvcc emit out-of-line calls with local-memory frames).

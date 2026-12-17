@@ -20,7 +20,7 @@
 
 #pragma once
 
-#include "cunlsdx/config.cuh"
+#include "cunlsdx/detail/block.cuh"
 #include "cunlsdx/shape.cuh"
 
 namespace cunlsdx {

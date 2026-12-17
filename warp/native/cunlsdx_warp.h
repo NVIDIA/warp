@@ -125,21 +125,23 @@ template <class Shape, class Args, class Fn, int Block> struct WarpTerm {
 
     __device__ __forceinline__ float linearize(int index, int k, const float* x, Out& out) const
     {
+        auto& data = ::cunlsdx::detail::LinearizationAccess::Data(out);
+        using Data = ::cunlsdx::detail::LinearizationData<Shape::max_residual_dim, Shape::max_columns>;
         int32 meta[2];
         const float cost = fn(
-            args, index, Block, k, view(x, Shape::ambient), view(out.residual_data(), Out::kMaxResidualDim),
-            view(out.jacobian_data(), Out::kMaxResidualDim * Out::kMaxColumns),
-            view(out.column_data(), Out::kMaxColumns), view(meta, 2), int32(out.want_jacobian())
+            args, index, Block, k, view(x, Shape::ambient), view(data.residuals, Data::kMaxResidualDim),
+            view(data.jacobian, Data::kMaxResidualDim * Data::kMaxColumns), view(data.columns, Data::kMaxColumns),
+            view(meta, 2), int32(data.want_jacobian)
         );
         if (!meta[0]) {
             return out.deactivate();
         }
-        out.set_num_columns(meta[1]);
+        data.SetNumColumns(meta[1]);
 #if defined(CUNLSDX_DEBUG)
         for (int c = 0; c < meta[1]; ++c) {
             CUNLSDX_CHECK(
-                out.column(c) >= 0 && out.column(c) < Shape::tangent, "column %d of block %d is %d (n = %d)\n", c,
-                out.block(), out.column(c), Shape::tangent
+                data.columns[c] >= 0 && data.columns[c] < Shape::tangent, "column %d of block %d is %d (n = %d)\n", c,
+                data.block, data.columns[c], Shape::tangent
             );
         }
 #endif

@@ -9,12 +9,12 @@
  * unit quaternion x y z w, scale > 0). Tangent: δ = [φ, u, λ], applied on the right with the
  * decoupled retraction R' = R Exp(φ), p' = p + s R u, s' = s e^λ.
  *
- * Every manifold has the same members (manifolds.cuh); matrices are row-major.
+ * Every manifold has the same members (cunlsdx.cuh lists them); matrices are row-major.
  */
 
 #pragma once
 
-#include "cunlsdx/manifold/rotation.cuh"
+#include "cunlsdx/detail/rotation.cuh"
 
 namespace cunlsdx {
 
@@ -26,43 +26,43 @@ struct Sim3 {
   /** @brief y = x ⊞ δ (y may not alias x). */
   static CUNLSDX_HOST_DEVICE void Plus(const float* x, const float* delta, float* y) {
     float moved[3];
-    rotation::Rotate(x + 3, delta + 3, moved);
+    detail::rotation::Rotate(x + 3, delta + 3, moved);
     for (int i = 0; i < 3; ++i) {
       y[i] = x[i] + x[7] * moved[i];
     }
     float increment[4];
-    rotation::Exp(delta, increment);
-    rotation::Multiply(x + 3, increment, y + 3);
-    rotation::Normalize(y + 3);
+    detail::rotation::Exp(delta, increment);
+    detail::rotation::Multiply(x + 3, increment, y + 3);
+    detail::rotation::Normalize(y + 3);
     y[7] = x[7] * expf(delta[6]);
   }
 
   /** @brief δ = y ⊟ x: φ = Log(q_x⁻¹ q_y), u = R_xᵀ (p_y - p_x) / s_x, λ = log(s_y / s_x). */
   static CUNLSDX_HOST_DEVICE void Minus(const float* y, const float* x, float* delta) {
     float relative[4];
-    rotation::Conjugate(x + 3, relative);
-    rotation::Multiply(relative, y + 3, relative);
-    rotation::Log(relative, delta);
+    detail::rotation::Conjugate(x + 3, relative);
+    detail::rotation::Multiply(relative, y + 3, relative);
+    detail::rotation::Log(relative, delta);
     const float d[3] = {(y[0] - x[0]) / x[7], (y[1] - x[1]) / x[7], (y[2] - x[2]) / x[7]};
-    rotation::RotateInverse(x + 3, d, delta + 3);
+    detail::rotation::RotateInverse(x + 3, d, delta + 3);
     delta[6] = logf(y[7] / x[7]);
   }
 
   /** @brief c = a ∘ b: p = p_a + s_a R_a p_b, q = q_a q_b, s = s_a s_b (no aliasing). */
   static CUNLSDX_HOST_DEVICE void Compose(const float* a, const float* b, float* c) {
-    rotation::Rotate(a + 3, b, c);
+    detail::rotation::Rotate(a + 3, b, c);
     for (int i = 0; i < 3; ++i) {
       c[i] = a[i] + a[7] * c[i];
     }
-    rotation::Multiply(a + 3, b + 3, c + 3);
+    detail::rotation::Multiply(a + 3, b + 3, c + 3);
     c[7] = a[7] * b[7];
   }
 
   /** @brief b = a⁻¹: q = q_a⁻¹, s = 1 / s_a, p = -R_aᵀ p_a / s_a (b may not alias a). */
   static CUNLSDX_HOST_DEVICE void Inverse(const float* a, float* b) {
-    rotation::Conjugate(a + 3, b + 3);
+    detail::rotation::Conjugate(a + 3, b + 3);
     b[7] = 1.f / a[7];
-    rotation::Rotate(b + 3, a, b);
+    detail::rotation::Rotate(b + 3, a, b);
     for (int i = 0; i < 3; ++i) {
       b[i] = -b[7] * b[i];
     }
@@ -70,7 +70,7 @@ struct Sim3 {
 
   /** @brief out = s R p + t. */
   static CUNLSDX_HOST_DEVICE void Act(const float* x, const float* p, float* out) {
-    rotation::Rotate(x + 3, p, out);
+    detail::rotation::Rotate(x + 3, p, out);
     for (int i = 0; i < 3; ++i) {
       out[i] = x[7] * out[i] + x[i];
     }
@@ -80,14 +80,14 @@ struct Sim3 {
   static CUNLSDX_HOST_DEVICE void ActJacobian(const float* x, const float* p, float* J_x,
                                               float* J_p) {
     const float s = x[7];
-    rotation::RotatedPointJacobian(x + 3, p, s, J_x, 7, 0);
-    rotation::WriteMatrix(x + 3, s, J_x, 7, 3);
+    detail::rotation::RotatedPointJacobian(x + 3, p, s, J_x, 7, 0);
+    detail::rotation::WriteMatrix(x + 3, s, J_x, 7, 3);
     float rotated[3];
-    rotation::Rotate(x + 3, p, rotated);
+    detail::rotation::Rotate(x + 3, p, rotated);
     for (int i = 0; i < 3; ++i) {
       J_x[i * 7 + 6] = s * rotated[i];
     }
-    rotation::WriteMatrix(x + 3, s, J_p, 3, 0);
+    detail::rotation::WriteMatrix(x + 3, s, J_p, 3, 0);
   }
 
   /** @brief J = ∂((y ⊞ δ) ⊟ x)/∂δ (7 × 7) = diag(Jr⁻¹(φ), R_xᵀ R_y s_y / s_x, 1). */
@@ -97,12 +97,12 @@ struct Sim3 {
     }
     float delta[7];
     Minus(y, x, delta);
-    rotation::RightJacobianInverse(delta, J, 7, 0);
+    detail::rotation::RightJacobianInverse(delta, J, 7, 0);
     float relative[4];
-    rotation::Conjugate(x + 3, relative);
-    rotation::Multiply(relative, y + 3, relative);
+    detail::rotation::Conjugate(x + 3, relative);
+    detail::rotation::Multiply(relative, y + 3, relative);
     float R[9];
-    rotation::Matrix(relative, R);
+    detail::rotation::Matrix(relative, R);
     const float ratio = y[7] / x[7];
     for (int i = 0; i < 3; ++i) {
       for (int j = 0; j < 3; ++j) {

@@ -34,13 +34,31 @@
 
 #pragma once
 
-#include "cunlsdx/config.cuh"
+#include "cunlsdx/minimizer.cuh"
 #include "cunlsdx/detail/iteration.cuh"
-#include "cunlsdx/linear/cholesky.cuh"
-#include "cunlsdx/options.cuh"
-#include "cunlsdx/result.cuh"
+#include "cunlsdx/linear_solver.cuh"
 
 namespace cunlsdx {
+
+/** @brief Levenberg-Marquardt: solve (H + λD) δ = -g with D = max(diag H, min_diagonal). */
+struct LevenbergMarquardtOptions {
+  int max_num_iterations = 50;                 ///< Steps per solve, across continued calls.
+  int max_consecutive_rejected_steps = 10;     ///< Stop after this many rejected steps in a row.
+  float state_tolerance = 1e-10f;              ///< Converged once |δ|² is below this.
+  float cost_tolerance = 1e-10f;               ///< Converged once the cost is below this.
+  float relative_reduction_tolerance = 1e-7f;  ///< Converged once predicted reduction / cost is
+                                               ///< below this.
+  float min_gain_ratio = 1e-3f;   ///< Take a step iff actual / predicted reduction >= this.
+  float initial_damping = 1e-4f;  ///< λ of a fresh solve.
+  float min_damping = 1e-6f;      ///< Lower bound of λ. Damping below float32 resolution
+                                  ///< (≈1e-7 relative) leaves rank-deficient systems singular.
+  float max_damping = 1e10f;      ///< Upper bound of λ.
+  float damping_increase = 2.f;   ///< The k-th rejection in a row multiplies λ by this · 2^(k-1).
+  float damping_decrease = 0.5f;  ///< A good step (gain ratio > good_gain_ratio) multiplies λ by
+                                  ///< this.
+  float good_gain_ratio = 0.75f;  ///< See damping_decrease.
+  float min_diagonal = 1e-6f;     ///< Floor of D, so unobserved coordinates are still damped.
+};
 
 template <class Shape, class Exec = Block<64>, class Storage = Dense,
           class Linear = linear::Cholesky>
@@ -73,8 +91,11 @@ class LevenbergMarquardt {
    * @brief Minimizes one problem. Collective: every thread of the group calls it with the same
    * arguments.
    *
-   * @param problem The problem (problem.cuh) with P::Shape == Shape.
-   * @param problem Index of the problem, passed through to the problem.
+   * @param problem The problem (problem.cuh). Its type is deduced: a Problem<Shape, ...> (or any
+   *        type with the same members) whose Shape is this minimizer's Shape (checked at compile
+   *        time). The minimizer's class is fixed by the Shape alone; minimize is instantiated per
+   *        problem type.
+   * @param index Which problem of the batch: passed to the problem's states and factors.
    * @param options Run-time options.
    * @param state This problem's SolveState; read at the start, written at the end (by thread 0).
    * @param start What to keep from the previous call (Start).
@@ -82,11 +103,11 @@ class LevenbergMarquardt {
    *        Start::kContinue.
    * @return Termination, iterations and costs of this problem after the call.
    */
-  template <class P>
-  __device__ Result minimize(const P& problem, int index, const Options& options,
+  template <class ProblemT>
+  __device__ Result minimize(const ProblemT& problem, int index, const Options& options,
                              SolveState& state, Start start = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
-    detail::CheckProblemShape<Shape, P>();
+    detail::CheckProblemShape<Shape, ProblemT>();
     SolveState s = state;
     Group::Sync();  // every thread has read the state before thread 0 may write it back
     Restart(s, start, options);
@@ -130,8 +151,8 @@ class LevenbergMarquardt {
   }
 
   /** @brief One step: solve, judge, take or reject, adapt λ, check termination. */
-  template <class P>
-  __device__ float Step(const P& problem, int index, const Options& options, float cost,
+  template <class ProblemT>
+  __device__ float Step(const ProblemT& problem, int index, const Options& options, float cost,
                         SolveState& s) {
     const float damping = s.damping;
     const detail::StepMeasurements m = iteration_.Try(

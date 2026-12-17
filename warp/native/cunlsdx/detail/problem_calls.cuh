@@ -34,6 +34,8 @@ struct ProblemCalls {
   static constexpr int n = Shape::tangent;
   using Space = Workspace<Shape, Group, Storage, Linear>;
   using Out = cunlsdx::Linearization<Shape>;
+  using Access = LinearizationAccess;
+  using Data = LinearizationData<Shape::max_residual_dim, Shape::max_columns>;
 
   /** @brief Copies every state of problem `index` into ws.x. */
   template <class P>
@@ -78,13 +80,15 @@ struct ProblemCalls {
     float reduction = 0.f;
     Group::ForEach(Shape::factors, [&](int f) {
       const InstanceLocation l = Shape::FactorList::Locate(f);
-      Out out(l.block, l.index, l.first_residual, l.residual_dim, l.columns, true);
+      Out out = Access::Make<Out>(l.block, l.index, l.first_residual, l.residual_dim, l.columns,
+                                  true);
       costs[f] = problem.linearize(index, f, point, out);
-      out.CheckWritten();
+      const auto& data = Access::Data(out);
+      data.CheckWritten();
       if constexpr (Space::accumulate) {
-        Accumulate(out, hessian, gradient);
+        Accumulate(data, hessian, gradient);
       } else {
-        Scatter(out, ws);
+        Scatter(data, ws);
       }
       cost += costs[f];
       if (reference_costs != nullptr) {
@@ -110,12 +114,12 @@ struct ProblemCalls {
   }
 
   /** @brief Dense: copies the instance's residuals and Jacobian into r and J. */
-  static __device__ void Scatter(const Out& out, Space& ws) {
+  static __device__ void Scatter(const Data& out, Space& ws) {
     for (int i = 0; i < out.written_residuals(); ++i) {
-      const int residual = out.first_residual() + i;
-      ws.residuals[residual] = out.value(i);
-      for (int c = 0; c < out.num_columns(); ++c) {
-        ws.jacobian[residual * n + out.column(c)] += out.jacobian(i, c);
+      const int residual = out.first_residual + i;
+      ws.residuals[residual] = out.residuals[i];
+      for (int c = 0; c < out.written_columns(); ++c) {
+        ws.jacobian[residual * n + out.columns[c]] += out.J(i, c);
       }
     }
   }
@@ -125,20 +129,20 @@ struct ProblemCalls {
    * triangle gets one add per pair of Jacobian columns landing on it; two columns of one state (a
    * state read twice) add their cross term twice.
    */
-  static __device__ void Accumulate(const Out& out, float* hessian, float* gradient) {
+  static __device__ void Accumulate(const Data& out, float* hessian, float* gradient) {
     const int dim = out.written_residuals();
-    for (int a = 0; a < out.num_columns(); ++a) {
-      const int ca = out.column(a);
+    for (int a = 0; a < out.written_columns(); ++a) {
+      const int ca = out.columns[a];
       float g = 0.f;
       for (int i = 0; i < dim; ++i) {
-        g += out.jacobian(i, a) * out.value(i);
+        g += out.J(i, a) * out.residuals[i];
       }
       Group::Add(&gradient[ca], g);
       for (int b = 0; b <= a; ++b) {
-        const int cb = out.column(b);
+        const int cb = out.columns[b];
         float h = 0.f;
         for (int i = 0; i < dim; ++i) {
-          h += out.jacobian(i, a) * out.jacobian(i, b);
+          h += out.J(i, a) * out.J(i, b);
         }
         Group::Add(&hessian[PackedIndex(ca, cb)], ca == cb && a != b ? 2.f * h : h);
       }

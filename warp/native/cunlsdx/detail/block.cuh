@@ -16,6 +16,9 @@
 namespace cunlsdx {
 namespace detail {
 
+/** @brief +∞ in device code (NVRTC has no <cmath> macros). */
+__device__ inline float Infinity() { return __int_as_float(0x7f800000); }
+
 /**
  * @brief One problem per tile of W consecutive lanes of a warp (W = 4, 8, 16 or 32). Barriers
  * and reductions involve the tile's lanes only, so the other tiles of the block run (and stop)
@@ -221,9 +224,6 @@ struct BlockGroup {
  private:
   static constexpr int kWarps = BlockDim / 32;
   static constexpr unsigned kFullWarp = 0xffffffffu;
-
-  /** @brief +∞ (NVRTC has no <cmath> macros). */
-  static __device__ float Infinity() { return __int_as_float(0x7f800000); }
 
   /** @brief The reduction of one value per lane of a warp, returned to every lane. */
   template <class Op>

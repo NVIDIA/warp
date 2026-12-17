@@ -5,7 +5,7 @@
 
 /**
  * @file rotation.cuh
- * @brief Rotation math shared by the manifolds: unit quaternions (x, y, z, w, Hamilton product,
+ * @brief Rotation math behind the manifolds (manifold/*.cuh): unit quaternions (x, y, z, w, Hamilton product,
  * the layout of Warp's wp.quat), their exponential and logarithm, the inverse right Jacobian of
  * SO(3), and planar rotations. Matrices are row-major float arrays.
  */
@@ -15,6 +15,7 @@
 #define CUNLSDX_HOST_DEVICE __host__ __device__ inline
 
 namespace cunlsdx {
+namespace detail {
 namespace rotation {
 
 constexpr float kPi = 3.14159265358979323846f;
@@ -193,4 +194,5 @@ CUNLSDX_HOST_DEVICE void WriteMatrix2(float theta, float scale, float* J, int st
 }
 
 }  // namespace rotation
+}  // namespace detail
 }  // namespace cunlsdx

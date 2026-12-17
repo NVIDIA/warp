@@ -18,13 +18,20 @@
 
 #pragma once
 
-#include "cunlsdx/config.cuh"
+#include "cunlsdx/minimizer.cuh"
 #include "cunlsdx/detail/iteration.cuh"
-#include "cunlsdx/linear/cholesky.cuh"
-#include "cunlsdx/options.cuh"
-#include "cunlsdx/result.cuh"
+#include "cunlsdx/linear_solver.cuh"
 
 namespace cunlsdx {
+
+/** @brief Gauss-Newton: solve (H + εI) δ = -g, take the step iff the cost decreases. */
+struct GaussNewtonOptions {
+  int max_num_iterations = 50;     ///< Steps per solve, across continued calls.
+  float state_tolerance = 1e-10f;  ///< Converged once |δ|² is below this.
+  float cost_tolerance = 1e-10f;   ///< Converged once the cost is below this.
+  float regularization = 1e-6f;    ///< ε = regularization · max diag(H), keeps H factorable
+                                   ///< (smaller values vanish in float32 rounding).
+};
 
 template <class Shape, class Exec = Block<64>, class Storage = Dense,
           class Linear = linear::Cholesky>
@@ -52,11 +59,11 @@ class GaussNewton {
       : iteration_(scratch, linear) {}
 
   /** @brief Minimizes one problem; see LevenbergMarquardt::minimize. */
-  template <class P>
-  __device__ Result minimize(const P& problem, int index, const Options& options,
+  template <class ProblemT>
+  __device__ Result minimize(const ProblemT& problem, int index, const Options& options,
                              SolveState& state, Start start = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
-    detail::CheckProblemShape<Shape, P>();
+    detail::CheckProblemShape<Shape, ProblemT>();
     SolveState s = state;
     Group::Sync();  // every thread has read the state before thread 0 may write it back
     if (start != Start::kContinue || !s.started) {  // Gauss-Newton keeps nothing else
@@ -88,8 +95,8 @@ class GaussNewton {
 
  private:
   /** @brief One step: solve, take it iff the cost decreases, check termination. */
-  template <class P>
-  __device__ float Step(const P& problem, int index, const Options& options, float cost,
+  template <class ProblemT>
+  __device__ float Step(const ProblemT& problem, int index, const Options& options, float cost,
                         SolveState& s) {
     const float epsilon = fmaxf(options.regularization * iteration_.MaxDiagonal(), 1e-30f);
     const detail::StepMeasurements m =

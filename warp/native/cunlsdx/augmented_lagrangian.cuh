@@ -23,16 +23,32 @@
 
 #pragma once
 
-#include "cunlsdx/config.cuh"
+#include "cunlsdx/minimizer.cuh"
 #include "cunlsdx/detail/augmented_problem.cuh"
 #include "cunlsdx/detail/block.cuh"
 #include "cunlsdx/detail/problem_calls.cuh"
 #include "cunlsdx/levenberg_marquardt.cuh"
-#include "cunlsdx/linear/cholesky.cuh"
-#include "cunlsdx/options.cuh"
-#include "cunlsdx/result.cuh"
+#include "cunlsdx/linear_solver.cuh"
 
 namespace cunlsdx {
+
+/**
+ * @brief Augmented Lagrangian with Levenberg-Marquardt inner solves.
+ *
+ * Equality constraints c = 0 and inequality constraints c <= 0 become residuals √ρ(c + λ/ρ) and
+ * √ρ·max(0, c + μ/ρ). After each inner solve the multipliers are updated with the penalty the
+ * solve used, then the penalty of every constraint residual whose violation did not fall below
+ * violation_decrease times its previous violation grows.
+ */
+struct AugmentedLagrangianOptions {
+  LevenbergMarquardtOptions lm;        ///< Options of every inner solve.
+  int max_outer_iterations = 20;       ///< Multiplier updates per solve.
+  float constraint_tolerance = 1e-4f;  ///< Feasible once every violation is below this.
+  float initial_penalty = 10.f;        ///< ρ of a fresh solve, per constraint residual.
+  float penalty_growth = 10.f;         ///< Growth of ρ for residuals that do not improve enough.
+  float max_penalty = 1e8f;            ///< Upper bound of ρ.
+  float violation_decrease = 0.25f;    ///< Required violation decrease per outer iteration.
+};
 
 template <class Shape, class Exec = Block<64>, class Storage = Dense,
           class Linear = linear::Cholesky>
@@ -75,8 +91,8 @@ class AugmentedLagrangian {
         reduce_(values_ + kResiduals) {}
 
   /** @brief Minimizes one constrained problem. Collective; see LevenbergMarquardt::minimize. */
-  template <class P>
-  __device__ Result minimize(const P& problem, int index, const Options& options,
+  template <class ProblemT>
+  __device__ Result minimize(const ProblemT& problem, int index, const Options& options,
                              SolveState& state, Start start = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
     int started = state.started;
@@ -94,7 +110,7 @@ class AugmentedLagrangian {
       Group::ForEach(kResiduals, [&](int q) {
         state.multipliers[q] = 0.f;
         state.penalties[q] = options.initial_penalty;
-        state.violations[q] = Infinity();
+        state.violations[q] = detail::Infinity();
       });
       inner_start = Start::kFresh;
     }
@@ -105,11 +121,11 @@ class AugmentedLagrangian {
       // were judged by belong to the last solve and would make its first step look stalled.
       iterations = outer = running = 0;
       termination = kNotDetermined;
-      Group::ForEach(kResiduals, [&](int q) { state.violations[q] = Infinity(); });
+      Group::ForEach(kResiduals, [&](int q) { state.violations[q] = detail::Infinity(); });
     }
     Group::Sync();  // multipliers and penalties visible to the augmented problem
 
-    const detail::AugmentedProblem<P> augmented{problem, state.multipliers,
+    const detail::AugmentedProblem<ProblemT> augmented{problem, state.multipliers,
                                                           state.penalties};
     float initial_cost = 0.f;
     float final_cost = 0.f;
@@ -169,16 +185,18 @@ class AugmentedLagrangian {
   };
 
   /** @brief Raw constraint values c(x) at the inner solve's states, into values_. */
-  template <class P>
-  __device__ void EvaluateConstraints(const P& problem, int index) {
+  template <class ProblemT>
+  __device__ void EvaluateConstraints(const ProblemT& problem, int index) {
     Group::Fill(values_, kResiduals, 0.f);  // inactive instances leave their residuals at 0
     Group::ForEach(Shape::constraints, [&](int c) {
       const detail::InstanceLocation l = Shape::ConstraintList::Locate(c);
-      Linearization<Shape> out(l.block, l.index, l.first_residual, l.residual_dim, l.columns,
-                               false);
+      using Access = detail::LinearizationAccess;
+      auto out = Access::Make<Linearization<Shape>>(l.block, l.index, l.first_residual,
+                                                    l.residual_dim, l.columns, false);
       problem.constrain(index, c, inner_.states(), out);
-      for (int i = 0; i < out.written_residuals(); ++i) {
-        values_[out.first_residual() + i] = out.value(i);
+      const auto& data = Access::Data(out);
+      for (int i = 0; i < data.written_residuals(); ++i) {
+        values_[data.first_residual + i] = data.residuals[i];
       }
     });
     Group::Sync();
@@ -189,8 +207,8 @@ class AugmentedLagrangian {
   }
 
   /** @brief Steps 2 to 4 of an outer iteration, one constraint residual per thread. */
-  template <class P>
-  __device__ Update UpdateMultipliers(const P& problem, int index,
+  template <class ProblemT>
+  __device__ Update UpdateMultipliers(const ProblemT& problem, int index,
                                       const Options& options, SolveState& state) {
     EvaluateConstraints(problem, index);
     float largest = 0.f;
@@ -217,8 +235,8 @@ class AugmentedLagrangian {
   }
 
   /** @brief Largest residual violation at the current states (for the Result). */
-  template <class P>
-  __device__ float MaxViolation(const P& problem, int index) {
+  template <class ProblemT>
+  __device__ float MaxViolation(const ProblemT& problem, int index) {
     EvaluateConstraints(problem, index);
     float largest = 0.f;
     Group::ForEach(kResiduals, [&](int q) { largest = fmaxf(largest, Violation(q, values_[q])); });

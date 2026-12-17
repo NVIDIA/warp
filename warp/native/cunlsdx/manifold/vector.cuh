@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "cunlsdx/manifold/rotation.cuh"
+#include "cunlsdx/detail/rotation.cuh"
 
 namespace cunlsdx {
 
