@@ -207,8 +207,8 @@ def _return_type(fn):
     return value
 
 
-def rows_of(value_type) -> int:
-    """Rows of a residual of this type: 1 for float, the length for a vector."""
+def residual_dim_of(value_type) -> int:
+    """Residual dimension of a residual of this type: 1 for float, the length for a vector."""
     if value_type in (float, wp.float32):
         return 1
     if wp_types.type_is_vector(value_type) and value_type._wp_scalar_type_ == wp.float32:
@@ -230,7 +230,7 @@ class Term:
     weight: float = 1.0
     jacobian: typing.Any = field(default_factory=Autodiff)
     active: typing.Any = None  # None, a bool/int array (N, K) or (1, K), or a @wp.func
-    rows: int = 0
+    residual_dim: int = 0
 
     def index(self, j: int) -> wp.array:
         """The index array of input j (for ``states[int]`` / ``states[list]`` conveniences)."""
@@ -264,7 +264,7 @@ class Problem:
             loss: A robust loss (``ls.Huber``, ``ls.Cauchy``, ``ls.SoftL1``, ``ls.Arctan``).
             weight: A constant scale of the residual.
             jacobian: ``ls.Autodiff()`` (default), ``ls.Numeric(step)``, or a ``@wp.func`` with
-                the same parameters returning the rows x Σtangent Jacobian.
+                the same parameters returning the (residual dim) x Σtangent Jacobian.
             active: An int32/bool array ``(N, K)`` or ``(1, K)``; zero switches an instance off.
         """
         return self._add(
@@ -293,7 +293,7 @@ class Problem:
                 f"Problem: {term.fn.key} takes {len(params)} inputs (got {len(term.inputs)}). "
                 "Fix: pass one input per parameter, in order."
             )
-        term.rows = rows_of(_return_type(term.fn))
+        term.residual_dim = residual_dim_of(_return_type(term.fn))
         self.terms.append(term)
         return term
 
@@ -303,5 +303,5 @@ class Problem:
 
     @property
     def constraints(self) -> list[Term]:
-        # Equality rows come first in the constraint block, then inequality rows.
-        return [t for t in self.terms if t.kind == "equality"] + [t for t in self.terms if t.kind == "inequality"]
+        # In the order they were added: each is one Equalities or Inequalities block of the Shape.
+        return [t for t in self.terms if t.kind != "factor"]

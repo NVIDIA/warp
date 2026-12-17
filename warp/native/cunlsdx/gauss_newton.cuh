@@ -11,20 +11,23 @@
  * Each step solves (H + εI) δ = -g, with ε = regularization · max diag(H) only to keep H
  * factorable, and takes x ⊞ δ iff the cost decreases (below float32 resolution of the cost: iff
  * the gradient does). An undamped step cannot be retried differently, so a step that does not
- * decrease the cost ends the solve (kNoCostDecrease).
+ * decrease the cost ends the solve (kNoCostDecrease). A singular system is retried with a
+ * diagonal shift (detail/normal_equations.cuh); if every retry fails the solve ends with
+ * kNonFiniteStep.
  */
 
 #pragma once
 
 #include "cunlsdx/config.cuh"
 #include "cunlsdx/detail/iteration.cuh"
-#include "cunlsdx/linear/block_cholesky.cuh"
+#include "cunlsdx/linear/cholesky.cuh"
 #include "cunlsdx/options.cuh"
 #include "cunlsdx/result.cuh"
 
 namespace cunlsdx {
 
-template <class Shape, class Exec = Block<64>, class Linear = linear::BlockCholesky>
+template <class Shape, class Exec = Block<64>, class Storage = Dense,
+          class Linear = linear::Cholesky>
 class GaussNewton {
  public:
   using Options = GaussNewtonOptions;
@@ -36,12 +39,13 @@ class GaussNewton {
     int termination;  ///< Termination code; kNotDetermined while iterating.
   };
 
-  /** @brief The threads solving one problem (Block<N>: N, Thread: 1). */
+  /** @brief The threads solving one problem (Block<N>: N, Tile<W>: W, Thread: 1). */
   using Group = typename Exec::Group;
   static constexpr int block_dim = Group::size;
 
-  /** @brief Bytes of scratch a call needs: shared memory for Block, per-thread for Thread. */
-  static constexpr int scratch_bytes = detail::Iteration<Shape, Group, Linear>::scratch_bytes;
+  /** @brief Bytes of scratch a call needs (per problem): shared memory for Block and Tile,
+   * per-thread memory for Thread. */
+  static constexpr int scratch_bytes = detail::Iteration<Shape, Group, Storage, Linear>::scratch_bytes;
 
   /** @brief Binds the scratch memory and the linear solver (stateless ones need no argument). */
   __device__ explicit GaussNewton(void* scratch, Linear linear = Linear{})
@@ -98,7 +102,7 @@ class GaussNewton {
     }
 
     if (!m.finite()) {
-      s.termination = kNonFiniteStep;  // the same undamped step would fail again
+      s.termination = kNonFiniteStep;  // singular even after the shifted retries
     } else if (accept && m.new_cost < options.cost_tolerance) {
       s.termination = kCostTolerance;
     } else if (m.step_norm_squared < options.state_tolerance) {
@@ -111,7 +115,7 @@ class GaussNewton {
     return cost;
   }
 
-  detail::Iteration<Shape, Group, Linear> iteration_;
+  detail::Iteration<Shape, Group, Storage, Linear> iteration_;
 };
 
 }  // namespace cunlsdx

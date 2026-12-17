@@ -59,10 +59,10 @@ struct StepMeasurements {
   }
 };
 
-template <class Shape, class Group, class Linear>
+template <class Shape, class Group, class Storage, class Linear>
 class Iteration {
  public:
-  using Space = Workspace<Shape, Group>;
+  using Space = Workspace<Shape, Group, Storage, Linear>;
   static constexpr int scratch_bytes = Space::bytes;
 
   __device__ Iteration(void* scratch, Linear linear) : ws_(scratch), linear_(linear) {}
@@ -72,7 +72,7 @@ class Iteration {
   __device__ float Begin(const Evaluator& evaluator, int problem) {
     Eval::Load(evaluator, problem, ws_);
     Bounds::Release(ws_);
-    const float cost = Eval::Linearize(evaluator, problem, ws_.x, ws_.item_cost, nullptr,
+    const float cost = Eval::Linearize(evaluator, problem, ws_.x, ws_.factor_cost, nullptr,
                                        ws_.hessian, ws_.gradient, ws_)
                            .cost;
     if constexpr (!Space::accumulate) {
@@ -93,27 +93,29 @@ class Iteration {
                                   Damping&& damping) {
     StepMeasurements m{};
     m.cost = cost;
-    if constexpr (Shape::bounded) {
+    constexpr bool bounded = HasBound<Evaluator>::value;
+    if constexpr (bounded) {
       Bounds::HoldActive(evaluator, problem, ws_);
     }
     m.gradient_norm_squared = Normal::GradientNormSquared(ws_.gradient, ws_);
-    m.solved = Normal::SolveDamped(linear_, damping, ws_);
-    if constexpr (Shape::bounded) {
+    typename Normal::Model model{};
+    m.solved = Normal::SolveDamped(linear_, damping, ws_, model);
+    if constexpr (bounded) {
       for (int k = 0; k < kBoundRefinements && m.solved && Bounds::HoldCrossings(ws_); ++k) {
-        m.solved = Normal::SolveDamped(linear_, damping, ws_);
+        m.solved = Normal::SolveDamped(linear_, damping, ws_, model);
       }
       if (m.solved) {
         Bounds::Clamp(ws_);
+        model = Normal::Predict(ws_);  // clamping may have shortened the step
       }
     }
     m.new_cost = Infinity();
     if (m.solved) {
-      const auto model = Normal::Predict(ws_);
       m.predicted_reduction = model.predicted_reduction;
       m.step_norm_squared = model.step_norm_squared;
       Eval::MoveToTrial(evaluator, ws_);
       const Evaluated trial =
-          Eval::Linearize(evaluator, problem, ws_.trial_x, ws_.trial_item_cost, ws_.item_cost,
+          Eval::Linearize(evaluator, problem, ws_.trial_x, ws_.trial_factor_cost, ws_.factor_cost,
                           ws_.trial_hessian, ws_.trial_gradient, ws_);
       m.new_cost = trial.cost;
       m.cost_reduction = trial.cost_reduction;
@@ -140,9 +142,9 @@ class Iteration {
   __device__ const float* states() const { return ws_.x; }
 
  private:
-  using Normal = NormalEquations<Shape, Group, Linear>;
-  using Bounds = BoxBounds<Shape, Group>;
-  using Eval = Evaluation<Shape, Group>;
+  using Normal = NormalEquations<Shape, Group, Storage, Linear>;
+  using Bounds = BoxBounds<Space, Group>;
+  using Eval = Evaluation<Shape, Group, Storage, Linear>;
 
   /** @brief Re-solves with bound crossings held at most this many times per step. */
   static constexpr int kBoundRefinements = 3;
@@ -154,12 +156,7 @@ class Iteration {
 /** @brief Checks at compile time that an evaluator answers for the minimizer's Shape. */
 template <class Shape, class Evaluator>
 __device__ constexpr void CheckEvaluatorShape() {
-  using E = typename Evaluator::Shape;
-  static_assert(E::tangent == Shape::tangent && E::ambient == Shape::ambient &&
-                    E::rows == Shape::rows && E::states == Shape::states &&
-                    E::factors == Shape::factors && E::bounded == Shape::bounded &&
-                    E::max_rows == Shape::max_rows && E::max_columns == Shape::max_columns &&
-                    E::storage == Shape::storage,
+  static_assert(IsSame<typename Evaluator::Shape, Shape>::value,
                 "minimize: the evaluator's Shape differs from the minimizer's Shape");
 }
 

@@ -3,8 +3,9 @@
 
 """Tests of warp.optim.least_squares.
 
-Problems over user arrays, the three Jacobian modes, bounds, constraints, index arrays, custom
-manifolds, in-kernel use, graphs and budgets.
+Problems over user arrays, the three Jacobian modes, bounds, constraints, index arrays, custom and
+built-in manifolds, block / tile / thread execution, singular systems, in-kernel use, graphs and
+budgets.
 """
 
 import unittest
@@ -280,6 +281,204 @@ def test_active_mask(test, device):
     np.testing.assert_allclose(solution[[1, 3]], [[1.0, 0.0], [1.0, 0.0]])
 
 
+def test_tile_execution(test, device):
+    """Several problems per block give the answer.
+
+    Every tile size, a partly empty last block, accumulated normal equations, and a user kernel.
+    """
+    for tile_dim, storage in ((4, "dense"), (8, "accumulate"), (16, "dense"), (32, "dense")):
+        params, t, y, truth = exponential_data(37, 32, device)
+        problem = ls.Problem()
+        problem.add_factor(exponential_residual, ls.States(params), t, y)
+        lm = ls.LevenbergMarquardt(problem, execution="tile", tile_dim=tile_dim, jacobian_storage=storage)
+        test.assertEqual(lm.problems_per_block, 32 // tile_dim)
+        lm.solve()
+        np.testing.assert_allclose(params.numpy(), truth, atol=1e-3, err_msg=f"tile_dim {tile_dim}")
+
+    params, t, y, truth = exponential_data(19, 32, device)
+    problem = ls.Problem()
+    problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=exponential_jacobian)
+    lm = ls.LevenbergMarquardt(problem, execution="tile", tile_dim=8, block_dim=64)
+    iterations = wp.zeros(19, dtype=int, device=device)
+
+    # Its own module: a module is compiled for one block_dim, and this one differs from the other
+    # user kernels of this file.
+    @wp.kernel(enable_backward=False, module="unique")
+    def solve_in_tiles(args: lm.Args, iterations: wp.array(dtype=int)):
+        block, lane = wp.tid()
+        problem = block * wp.static(lm.problems_per_block) + lane // wp.static(lm.tile_dim)
+        if problem < iterations.shape[0]:
+            r = lm.minimize(args, problem, 100, int(ls.Start.FRESH))
+            if lane % wp.static(lm.tile_dim) == 0:
+                iterations[problem] = r.iterations
+
+    blocks = (19 + lm.problems_per_block - 1) // lm.problems_per_block
+    wp.launch_tiled(solve_in_tiles, dim=[blocks], inputs=[lm.args, iterations], block_dim=lm.block_dim, device=device)
+    np.testing.assert_allclose(params.numpy(), truth, atol=1e-3)
+    test.assertTrue(np.all(iterations.numpy() > 0))
+
+
+@wp.func
+def rank_deficient_residual(x: wp.vec4, t: float, y: float) -> float:
+    return (x[0] + x[1]) * t + x[2] - y  # only a + b and c are observed; d is unused
+
+
+def test_singular_systems(test, device):
+    """A rank-deficient problem converges with no regularization at all.
+
+    It has a gauge direction and an unobserved coordinate; the damped solve retries with a
+    diagonal shift.
+    """
+    n = 4
+    t = np.linspace(0.0, 1.0, 16, dtype=np.float32)
+    y = (2.0 + np.arange(n, dtype=np.float32))[:, None] * t[None, :] - 1.0
+    for minimizer, options in (
+        (ls.GaussNewton, {"regularization": 0.0}),
+        (ls.LevenbergMarquardt, {"min_diagonal": 0.0}),
+    ):
+        for execution in ("block", "thread"):
+            x = wp.array(np.tile([0.0, 0.0, 0.0, 0.5], (n, 1)).astype(np.float32), dtype=wp.vec4, device=device)
+            problem = ls.Problem()
+            problem.add_factor(
+                rank_deficient_residual,
+                ls.States(x),
+                wp.array(t[None, :], dtype=float, device=device),
+                wp.array(y.astype(np.float32), dtype=float, device=device),
+            )
+            solver = minimizer(problem, execution=execution, **options)
+            solver.solve()
+            solution = x.numpy()
+            message = f"{minimizer.__name__}, {execution}"
+            np.testing.assert_allclose(solution[:, 0] + solution[:, 1], 2.0 + np.arange(n), atol=1e-3, err_msg=message)
+            np.testing.assert_allclose(solution[:, 2], -1.0, atol=1e-3, err_msg=message)
+            np.testing.assert_allclose(solution[:, 3], 0.5, err_msg=message)
+            termination = solver.result.numpy()["termination"]
+            test.assertTrue(np.all((termination >= 2) & (termination <= 5)), message)
+
+
+@wp.func
+def so2_rotate(theta: float, p: wp.vec2) -> wp.vec2:
+    c = wp.cos(theta)
+    s = wp.sin(theta)
+    return wp.vec2(c * p[0] - s * p[1], s * p[0] + c * p[1])
+
+
+@wp.func
+def so2_alignment(theta: float, p: wp.vec2, q: wp.vec2) -> wp.vec2:
+    return so2_rotate(theta, p) - q
+
+
+@wp.func
+def sim2_alignment(x: ls.Sim2.storage, p: wp.vec2, q: wp.vec2) -> wp.vec2:
+    return ls.sim2_transform_point(x, p) - q
+
+
+@wp.func
+def sim3_alignment(x: ls.Sim3.storage, p: wp.vec3, q: wp.vec3) -> wp.vec3:
+    return ls.sim3_transform_point(x, p) - q
+
+
+def test_similarity_manifolds(test, device):
+    """SO2, Sim2 and Sim3 states recover a known transform from point pairs.
+
+    The Jacobians come from autodiff through each manifold's plus.
+    """
+    rng = np.random.default_rng(4)
+    n, k = 8, 12
+    angle = rng.uniform(-1.0, 1.0, n).astype(np.float32)
+    scale = rng.uniform(0.5, 2.0, n).astype(np.float32)
+    shift2 = rng.uniform(-1.0, 1.0, (n, 2)).astype(np.float32)
+    points2 = rng.uniform(-1.0, 1.0, (n, k, 2)).astype(np.float32)
+    c, s = np.cos(angle)[:, None], np.sin(angle)[:, None]
+    rotated = np.stack([c * points2[..., 0] - s * points2[..., 1], s * points2[..., 0] + c * points2[..., 1]], -1)
+
+    theta = wp.zeros(n, dtype=float, device=device)
+    problem = ls.Problem()
+    problem.add_factor(
+        so2_alignment,
+        ls.States(theta, ls.SO2),
+        wp.array(points2, dtype=wp.vec2, device=device),
+        wp.array(rotated, dtype=wp.vec2, device=device),
+    )
+    ls.LevenbergMarquardt(problem).solve()
+    np.testing.assert_allclose(theta.numpy(), angle, atol=1e-4)
+
+    sim2 = wp.array(np.tile([0.0, 0.0, 0.0, 1.0], (n, 1)).astype(np.float32), dtype=ls.Sim2.storage, device=device)
+    problem = ls.Problem()
+    problem.add_factor(
+        sim2_alignment,
+        ls.States(sim2, ls.Sim2),
+        wp.array(points2, dtype=wp.vec2, device=device),
+        wp.array(scale[:, None, None] * rotated + shift2[:, None, :], dtype=wp.vec2, device=device),
+    )
+    ls.LevenbergMarquardt(problem).solve()
+    expected = np.concatenate([shift2, angle[:, None], scale[:, None]], axis=1)
+    np.testing.assert_allclose(sim2.numpy(), expected, atol=1e-4)
+
+    # Sim3: rotations about random axes.
+    axes = rng.normal(size=(n, 3))
+    axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+    half = 0.5 * angle[:, None]
+    quats = np.concatenate([np.sin(half) * axes, np.cos(half)], axis=1).astype(np.float32)
+    shift3 = rng.uniform(-1.0, 1.0, (n, 3)).astype(np.float32)
+    points3 = rng.uniform(-1.0, 1.0, (n, k, 3)).astype(np.float32)
+    targets = np.empty_like(points3)
+    for i in range(n):
+        x, y, z, w = quats[i]
+        R = np.array(
+            [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+            ]
+        )
+        targets[i] = scale[i] * points3[i] @ R.T + shift3[i]
+    sim3 = wp.array(np.tile([0, 0, 0, 0, 0, 0, 1, 1], (n, 1)).astype(np.float32), dtype=ls.Sim3.storage, device=device)
+    problem = ls.Problem()
+    problem.add_factor(
+        sim3_alignment,
+        ls.States(sim3, ls.Sim3),
+        wp.array(points3, dtype=wp.vec3, device=device),
+        wp.array(targets, dtype=wp.vec3, device=device),
+    )
+    ls.LevenbergMarquardt(problem).solve()
+    solved = sim3.numpy()
+    sign = np.sign(solved[:, 6] * quats[:, 3])[:, None]  # q and -q are the same rotation
+    np.testing.assert_allclose(solved[:, :3], shift3, atol=1e-4)
+    np.testing.assert_allclose(sign * solved[:, 3:7], quats, atol=1e-4)
+    np.testing.assert_allclose(solved[:, 7], scale, atol=1e-4)
+
+
+@wp.func
+def first_coordinate_at_most_half(x: wp.vec3) -> float:
+    return x[0] - 0.5
+
+
+def test_constraint_order(test, device):
+    """Equality and inequality constraints in any order (each is its own block)."""
+    x = wp.array(np.tile([0.0, 0.0, 1.0], (4, 1)).astype(np.float32), dtype=wp.vec3, device=device)
+    targets = wp.array(np.tile([2.0, 0.0, 2.0], (4, 1)).astype(np.float32), dtype=wp.vec3, device=device)
+    states = ls.States(x)
+    problem = ls.Problem()
+    problem.add_factor(to_target, states, targets)
+    problem.add_constraint(first_coordinate_at_most_half, states, kind="inequality")
+    problem.add_constraint(on_unit_sphere, states, kind="equality")
+    ls.AugmentedLagrangian(problem, constraint_tolerance=1e-6).solve()
+    np.testing.assert_allclose(x.numpy(), np.tile([0.5, 0.0, 0.75**0.5], (4, 1)), atol=1e-3)
+
+
+def test_single_index_broadcasts(test, device):
+    """states[1] (one index) is read by every instance of a factor whose data has K values."""
+    _, t, y, truth = exponential_data(8, 32, device)
+    slots = wp.array(np.tile([[5.0, 5.0], [1.0, 0.0]], (8, 1, 1)).astype(np.float32), dtype=wp.vec2, device=device)
+    states = ls.States(slots)
+    problem = ls.Problem()
+    problem.add_factor(exponential_residual, states[1], t, y)
+    ls.LevenbergMarquardt(problem).solve()
+    np.testing.assert_allclose(slots.numpy()[:, 1], truth, atol=1e-3)
+    np.testing.assert_allclose(slots.numpy()[:, 0], 5.0)  # unused slot: unchanged
+
+
 def test_validation_messages(test, device):
     params = wp.zeros(4, dtype=wp.vec2, device=device)
     y = wp.zeros((3, 8), dtype=float, device=device)  # wrong leading dimension
@@ -313,6 +512,11 @@ for name in [
     "test_budgeted_calls_continue",
     "test_active_mask",
     "test_validation_messages",
+    "test_tile_execution",
+    "test_singular_systems",
+    "test_similarity_manifolds",
+    "test_constraint_order",
+    "test_single_index_broadcasts",
 ]:
     add_function_test(TestLeastSquares, name, globals()[name], devices=devices)
 

@@ -7,12 +7,17 @@ A manifold has a storage dtype (what the user's array holds), a tangent size (it
 normal equations) and ``plus(x, d) -> x ⊞ d``, a Warp function. Built-in ``plus`` functions are
 differentiable at ``d = 0``, so Warp autodiff can differentiate residuals through them.
 
-Tangent conventions (right perturbation):
+Tangent conventions (right perturbation, decoupled; the same as cuNLSDx's manifold/*.cuh):
 
 * ``Vector(n)``: ``x + d``.
+* ``SO2`` (``float`` θ): ``θ + d``.
+* ``SE2`` (``wp.vec3`` = x, y, θ): ``d = [v_x, v_y, θ]``; ``p + R(θ) v``, ``θ + dθ``.
+* ``Sim2`` (``vec4`` = x, y, θ, s): ``d = [u_x, u_y, θ, λ]``; ``p + s R(θ) u``, ``θ + dθ``, ``s e^λ``.
 * ``SO3`` (``wp.quat``): ``q · Exp(φ)``.
 * ``SE3`` (``wp.transform``): ``d = [φ, rho]``; rotation ``R · Exp(φ)``, translation ``p + R rho``.
-* ``SE2`` (``wp.vec3`` = x, y, θ): ``d = [dx, dy, dθ]`` in the body frame.
+* ``Sim3`` (``vec8`` = p, q (x y z w), s): ``d = [φ, u, λ]``; ``R Exp(φ)``, ``p + s R u``, ``s e^λ``.
+
+``sim2_transform_point`` and ``sim3_transform_point`` apply a similarity to a point in residuals.
 """
 
 import functools
@@ -110,6 +115,46 @@ def _scalar_plus(x: wp.float32, d: wp.types.vector(1, wp.float32)) -> wp.float32
     return x + d[0]
 
 
+vec4 = wp.types.vector(4, wp.float32)
+vec7 = wp.types.vector(7, wp.float32)
+vec8 = wp.types.vector(8, wp.float32)
+
+
+@wp.func
+def _sim2_plus(x: vec4, d: vec4) -> vec4:
+    c = wp.cos(x[2])
+    s = wp.sin(x[2])
+    return vec4(
+        x[0] + x[3] * (c * d[0] - s * d[1]),
+        x[1] + x[3] * (s * d[0] + c * d[1]),
+        x[2] + d[2],
+        x[3] * wp.exp(d[3]),
+    )
+
+
+@wp.func
+def _sim3_plus(x: vec8, d: vec7) -> vec8:
+    q = wp.quat(x[3], x[4], x[5], x[6])
+    p = wp.vec3(x[0], x[1], x[2]) + x[7] * wp.quat_rotate(q, wp.vec3(d[3], d[4], d[5]))
+    r = wp.normalize(q * so3_exp(wp.vec3(d[0], d[1], d[2])))
+    return vec8(p[0], p[1], p[2], r[0], r[1], r[2], r[3], x[7] * wp.exp(d[6]))
+
+
+@wp.func
+def sim2_transform_point(x: vec4, p: wp.vec2) -> wp.vec2:
+    """``s R(θ) p + t`` for a Sim2 state ``x = (x, y, θ, s)``."""
+    c = wp.cos(x[2])
+    s = wp.sin(x[2])
+    return wp.vec2(x[3] * (c * p[0] - s * p[1]) + x[0], x[3] * (s * p[0] + c * p[1]) + x[1])
+
+
+@wp.func
+def sim3_transform_point(x: vec8, p: wp.vec3) -> wp.vec3:
+    """``s R p + t`` for a Sim3 state ``x = (p, q, s)``."""
+    q = wp.quat(x[3], x[4], x[5], x[6])
+    return x[7] * wp.quat_rotate(q, p) + wp.vec3(x[0], x[1], x[2])
+
+
 @functools.cache
 def _vector_plus(n: int):
     vec = wp.types.vector(n, wp.float32)
@@ -141,7 +186,18 @@ SE3 = Manifold(wp.transform, 6, _se3_plus, name="SE3")
 """Rigid transforms, stored as ``wp.transform``; tangent ``[φ, rho]``."""
 
 SE2 = Manifold(wp.vec3, 3, _se2_plus, name="SE2")
-"""Planar poses, stored as ``wp.vec3`` (x, y, θ); tangent ``[dx, dy, dθ]`` in the body frame."""
+"""Planar poses, stored as ``wp.vec3`` (x, y, θ); tangent ``[v_x, v_y, θ]`` in the body frame."""
+
+SO2 = Manifold(wp.float32, 1, _scalar_plus, name="SO2")
+"""Planar rotations, stored as the angle θ (``float``); tangent ``[θ]``. Unlike ``Vector(1)``,
+not Euclidean: no box bounds."""
+
+Sim2 = Manifold(vec4, 4, _sim2_plus, name="Sim2")
+"""Planar similarities, stored as ``vec4`` (x, y, θ, s); tangent ``[u_x, u_y, θ, λ]``."""
+
+Sim3 = Manifold(vec8, 7, _sim3_plus, name="Sim3")
+"""Similarities, stored as ``vec8`` (translation, quaternion x y z w, scale); tangent
+``[φ, u, λ]``."""
 
 
 def default_manifold(dtype) -> Manifold:

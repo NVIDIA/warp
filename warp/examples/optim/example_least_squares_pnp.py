@@ -70,7 +70,9 @@ class Example:
             loss=ls.Cauchy(2.0),
             jacobian=jacobian,
         )
-        self.lm = ls.LevenbergMarquardt(problem, linear_solver="cusolverdx", max_num_iterations=30)
+        # Several small problems per thread block (one per tile of threads): 1.5x faster than one
+        # problem per block for this n = 6 problem.
+        self.lm = ls.LevenbergMarquardt(problem, execution="tile", max_num_iterations=30)
 
     def reset(self):
         self.poses.assign(self.initial)

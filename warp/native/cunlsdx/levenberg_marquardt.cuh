@@ -5,10 +5,12 @@
 
 /**
  * @file levenberg_marquardt.cuh
- * @brief Device-side Levenberg-Marquardt: minimizes one problem per thread group (Block<N> or
- * Thread).
+ * @brief Device-side Levenberg-Marquardt: minimizes one problem per thread group (Block<N>,
+ * Tile<W> or Thread).
  *
  *   using Lm = cunlsdx::LevenbergMarquardt<MyEvaluator::Shape, cunlsdx::Block<64>>;
+ *   // full form: LevenbergMarquardt<Shape, Exec = Block<64>, Storage = Dense,
+ *   //                               Linear = linear::Cholesky>
  *
  *   __global__ void solve(MyEvaluator evaluator, Lm::Options options, Lm::SolveState* states,
  *                         cunlsdx::Result* results) {
@@ -23,20 +25,23 @@
  * Each step solves (H + λD) δ = -g with D = max(diag H, min_diagonal) and takes x ⊞ δ iff the
  * gain ratio (actual / predicted reduction) reaches min_gain_ratio. Below float32 resolution of
  * the cost, the step is judged by the gradient instead. λ grows on rejections (Nielsen: the k-th
- * in a row multiplies it by damping_increase · 2^(k-1)) and shrinks after good steps.
+ * in a row multiplies it by damping_increase · 2^(k-1)) and shrinks after good steps. A system
+ * that stays singular after the shifted retries (detail/normal_equations.cuh) counts as a
+ * rejected step.
  */
 
 #pragma once
 
 #include "cunlsdx/config.cuh"
 #include "cunlsdx/detail/iteration.cuh"
-#include "cunlsdx/linear/block_cholesky.cuh"
+#include "cunlsdx/linear/cholesky.cuh"
 #include "cunlsdx/options.cuh"
 #include "cunlsdx/result.cuh"
 
 namespace cunlsdx {
 
-template <class Shape, class Exec = Block<64>, class Linear = linear::BlockCholesky>
+template <class Shape, class Exec = Block<64>, class Storage = Dense,
+          class Linear = linear::Cholesky>
 class LevenbergMarquardt {
  public:
   using Options = LevenbergMarquardtOptions;
@@ -50,12 +55,13 @@ class LevenbergMarquardt {
     int termination;  ///< Termination code; kNotDetermined while iterating.
   };
 
-  /** @brief The threads solving one problem (Block<N>: N, Thread: 1). */
+  /** @brief The threads solving one problem (Block<N>: N, Tile<W>: W, Thread: 1). */
   using Group = typename Exec::Group;
   static constexpr int block_dim = Group::size;
 
-  /** @brief Bytes of scratch a call needs: shared memory for Block, per-thread for Thread. */
-  static constexpr int scratch_bytes = detail::Iteration<Shape, Group, Linear>::scratch_bytes;
+  /** @brief Bytes of scratch a call needs (per problem): shared memory for Block and Tile,
+   * per-thread memory for Thread. */
+  static constexpr int scratch_bytes = detail::Iteration<Shape, Group, Storage, Linear>::scratch_bytes;
 
   /** @brief Binds the scratch memory and the linear solver (stateless ones need no argument). */
   __device__ explicit LevenbergMarquardt(void* scratch, Linear linear = Linear{})
@@ -173,7 +179,7 @@ class LevenbergMarquardt {
     return cost;
   }
 
-  detail::Iteration<Shape, Group, Linear> iteration_;
+  detail::Iteration<Shape, Group, Storage, Linear> iteration_;
 };
 
 }  // namespace cunlsdx

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """From a :class:`Problem` to its layout: state groups and their offsets, how every factor input
-is read, the row and instance ranges, the compile-time sizes, and the configuration key that
+is read, the instance ranges, the blocks of the cuNLSDx Shape, and the configuration key that
 decides when compiled code can be reused.
 
 The layout holds no code; :mod:`._codegen` turns it into Warp functions.
@@ -57,14 +57,13 @@ class Binding:
 
 @dataclass
 class TermLayout:
-    """One factor or constraint with its bindings, instances and rows."""
+    """One factor or constraint with its bindings and instances: one block of the Shape."""
 
     term: Term
     name: str
     bindings: list[Binding]
     count: int  # instances per problem (K)
     first_item: int  # global index of instance 0 among factors (or among constraints)
-    first_row: int  # row of instance 0 (objective rows, or rows of the constraint block)
     active_name: str | None = None
     active_per_problem: bool = False
 
@@ -145,44 +144,36 @@ def build_layout(problem: Problem, kind: Kind) -> Layout:
             raise ValueError("Problem: all arrays must be on one device. Fix: allocate them on the same CUDA device.")
     layout.num_problems = n
 
-    objective_rows = 0
-    constraint_rows = 0
     factor_items = 0
     constraint_items = 0
     for t, term in enumerate(problem.factors + problem.constraints):
         name = f"t{t}"
         bindings, count = _bind_inputs(term, name, layout, group_of)
         is_factor = term.kind == "factor"
-        first_row = objective_rows if is_factor else constraint_rows
         first_item = factor_items if is_factor else constraint_items
-        entry = TermLayout(term, name, bindings, count, first_item, first_row)
+        entry = TermLayout(term, name, bindings, count, first_item)
         _bind_active(term, entry, layout)
         if is_factor:
-            objective_rows += count * term.rows
             factor_items += count
             layout.factors.append(entry)
         else:
-            constraint_rows += count * term.rows
             constraint_items += count
             layout.constraints.append(entry)
 
-    equality_rows = sum(c.count * c.term.rows for c in layout.constraints if c.term.kind == "equality")
     for g in layout.groups:
         for bound, which in ((g.states.lower, "lo"), (g.states.upper, "hi")):
             if isinstance(bound, wp.array):
                 layout.arrays[f"{which}{g.name}"] = bound
+    # One Shape block per state group and per term, in layout order (the order of their states,
+    # instances and residuals in the generated functions).
     layout.sizes = Sizes(
-        tangent=sum(g.slots * g.manifold.tangent for g in layout.groups),
-        ambient=sum(g.slots * g.manifold.ambient for g in layout.groups),
-        rows=max(objective_rows, 1),
-        states=sum(g.slots for g in layout.groups),
-        factors=max(factor_items, 1),
-        equality_rows=equality_rows,
-        inequality_rows=constraint_rows - equality_rows,
-        constraints=constraint_items,
+        state_blocks=tuple((g.slots, g.manifold.ambient, g.manifold.tangent) for g in layout.groups),
+        factor_blocks=tuple((t.count, t.term.residual_dim, max(t.block_columns, 1)) for t in layout.factors),
+        constraint_blocks=tuple(
+            (int(t.term.kind == "inequality"), t.count, t.term.residual_dim, max(t.block_columns, 1))
+            for t in layout.constraints
+        ),
         bounded=any(g.states.bounded for g in layout.groups),
-        max_rows=max(t.term.rows for t in layout.factors + layout.constraints),
-        max_columns=max(max(t.block_columns, 1) for t in layout.factors + layout.constraints),
     )
     return layout
 
@@ -200,9 +191,11 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
             if isinstance(item, IndexedStates):
                 _check_index(item.index, layout.num_problems or states.num_problems, where)
                 binding.index_name = f"{name}_i{j}"
-                binding.per_instance = True
                 layout.arrays[binding.index_name] = item.index
-                counts.add(item.index.shape[1])
+                # One index broadcasts to every instance, like numpy; K indices give K instances.
+                binding.per_instance = item.index.shape[1] > 1
+                if binding.per_instance:
+                    counts.add(item.index.shape[1])
             elif states.slots > 1:
                 binding.per_instance = True
                 counts.add(states.slots)
@@ -221,9 +214,10 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
             if isinstance(item, IndexedData):
                 _check_index(item.index, layout.num_problems, where)
                 binding.index_name = f"{name}_i{j}"
-                binding.per_instance = True
                 layout.arrays[binding.index_name] = item.index
-                counts.add(item.index.shape[1])
+                binding.per_instance = item.index.shape[1] > 1
+                if binding.per_instance:
+                    counts.add(item.index.shape[1])
             elif array.ndim == 2:
                 binding.per_instance = True
                 counts.add(array.shape[1])
@@ -268,15 +262,15 @@ def _bind_active(term: Term, entry: TermLayout, layout: Layout) -> None:
             f"Problem: active= must be an int32 or bool wp.array shaped (N, K) or (1, K) (got {active!r}). "
             "Fix: pass a mask array."
         )
-    rows = active.shape[0]
+    leading = active.shape[0]
     columns = active.shape[1] if active.ndim == 2 else 1
-    if rows not in (1, layout.num_problems) or columns != entry.count:
+    if leading not in (1, layout.num_problems) or columns != entry.count:
         raise ValueError(
             f"Problem: active= of {term.fn.key} has shape {active.shape} (expected ({layout.num_problems} or 1, "
             f"{entry.count})). Fix: one entry per instance."
         )
     entry.active_name = f"{entry.name}_a"
-    entry.active_per_problem = rows == layout.num_problems and layout.num_problems > 1
+    entry.active_per_problem = leading == layout.num_problems and layout.num_problems > 1
     layout.arrays[entry.active_name] = active
 
 

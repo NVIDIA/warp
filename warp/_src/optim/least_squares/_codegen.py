@@ -9,7 +9,7 @@ Generated, per configuration (see ``configuration_key``):
   (``options``, ``solve_state``, ``result``);
 * the cuNLSDx evaluator, six ``@wp.func``s the native minimizer calls back:
   ``load``/``store`` (states ↔ scratch), ``plus`` (x ⊞ δ per state), ``linearize`` (one
-  objective factor instance: rows, Jacobian, cost), ``constrain`` (one constraint instance) and
+  objective factor instance: residuals, Jacobian, cost), ``constrain`` (one constraint instance) and
   ``bound`` (box bounds of one tangent coordinate);
 * ``minimize(args, problem, iteration_budget, start)``: the device function users call in their
   own kernels, and the ``solve`` kernel behind ``minimizer.solve()``.
@@ -53,10 +53,11 @@ class _Source:
 class Generator:
     """Writes the source for one layout and executes it into a namespace."""
 
-    def __init__(self, layout: Layout, kind: Kind, key: tuple, per_thread: bool):
+    def __init__(self, layout: Layout, kind: Kind, key: tuple, tile_dim: int, problems_per_block: int):
         self.layout = layout
         self.kind = kind
-        self.per_thread = per_thread
+        self.tile_dim = tile_dim  # threads per problem (1: one per thread)
+        self.problems_per_block = problems_per_block  # > 1: tile execution
         self.n = layout.sizes.tangent
         self.digest = hashlib.sha1(repr(key).encode()).hexdigest()[:12]
         self.namespace: dict = {
@@ -229,9 +230,10 @@ class Generator:
         if b.kind == "constant":
             self._bind(b.constant_name, self.layout.constants[b.constant_name])
             return [f"v{j} = {b.constant_name}"]
+        k = "k" if b.per_instance else "0"  # a single index broadcasts to every instance
         if b.kind == "data":
             if b.index_name:
-                element = f"args.{b.array_name}[{pp}, args.{b.index_name}[0, k]]"
+                element = f"args.{b.array_name}[{pp}, args.{b.index_name}[0, {k}]]"
             elif b.per_instance:
                 element = f"args.{b.array_name}[{pp}, k]"
             else:
@@ -240,7 +242,7 @@ class Generator:
         g = b.group
         m = g.manifold
         if b.index_name:
-            slot = f"args.{b.index_name}[0, k]"
+            slot = f"args.{b.index_name}[0, {k}]"
         elif b.per_instance:
             slot = "k"
         else:
@@ -252,14 +254,15 @@ class Generator:
         ]
 
     def _term(self, t: TermLayout) -> None:
-        """term_<t>(args, p, k, x, out_r, out_J, out_cols, meta, want) -> cost: one instance's
-        block. Writes its rows (with weight and loss for factors), the Jacobian over its own
-        columns (block column = offset of the state input + tangent coordinate), the global column
-        of each block column, and meta = (first row, rows, columns). Constraints return 0."""
+        """term_<t>(args, p, k, x, out_r, out_J, out_cols, meta, want) -> cost: one instance.
+        Writes its residuals (with weight and loss for factors), the Jacobian over its own columns
+        (column = offset of the state input + tangent coordinate), the tangent coordinate of each
+        column, and meta = (active, columns). Which residuals it owns comes from the Shape.
+        Constraints return 0."""
         src = self.src
         term = t.term
         is_factor = term.kind == "factor"
-        rows = term.rows
+        dim = term.residual_dim
         fn = self._bind(f"F_{t.name}", term.fn)
         states = [j for j, b in enumerate(t.bindings) if b.kind == "state"]
         args = ", ".join(f"v{j}" for j in range(len(t.bindings)))
@@ -269,26 +272,24 @@ class Generator:
 
         src("@wp.func")
         src(f"def term_{t.name}({self._BLOCK_PARAMS}) -> float:")
-        src(f"meta[0] = {t.first_row} + k * {rows}", 1)
         if t.active_name:
             pp = "p" if t.active_per_problem else "0"
             index = f"[{pp}, k]" if self.layout.arrays[t.active_name].ndim == 2 else f"[{pp}]"
             src(f"if not args.{t.active_name}{index}:", 1)
-            src("meta[1] = 0", 2)
-            src("meta[2] = 0", 2)
+            src("meta[0] = 0", 2)
             src("return 0.0", 2)
         for j, b in enumerate(t.bindings):
             for line in self._read_input(t, j, b):
                 src(line, 1)
-        src(f"meta[1] = {rows}", 1)
-        src(f"meta[2] = {t.block_columns}", 1)
+        src("meta[0] = 1", 1)
+        src(f"meta[1] = {t.block_columns}", 1)
         for j, offset in self._block_offsets(t, states).items():
             src(f"for c in range({t.bindings[j].group.manifold.tangent}):", 1)
             src(f"out_cols[{offset} + c] = col{j} + c", 2)
         src(f"res = {fn}({args})", 1)
         if is_factor:
-            # Weight and robust loss: the rows (and Jacobian rows) are scaled by w·√rho'(s).
-            squared = "res * res" if rows == 1 else "wp.dot(res, res)"
+            # Weight and robust loss: the residuals and the Jacobian are scaled by w·√rho'(s).
+            squared = "res * res" if dim == 1 else "wp.dot(res, res)"
             src(f"s = {term.weight * term.weight!r} * {squared}", 1)
             if term.loss is None:
                 src("rho = s", 1)
@@ -299,8 +300,8 @@ class Generator:
                 src(f"scale = {term.weight!r} * weight[1]", 1)
         else:
             src("scale = 1.0", 1)
-        src(f"for i in range({rows}):", 1)
-        src("out_r[i] = scale * res" + ("" if rows == 1 else "[i]"), 2)
+        src(f"for i in range({dim}):", 1)
+        src("out_r[i] = scale * res" + ("" if dim == 1 else "[i]"), 2)
         src("if want != 0:", 1)
         self._jacobian(t, fn, states, 2)
         src("return 0.5 * rho" if is_factor else "return 0.0", 1)
@@ -328,7 +329,7 @@ class Generator:
     def _jacobian(self, t: TermLayout, fn: str, states: list[int], indent: int) -> None:
         src = self.src
         term = t.term
-        rows = term.rows
+        dim = term.residual_dim
         groups = {j: t.bindings[j].group for j in states}
         offsets = self._block_offsets(t, states)
         if not states:
@@ -345,16 +346,16 @@ class Generator:
                 forward = self._call_perturbed(fn, t, j, "step")
                 backward = self._call_perturbed(fn, t, j, "-step")
                 src(f"diff = ({forward} - {backward}) / {2.0 * h!r}", indent + 1)
-                src(f"for i in range({rows}):", indent + 1)
-                self._write_jacobian("i", f"{offsets[j]} + c", "diff" + ("" if rows == 1 else "[i]"), indent + 2)
+                src(f"for i in range({dim}):", indent + 1)
+                self._write_jacobian("i", f"{offsets[j]} + c", "diff" + ("" if dim == 1 else "[i]"), indent + 2)
         elif isinstance(term.jacobian, Autodiff):
-            weight = "float" if rows == 1 else self._type_name(f"{t.name}_rows", wp.types.vector(rows, wp.float32))
+            weight = "float" if dim == 1 else self._type_name(f"{t.name}_weights", wp.types.vector(dim, wp.float32))
             zeros = ", ".join(
                 f"{self._type_name(f'{groups[j].name}_tangent', groups[j].manifold.tangent_type)}()" for j in states
             )
             outputs = [f"_g{i}" for i in range(len(t.bindings))] + [f"g{j}" for j in states] + ["_gw"]
-            src(f"for i in range({rows}):", indent)
-            if rows == 1:
+            src(f"for i in range({dim}):", indent)
+            if dim == 1:
                 src("w = 1.0", indent + 1)
             else:
                 src(f"w = {weight}()", indent + 1)
@@ -364,7 +365,7 @@ class Generator:
             for j in states:
                 src(f"for c in range({groups[j].manifold.tangent}):", indent + 1)
                 self._write_jacobian("i", f"{offsets[j]} + c", f"g{j}[c]", indent + 2)
-        else:  # analytic: a matrix rows x Σtangent (or a vector for one row)
+        else:  # analytic: a matrix (residual dim) x Σtangent (or a vector for one residual)
             self._check_analytic(t, states)
             jac = self._bind(f"J_{t.name}", term.jacobian)
             args = ", ".join(f"v{i}" for i in range(len(t.bindings)))
@@ -373,10 +374,10 @@ class Generator:
             for j in states:
                 tangent = groups[j].manifold.tangent
                 src(f"for c in range({tangent}):", indent)
-                src(f"for i in range({rows}):", indent + 1)
+                src(f"for i in range({dim}):", indent + 1)
                 value = (
                     f"jm[c + {offset}]"
-                    if rows == 1 and not self._is_matrix_jacobian(term.jacobian)
+                    if dim == 1 and not self._is_matrix_jacobian(term.jacobian)
                     else f"jm[i, c + {offset}]"
                 )
                 self._write_jacobian("i", f"{offsets[j]} + c", value, indent + 2)
@@ -395,20 +396,21 @@ class Generator:
 
     @staticmethod
     def _check_analytic(t: TermLayout, states: list[int]) -> None:
-        """The analytic Jacobian must be rows x Σtangent of the state inputs (a vector for one row)."""
+        """The analytic Jacobian must be (residual dim) x Σtangent of the state inputs (a vector for one
+        residual)."""
         returns = typing.get_type_hints(t.term.jacobian.func).get("return")
         columns = sum(t.bindings[j].group.manifold.tangent for j in states)
-        rows = t.term.rows
+        dim = t.term.residual_dim
         if wp_types.type_is_matrix(returns):
             shape = tuple(returns._shape_)
-        elif wp_types.type_is_vector(returns) and rows == 1:
+        elif wp_types.type_is_vector(returns) and dim == 1:
             shape = (1, returns._length_)
         else:
             shape = None
-        if shape != (rows, columns):
+        if shape != (dim, columns):
             raise TypeError(
                 f"Problem: the Jacobian of {t.term.fn.key} returns {wp_types.type_repr(returns)} but its state inputs "
-                f"need {rows} x {columns} (rows x Σ tangent). Fix: return wp.types.matrix(({rows}, {columns})), "
+                f"need {dim} x {columns} (residual dim x Σ tangent). Fix: return wp.types.matrix(({dim}, {columns})), "
                 "or use ls.Autodiff()."
             )
 
@@ -416,33 +418,32 @@ class Generator:
         """perturbed_<t>(v..., d<j>..., w) = w · fn(..., v<j> ⊞ d<j>, ...): its gradient in d<j>
         at d = 0 is row w of the Jacobian."""
         src = self.src
-        rows = t.term.rows
+        dim = t.term.residual_dim
         params = []
         for j, b in enumerate(t.bindings):
             params.append(f"v{j}: {self._type_name(f'{t.name}_in{j}', b.value_type)}")
         for j in states:
             g = t.bindings[j].group
             params.append(f"d{j}: {self._type_name(f'{g.name}_tangent', g.manifold.tangent_type)}")
-        weight = "float" if rows == 1 else self._type_name(f"{t.name}_rows", wp.types.vector(rows, wp.float32))
+        weight = "float" if dim == 1 else self._type_name(f"{t.name}_weights", wp.types.vector(dim, wp.float32))
         params.append(f"w: {weight}")
         call = ", ".join(
             f"plus_{t.bindings[j].group.name}(v{j}, d{j})" if j in states else f"v{j}" for j in range(len(t.bindings))
         )
         src("@wp.func")
         src(f"def perturbed_{t.name}({', '.join(params)}) -> float:")
-        src(f"return w * {fn}({call})" if rows == 1 else f"return wp.dot(w, {fn}({call}))", 1)
+        src(f"return w * {fn}({call})" if dim == 1 else f"return wp.dot(w, {fn}({call}))", 1)
         src()
 
     def _dispatch(self, name: str, terms: list[TermLayout]) -> None:
-        """name(args, p, item, ...) -> float: instance `item` of these terms (meta[1] = 0 if none)."""
+        """name(args, p, item, ...) -> float: instance `item` of these terms (inactive if none)."""
         src = self.src
         src("@wp.func")
         src(f"def {name}({self._BLOCK_PARAMS.replace('k: int', 'item: int')}) -> float:")
         for t in terms:
             src(f"if item < {t.first_item + t.count}:", 1)
             src(f"return term_{t.name}(args, p, item - {t.first_item}, x, out_r, out_J, out_cols, meta, want)", 2)
-        src("meta[1] = 0", 1)
-        src("meta[2] = 0", 1)
+        src("meta[0] = 0", 1)
         src("return 0.0", 1)
         src()
 
@@ -496,8 +497,15 @@ class Generator:
         src()
         src("@wp.kernel(enable_backward=False)")
         src("def solve(args: Args, active: wp.array(dtype=wp.int32), start: int, iteration_budget: int):")
-        # One problem per thread block (tiled launch), or per thread (plain launch).
-        src("problem = wp.tid()" if self.per_thread else "problem, _lane = wp.tid()", 1)
+        if self.tile_dim == 1:  # one problem per thread (plain launch)
+            src("problem = wp.tid()", 1)
+        elif self.problems_per_block == 1:  # one per thread block (tiled launch)
+            src("problem, _lane = wp.tid()", 1)
+        else:  # one per tile of the block; the last block may have tiles without a problem
+            src("block, lane = wp.tid()", 1)
+            src(f"problem = block * {self.problems_per_block} + lane // {self.tile_dim}", 1)
+            src("if problem >= args.result.shape[0]:", 1)
+            src("return", 2)
         src("if active.shape[0] > 0:", 1)
         src("if active[problem] == 0:", 2)
         src("return", 3)

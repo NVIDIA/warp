@@ -4,13 +4,31 @@
  */
 
 /**
- * @file block_cholesky.cuh
- * @brief Built-in dense Cholesky factorization and solve, by the group solving one problem (a
- * thread block in shared memory, or a single thread).
+ * @file cholesky.cuh
+ * @brief The linear-solver contract, and the built-in dense Cholesky that implements it.
  *
- * A linear-solver policy: an object whose Factorize (on the damped n × n system, row-major, lower
- * triangle) and Solve members the minimizer calls. Other policies (cuSolverDx potrf/potrs, e.g.
- * Warp's LTO entry points) provide the same two members. There is no automatic switching.
+ * A linear solver factors and solves the damped normal equations of one problem. Any type with
+ * these members works (cuSolverDx potrf/potrs, Warp's LTO entry points, a user's own):
+ *
+ *   struct MySolver {
+ *     // Optional: bytes of scratch the minimizer reserves for the solver (default 0).
+ *     template <int N, class Group> static constexpr int ScratchBytes() { return 0; }
+ *
+ *     // A: the N x N damped normal matrix, symmetric with both triangles stored, leading
+ *     // dimension N, so row- or column-major and upper or lower all read the same. Factor it in
+ *     // place; return false if it is not numerically positive definite.
+ *     template <int N, class Group> __device__ bool Factorize(float* A, void* scratch) const;
+ *
+ *     // Solve A x = b with the factor Factorize left in A; b becomes x.
+ *     template <int N, class Group> __device__ void Solve(float* A, float* b, void* scratch) const;
+ *   };
+ *
+ * Both members are collective: every thread of the group (Group::size threads; detail/block.cuh)
+ * calls them with the same arguments. Their inputs are visible to all threads on entry, and the
+ * minimizer synchronizes the group after each call, so a solver needs no barrier of its own
+ * beyond its internal steps. N and Group::size are compile-time, as a cuSolverDx description
+ * needs (Size<N>, BlockDim<Group::size>). The solver may hold state (function pointers, handles).
+ * The minimizer never switches solvers: the choice is the user's.
  */
 
 #pragma once
@@ -20,7 +38,11 @@
 namespace cunlsdx {
 namespace linear {
 
-struct BlockCholesky {
+/**
+ * @brief The built-in solver: right-looking dense Cholesky by the group, in the scratch memory
+ * of the problem. Works with every execution (Block, Tile, Thread) and needs no library.
+ */
+struct Cholesky {
   /**
    * @brief Factors the symmetric matrix A = L Lᵀ in place (row-major N × N, the lower triangle
    * is read and becomes L; the strict upper triangle is left alone). Collective.
@@ -31,7 +53,7 @@ struct BlockCholesky {
    * @return True if A is numerically positive definite (every pivot positive and finite).
    */
   template <int N, class Group>
-  __device__ bool Factorize(float* A) const {
+  __device__ bool Factorize(float* A, void*) const {
     bool positive_definite = true;
     for (int j = 0; j < N; ++j) {
       const float pivot = A[j * N + j];  // every lane reads the same updated pivot
@@ -64,7 +86,7 @@ struct BlockCholesky {
    * parallel.
    */
   template <int N, class Group>
-  __device__ void Solve(const float* L, float* b) const {
+  __device__ void Solve(float* L, float* b, void*) const {
     for (int j = 0; j < N; ++j) {  // forward: L y = b
       const float y = b[j] / L[j * N + j];
       Group::Sync();

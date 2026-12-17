@@ -260,7 +260,7 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int, default=200, help="Control steps (100 Hz) to track.")
     parser.add_argument("--iterations", type=int, default=5, help="LM iterations per control step.")
     parser.add_argument("--constrained", action="store_true", help="Keep the elbow above 25 cm (AL).")
-    parser.add_argument("--execution", choices=("thread", "block"), default="thread")
+    parser.add_argument("--execution", choices=("thread", "tile", "block"), default="thread")
     parser.add_argument("--autodiff", action="store_true", help="Warp autodiff instead of the analytic Jacobian.")
     args = parser.parse_known_args()[0]
 

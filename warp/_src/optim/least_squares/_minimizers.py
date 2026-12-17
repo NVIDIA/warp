@@ -26,7 +26,6 @@ from ._native import (
     Storage,
     cusolverdx_available,
     register,
-    scratch_bytes,
     solve_state_bytes,
 )
 from ._problem import Problem
@@ -79,12 +78,26 @@ class Options:
         return f"Options({fields})"
 
 
+_TILE_DIMS = (4, 8, 16, 32)
+
+
 def _default_block_dim(layout: Layout) -> int:
     """Lanes for the widest parallel step: the factor instances, or the n² entries of the normal
     equations and the Cholesky updates (about 16 per lane). Rounded to 32, between 32 and 128."""
     s = layout.sizes
     work = max(s.factors + s.constraints, s.tangent * s.tangent // 16)
     return max(32, min(128, (work + 31) // 32 * 32))
+
+
+def _default_tile_dim(layout: Layout) -> int:
+    """Threads per problem for execution="tile": about one per 4 factor instances or per 8 entries
+    of the n x n system, as a power of two in [4, 32] (measured: PnP 16, calibration 32, arm IK 8)."""
+    s = layout.sizes
+    work = max((s.factors + s.constraints) / 4, s.tangent * s.tangent / 8)
+    tile = 4
+    while tile < 32 and tile < work:
+        tile *= 2
+    return tile
 
 
 class _Minimizer:
@@ -98,8 +111,9 @@ class _Minimizer:
         *,
         execution: str = "block",
         block_dim: int | None = None,
+        tile_dim: int | None = None,
         jacobian_storage: str = "dense",
-        linear_solver: str = "cholesky",
+        linear_solver: str | None = None,
         **options,
     ):
         if not isinstance(problem, Problem):
@@ -108,49 +122,40 @@ class _Minimizer:
                 "Fix: build the problem with ls.Problem() and add_factor()."
             )
         layout = build_layout(problem, self._kind)
-        if execution not in ("block", "thread"):
-            raise ValueError(
-                f"{type(self).__name__}.__init__: unknown execution (got {execution!r}, expected 'block' or 'thread'). "
-                "Fix: pass execution='block' (one problem per thread block) or 'thread' (one per thread)."
-            )
-        self.execution = execution
-        """``"block"``: one problem per thread block; ``"thread"``: one per thread (tiny problems)."""
-        if execution == "thread":
-            if block_dim not in (None, 1):
-                raise ValueError(
-                    f"{type(self).__name__}.__init__: block_dim does not apply to execution='thread' (got {block_dim}). "
-                    "Fix: leave block_dim out."
-                )
-            block_dim = 1
-        elif block_dim is None:
-            block_dim = _default_block_dim(layout)
-        if block_dim != 1 and (block_dim % 32 != 0 or not 32 <= block_dim <= 1024):
-            raise ValueError(
-                f"{type(self).__name__}.__init__: block_dim must be a multiple of 32 in [32, 1024] "
-                f"(got {block_dim}). Fix: pass e.g. block_dim=64."
-            )
         self.storage = self._check_storage(jacobian_storage)
         """How the normal equations are built (:class:`Storage`)."""
         self.linear_solver = self._check_linear_solver(linear_solver, execution)
         """``"cholesky"`` (built in) or ``"cusolverdx"``."""
-        if execution == "block":
-            self._check_shared_memory(layout, block_dim)
-
+        block_dim, tile_dim = self._check_execution(layout, execution, block_dim, tile_dim)
+        self.execution = execution
+        """``"block"``: one problem per thread block; ``"tile"``: one per tile of :attr:`tile_dim`
+        threads, several per block; ``"thread"``: one per thread (tiny problems)."""
         self.problem = problem
         self.num_problems = layout.num_problems
         self.block_dim = block_dim
-        """Threads per problem: pass it to ``wp.launch_tiled`` when calling :attr:`minimize` (1 for
+        """Threads per block: pass it to ``wp.launch_tiled`` when calling :attr:`minimize` (1 for
         ``execution="thread"``: launch one thread per problem with ``wp.launch``)."""
+        self.tile_dim = tile_dim
+        """Threads per problem: :attr:`block_dim` for ``"block"``, 1 for ``"thread"``."""
+        self.problems_per_block = block_dim // tile_dim if execution == "tile" else 1
+        """Problems solved by one block (``"tile"``): in a user kernel launched with
+        ``wp.launch_tiled(dim=[ceil(N / problems_per_block)], block_dim=block_dim)``, block i,
+        lane l solves problem ``i * problems_per_block + l // tile_dim``."""
         self.sizes = layout.sizes
-        """The compile-time sizes (tangent n, rows m, states, instances, constraint rows)."""
+        """The problem's Shape: its blocks and derived sizes (tangent n, residuals m, states,
+        instances, constraint residuals)."""
+        if execution != "thread":
+            self._check_shared_memory(layout)
 
-        namespace = self._generate(layout, block_dim)
+        namespace = self._generate(layout)
         self.Args = namespace["Args"]
         """The generated struct type: annotate a kernel parameter with it."""
         self.minimize = namespace["minimize"]
         """``minimize(args, problem, iteration_budget, start) -> ls.Result``: a collective device
         function for the user's own kernels (launched with ``wp.launch_tiled`` and
-        :attr:`block_dim`)."""
+        :attr:`block_dim`; every thread of the problem's block or tile calls it). Warp compiles a
+        module for one block size: kernels for minimizers with different :attr:`block_dim` belong
+        in different modules (e.g. ``@wp.kernel(module="unique")``)."""
         self.source = namespace["__source__"]
         """The generated Warp source (for reading and debugging)."""
         self._solve_kernel = namespace["solve"]
@@ -203,9 +208,10 @@ class _Minimizer:
         if self.execution == "thread":
             wp.launch(self._solve_kernel, dim=self.num_problems, inputs=inputs, device=self.device, stream=stream)
         else:
+            blocks = (self.num_problems + self.problems_per_block - 1) // self.problems_per_block
             wp.launch_tiled(
                 self._solve_kernel,
-                dim=[self.num_problems],
+                dim=[blocks],
                 inputs=inputs,
                 block_dim=self.block_dim,
                 device=self.device,
@@ -236,7 +242,62 @@ class _Minimizer:
             )
         return choices[storage]
 
-    def _check_linear_solver(self, solver: str, execution: str) -> str:
+    def _check_execution(self, layout: Layout, execution: str, block_dim, tile_dim) -> tuple[int, int]:
+        """(threads per block, threads per problem) for the execution."""
+        name = type(self).__name__
+        if execution not in ("block", "tile", "thread"):
+            raise ValueError(
+                f"{name}.__init__: unknown execution (got {execution!r}, expected 'block', 'tile' or 'thread'). "
+                "Fix: 'block' solves one problem per thread block, 'tile' one per tile of tile_dim threads (several "
+                "per block, for small problems), 'thread' one per thread (tiny problems)."
+            )
+        if execution == "thread":
+            if block_dim not in (None, 1) or tile_dim not in (None, 1):
+                raise ValueError(
+                    f"{name}.__init__: block_dim and tile_dim do not apply to execution='thread' (got "
+                    f"block_dim={block_dim}, tile_dim={tile_dim}). Fix: leave them out."
+                )
+            return 1, 1
+        if execution == "block":
+            if tile_dim is not None:
+                raise ValueError(
+                    f"{name}.__init__: tile_dim applies to execution='tile' only (got tile_dim={tile_dim}). "
+                    "Fix: leave it out, or use execution='tile'."
+                )
+            block_dim = _default_block_dim(layout) if block_dim is None else block_dim
+            tile_dim = block_dim
+        else:
+            tile_dim = _default_tile_dim(layout) if tile_dim is None else tile_dim
+            if tile_dim not in _TILE_DIMS:
+                raise ValueError(
+                    f"{name}.__init__: tile_dim must be one of {_TILE_DIMS} (got {tile_dim}). Fix: pass e.g. tile_dim=16."
+                )
+            # One warp per block: shared memory, not the block size, limits the problems per SM,
+            # and small blocks fill the SMs most evenly (measured on PnP, calibration and IK).
+            block_dim = 32 if block_dim is None else block_dim
+            if block_dim % tile_dim != 0:
+                raise ValueError(
+                    f"{name}.__init__: block_dim must be a multiple of tile_dim (got {block_dim} and {tile_dim}). "
+                    "Fix: pass e.g. block_dim=128."
+                )
+        if block_dim % 32 != 0 or not 32 <= block_dim <= 1024:
+            raise ValueError(
+                f"{name}.__init__: block_dim must be a multiple of 32 in [32, 1024] (got {block_dim}). "
+                "Fix: pass e.g. block_dim=64."
+            )
+        return block_dim, tile_dim
+
+    def _check_linear_solver(self, solver: str | None, execution: str) -> str:
+        if solver is None:
+            # Measured: cuSolverDx is 1.3x (n = 6) to 2.7x (n = 72) faster than the built-in
+            # Cholesky on whole blocks; tiles and threads have only the built-in one.
+            solver = "cusolverdx" if execution == "block" else "cholesky"
+            if solver == "cusolverdx" and not cusolverdx_available():
+                raise ValueError(
+                    f"{type(self).__name__}.__init__: execution='block' solves with cuSolverDx by default, but this "
+                    "Warp build has no MathDx. Fix: pass linear_solver='cholesky' (built in, slower), or use a Warp "
+                    "build with libmathdx."
+                )
         if solver not in ("cholesky", "cusolverdx"):
             raise ValueError(
                 f"{type(self).__name__}.__init__: unknown linear_solver (got {solver!r}, expected 'cholesky' or "
@@ -244,8 +305,8 @@ class _Minimizer:
             )
         if solver == "cusolverdx" and execution != "block":
             raise ValueError(
-                f"{type(self).__name__}.__init__: cuSolverDx works on thread blocks (got execution={execution!r}). "
-                "Fix: use execution='block', or linear_solver='cholesky'."
+                f"{type(self).__name__}.__init__: cuSolverDx works on whole thread blocks (got "
+                f"execution={execution!r}). Fix: use execution='block', or linear_solver='cholesky'."
             )
         if solver == "cusolverdx" and not cusolverdx_available():
             raise ValueError(
@@ -254,25 +315,37 @@ class _Minimizer:
             )
         return solver
 
-    def _check_shared_memory(self, layout: Layout, block_dim: int) -> None:
-        needed = scratch_bytes(self._kind, layout.sizes, self.storage, block_dim)
+    def _config(self, layout: Layout, functions: tuple = ()) -> NativeConfig:
+        return NativeConfig(
+            self._kind, layout.sizes, self.storage, self.block_dim, self.tile_dim, self.linear_solver, functions
+        )
+
+    def _check_shared_memory(self, layout: Layout) -> None:
+        config = self._config(layout)
+        needed = config.shared_bytes()
         available = layout.device.max_shared_memory_per_block - _SHARED_MEMORY_MARGIN
         if needed > available:
             s = layout.sizes
+            per_block = f" ({config.problems_per_block} problems per block)" if config.problems_per_block > 1 else ""
             raise ValueError(
-                f"{type(self).__name__}.__init__: scratch exceeds shared memory (got {needed:,} B for n={s.tangent}, "
-                f"m={s.rows + s.constraint_rows}, expected ≤ {available:,} B on {layout.device}). "
-                "Fix: jacobian_storage='accumulate', fewer unknowns or rows per problem, or a smaller block_dim."
+                f"{type(self).__name__}.__init__: scratch exceeds shared memory (got {needed:,} B{per_block} for "
+                f"n={s.tangent}, m={s.residuals + s.constraint_residuals}, expected ≤ {available:,} B on "
+                f"{layout.device}). Fix: jacobian_storage='accumulate', fewer unknowns or residuals per problem, "
+                "a smaller block_dim, or (execution='tile') fewer problems per block."
             )
 
-    def _generate(self, layout: Layout, block_dim: int) -> dict:
-        key = (*configuration_key(layout, self._kind, block_dim), int(self.storage), self.linear_solver)
+    def _generate(self, layout: Layout) -> dict:
+        key = (
+            *configuration_key(layout, self._kind, self.block_dim),
+            self.tile_dim,
+            int(self.storage),
+            self.linear_solver,
+        )
         namespace = _generated.get(key)
         if namespace is None:
-            namespace = Generator(layout, self._kind, key, per_thread=block_dim == 1).generate()
+            namespace = Generator(layout, self._kind, key, self.tile_dim, self.problems_per_block).generate()
             functions = tuple(namespace[f] for f in ("load", "store", "plus", "linearize", "constrain", "bound"))
-            config = NativeConfig(self._kind, layout.sizes, self.storage, block_dim, self.linear_solver, functions)
-            register(namespace["Args"], config)
+            register(namespace["Args"], self._config(layout, functions))
             _generated[key] = namespace
         return namespace
 
@@ -291,11 +364,20 @@ class LevenbergMarquardt(_Minimizer):
 
     Args:
         problem: The :class:`Problem` (no constraints).
-        block_dim: Threads per problem (default: from the problem's size).
+        execution: ``"block"`` (one problem per thread block, the default), ``"tile"`` (one per tile
+            of ``tile_dim`` threads, ``block_dim // tile_dim`` per block: small problems) or
+            ``"thread"`` (one per thread: tiny problems).
+        block_dim: Threads per block (default: from the problem's size for ``"block"``; for
+            ``"tile"``, see ``tile_dim``).
+        tile_dim: Threads per problem for ``"tile"``: 4, 8, 16 or 32 (default: from the problem's
+            size). The default ``block_dim`` for tiles is 32 (one warp).
+        jacobian_storage: ``"dense"`` (default) or ``"accumulate"`` (:class:`Storage`).
+        linear_solver: ``"cusolverdx"`` (the default for ``"block"``; whole blocks only) or
+            ``"cholesky"`` (built in; the default and only choice for ``"tile"`` and ``"thread"``).
         **options: Initial option values (see :class:`Options`), e.g. ``max_num_iterations=20``.
 
     Members: :meth:`solve`, :attr:`minimize`, :attr:`Args`, :attr:`args`, :attr:`options`,
-    :attr:`result`, :attr:`block_dim`.
+    :attr:`result`, :attr:`block_dim`, :attr:`tile_dim`, :attr:`problems_per_block`.
     """
 
     _kind = Kind.LEVENBERG_MARQUARDT

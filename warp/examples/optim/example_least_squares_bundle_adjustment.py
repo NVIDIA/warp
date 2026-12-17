@@ -150,9 +150,7 @@ class Example:
         problem.add_factor(ls.factors.pose_error, cam[1], self.anchor1, weight=100.0)
         # Each observation touches one camera and one marker out of 4 + 16: accumulate the normal
         # equations block by block instead of storing the dense Jacobian, and factor with cuSolverDx.
-        self.lm = ls.LevenbergMarquardt(
-            problem, jacobian_storage="accumulate", linear_solver="cusolverdx", max_num_iterations=20
-        )
+        self.lm = ls.LevenbergMarquardt(problem, jacobian_storage="accumulate", max_num_iterations=20)
 
     def reset(self):
         self.cams.assign(self.initial[0])
@@ -196,6 +194,6 @@ if __name__ == "__main__":
             result = example.lm.result.numpy()
             s = example.lm.sizes
             print(
-                f"BA N={n:7d} (n={s.tangent}, m={s.rows}): {ms:8.3f} ms/solve, iterations {result['iterations'].mean():.1f}, "
+                f"BA N={n:7d} (n={s.tangent}, m={s.residuals}): {ms:8.3f} ms/solve, iterations {result['iterations'].mean():.1f}, "
                 f"marker error median {np.median(error) * 1e3:.2f} mm, 95% {np.percentile(error, 95) * 1e3:.2f} mm"
             )

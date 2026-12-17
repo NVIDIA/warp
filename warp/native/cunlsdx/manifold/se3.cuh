@@ -5,70 +5,100 @@
 
 /**
  * @file se3.cuh
- * @brief SE(3) helpers for evaluators.
+ * @brief SE(3): rigid transforms. Storage: 7 floats [p, q] (translation, unit quaternion x y z w),
+ * the layout of Warp's wp.transform. Tangent: δ = [φ, ρ] (rotation, then translation), applied
+ * on the right with the decoupled retraction R' = R Exp(φ), p' = p + R ρ.
  *
- * Storage: 7 floats [px, py, pz, qx, qy, qz, qw] (the layout of Warp's wp.transform).
- * Tangent: 6 floats δ = [φ, ρ] (rotation, then translation), applied on the right:
- *   R' = R · Exp(φ),  p' = p + R ρ.
+ * Every manifold has the same members (manifolds.cuh); matrices are row-major.
  */
 
 #pragma once
 
+#include "cunlsdx/manifold/rotation.cuh"
+
 namespace cunlsdx {
-namespace se3 {
 
-constexpr int kAmbient = 7;
-constexpr int kTangent = 6;
+struct SE3 {
+  static constexpr int kAmbient = 7;
+  static constexpr int kTangent = 6;
+  static constexpr int kPointDim = 3;
 
-/** @brief Hamilton product a ⊗ b of quaternions (x, y, z, w). */
-__device__ inline void QuaternionMultiply(const float* a, const float* b, float* out) {
-  const float x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-  const float y = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-  const float z = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-  const float w = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
-  out[0] = x;
-  out[1] = y;
-  out[2] = z;
-  out[3] = w;
-}
-
-/** @brief The unit quaternion Exp(φ) of a rotation vector φ. */
-__device__ inline void QuaternionExp(const float* phi, float* q) {
-  const float theta = sqrtf(phi[0] * phi[0] + phi[1] * phi[1] + phi[2] * phi[2]);
-  // sin(θ/2)/θ → 1/2 as θ → 0
-  const float k = theta < 1e-6f ? 0.5f : sinf(0.5f * theta) / theta;
-  q[0] = k * phi[0];
-  q[1] = k * phi[1];
-  q[2] = k * phi[2];
-  q[3] = cosf(0.5f * theta);
-}
-
-/** @brief out = R(q) v for a unit quaternion q (x, y, z, w). */
-__device__ inline void Rotate(const float* q, const float* v, float* out) {
-  // v + 2w (u × v) + 2 u × (u × v), u = (x, y, z)
-  const float tx = 2.f * (q[1] * v[2] - q[2] * v[1]);
-  const float ty = 2.f * (q[2] * v[0] - q[0] * v[2]);
-  const float tz = 2.f * (q[0] * v[1] - q[1] * v[0]);
-  out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
-  out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
-  out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
-}
-
-/** @brief y = x ⊞ δ (storage x, y; tangent δ = [φ, ρ]). y may not alias x. */
-__device__ inline void Plus(const float* x, const float* delta, float* y) {
-  float rotated[3];
-  Rotate(x + 3, delta + 3, rotated);
-  y[0] = x[0] + rotated[0];
-  y[1] = x[1] + rotated[1];
-  y[2] = x[2] + rotated[2];
-  float increment[4];
-  QuaternionExp(delta, increment);
-  QuaternionMultiply(x + 3, increment, y + 3);
-  const float norm = rsqrtf(y[3] * y[3] + y[4] * y[4] + y[5] * y[5] + y[6] * y[6]);
-  for (int i = 3; i < 7; ++i) {
-    y[i] *= norm;
+  /** @brief y = x ⊞ δ (y may not alias x). */
+  static CUNLSDX_HOST_DEVICE void Plus(const float* x, const float* delta, float* y) {
+    float moved[3];
+    rotation::Rotate(x + 3, delta + 3, moved);
+    for (int i = 0; i < 3; ++i) {
+      y[i] = x[i] + moved[i];
+    }
+    float increment[4];
+    rotation::Exp(delta, increment);
+    rotation::Multiply(x + 3, increment, y + 3);
+    rotation::Normalize(y + 3);
   }
-}
 
-}  // namespace se3
+  /** @brief δ = y ⊟ x: φ = Log(q_x⁻¹ q_y), ρ = R_xᵀ (p_y - p_x). */
+  static CUNLSDX_HOST_DEVICE void Minus(const float* y, const float* x, float* delta) {
+    float relative[4];
+    rotation::Conjugate(x + 3, relative);
+    rotation::Multiply(relative, y + 3, relative);
+    rotation::Log(relative, delta);
+    const float d[3] = {y[0] - x[0], y[1] - x[1], y[2] - x[2]};
+    rotation::RotateInverse(x + 3, d, delta + 3);
+  }
+
+  /** @brief c = a ∘ b: p = p_a + R_a p_b, q = q_a q_b (c may not alias a or b). */
+  static CUNLSDX_HOST_DEVICE void Compose(const float* a, const float* b, float* c) {
+    rotation::Rotate(a + 3, b, c);
+    for (int i = 0; i < 3; ++i) {
+      c[i] += a[i];
+    }
+    rotation::Multiply(a + 3, b + 3, c + 3);
+  }
+
+  /** @brief b = a⁻¹: q = q_a⁻¹, p = -R_aᵀ p_a (b may not alias a). */
+  static CUNLSDX_HOST_DEVICE void Inverse(const float* a, float* b) {
+    rotation::Conjugate(a + 3, b + 3);
+    rotation::Rotate(b + 3, a, b);
+    for (int i = 0; i < 3; ++i) {
+      b[i] = -b[i];
+    }
+  }
+
+  /** @brief out = R p + t. */
+  static CUNLSDX_HOST_DEVICE void Act(const float* x, const float* p, float* out) {
+    rotation::Rotate(x + 3, p, out);
+    for (int i = 0; i < 3; ++i) {
+      out[i] += x[i];
+    }
+  }
+
+  /** @brief J_x = ∂((x ⊞ δ) p)/∂δ = [-R[p]× | R] (3 × 6), J_p = R (3 × 3). */
+  static CUNLSDX_HOST_DEVICE void ActJacobian(const float* x, const float* p, float* J_x,
+                                              float* J_p) {
+    rotation::RotatedPointJacobian(x + 3, p, 1.f, J_x, 6, 0);
+    rotation::WriteMatrix(x + 3, 1.f, J_x, 6, 3);
+    rotation::WriteMatrix(x + 3, 1.f, J_p, 3, 0);
+  }
+
+  /** @brief J = ∂((y ⊞ δ) ⊟ x)/∂δ (6 × 6) = diag(Jr⁻¹(φ), R_xᵀ R_y). */
+  static CUNLSDX_HOST_DEVICE void MinusJacobian(const float* y, const float* x, float* J) {
+    for (int i = 0; i < 36; ++i) {
+      J[i] = 0.f;
+    }
+    float delta[6];
+    Minus(y, x, delta);
+    rotation::RightJacobianInverse(delta, J, 6, 0);
+    float relative[4];  // R_xᵀ R_y
+    rotation::Conjugate(x + 3, relative);
+    rotation::Multiply(relative, y + 3, relative);
+    float R[9];
+    rotation::Matrix(relative, R);
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        J[(3 + i) * 6 + 3 + j] = R[i * 3 + j];
+      }
+    }
+  }
+};
+
 }  // namespace cunlsdx

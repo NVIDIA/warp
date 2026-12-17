@@ -235,7 +235,7 @@ class Example:
         )
         problem.add_factor(gravity_alignment, gravity_s, robot_d, accel_d)  # (b) Warp autodiff
         problem.add_factor(intrinsics_prior, intrinsics_s, nominal_d, jacobian=ls.Numeric(1e-2))  # (c) numeric
-        self.lm = ls.LevenbergMarquardt(problem, linear_solver="cusolverdx", max_num_iterations=30)
+        self.lm = ls.LevenbergMarquardt(problem, max_num_iterations=30)
 
     def reset(self):
         self.mount.assign(self.initial[0])
@@ -284,7 +284,7 @@ if __name__ == "__main__":
             result = example.lm.result.numpy()
             s = example.lm.sizes
             print(
-                f"Calibration N={n:7d} (n={s.tangent}, m={s.rows}): {ms:8.3f} ms/solve, "
+                f"Calibration N={n:7d} (n={s.tangent}, m={s.residuals}): {ms:8.3f} ms/solve, "
                 f"iterations {result['iterations'].mean():.1f}, mount error median {np.median(translation) * 1e3:.2f} mm, "
                 f"fx error median {np.median(focal):.2f} px, gravity error median {np.median(angle):.3f} deg"
             )

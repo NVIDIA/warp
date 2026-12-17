@@ -6,12 +6,11 @@
 /**
  * @file loss.cuh
  * @brief Robust losses for evaluators. A loss ρ(s) of the squared residual norm s = |r|² enters
- * the cost as ½ρ(s); the rows and Jacobian rows are scaled by √ρ'(s) (iteratively reweighted
+ * the cost as ½ρ(s); the residuals and the Jacobian are scaled by √ρ'(s) (iteratively reweighted
  * least squares, which is what Ceres's correction reduces to for losses with ρ'' <= 0, as all
  * of these have).
  *
- *   const cunlsdx::loss::Weight w = cunlsdx::loss::Cauchy{1.f}(squared_norm);
- *   cost = 0.5f * w.rho;   r *= w.scale;   J *= w.scale;
+ *   return out.finish(cunlsdx::loss::Cauchy{1.f});   // in an evaluator's linearize()
  */
 
 #pragma once
@@ -49,6 +48,25 @@ struct Cauchy {
   __device__ Weight operator()(float s) const {
     const float a2 = a * a;
     return {a2 * log1pf(s / a2), rsqrtf(1.f + s / a2)};
+  }
+};
+
+/** @brief Soft L1 with scale a: ρ(s) = 2a²(√(1 + s/a²) - 1). */
+struct SoftL1 {
+  float a;
+  __device__ Weight operator()(float s) const {
+    const float a2 = a * a;
+    const float root = sqrtf(1.f + s / a2);
+    return {2.f * a2 * (root - 1.f), rsqrtf(root)};
+  }
+};
+
+/** @brief Arctan with scale a: ρ(s) = a atan(s / a), bounded by aπ/2. */
+struct Arctan {
+  float a;
+  __device__ Weight operator()(float s) const {
+    const float ratio = s / a;
+    return {a * atanf(ratio), rsqrtf(1.f + ratio * ratio)};
   }
 };
 

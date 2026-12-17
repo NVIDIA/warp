@@ -10,7 +10,7 @@
  *   2. after a solve, coordinates the step pushes through a bound are held onto that bound
  *      (δ_i = bound - x_i) and the free coordinates are solved again (a few times at most);
  *   3. the final step is clamped so x ⊞ δ stays inside the box.
- * Unbounded problems compile none of this.
+ * Problems whose evaluator has no bound() member compile none of this.
  */
 
 #pragma once
@@ -21,12 +21,12 @@
 namespace cunlsdx {
 namespace detail {
 
-template <class Shape, class Group>
+template <class Space, class Group>
 struct BoxBounds {
-  static constexpr int n = Shape::tangent;
+  static constexpr int n = Space::n;
 
   /** @brief Clears the held set (unbounded problems call only this). */
-  static __device__ void Release(Workspace<Shape, Group>& ws) {
+  static __device__ void Release(Space& ws) {
     Group::Fill(ws.held, n, 0.f);
     Group::Fill(ws.fixed, n, 0.f);
   }
@@ -34,7 +34,7 @@ struct BoxBounds {
   /** @brief Reads bounds and current values at ws.x, and holds coordinates pushed outward. */
   template <class Evaluator>
   static __device__ void HoldActive(const Evaluator& evaluator, int problem,
-                                    Workspace<Shape, Group>& ws) {
+                                    Space& ws) {
     Group::ForEach(n, [&](int i) {
       const Bound b = evaluator.bound(problem, i, ws.x);
       ws.lower[i] = b.lower;
@@ -50,7 +50,7 @@ struct BoxBounds {
   }
 
   /** @brief Holds every free coordinate that ws.step pushes through a bound onto that bound. */
-  static __device__ bool HoldCrossings(Workspace<Shape, Group>& ws) {
+  static __device__ bool HoldCrossings(Space& ws) {
     bool crossed = false;
     Group::ForEach(n, [&](int i) {
       const float moved = ws.value[i] + ws.step[i];
@@ -64,7 +64,7 @@ struct BoxBounds {
   }
 
   /** @brief Shortens each component of ws.step so the coordinate stays inside its box. */
-  static __device__ void Clamp(Workspace<Shape, Group>& ws) {
+  static __device__ void Clamp(Space& ws) {
     Group::ForEach(n, [&](int i) {
       const float moved = fminf(fmaxf(ws.value[i] + ws.step[i], ws.lower[i]), ws.upper[i]);
       ws.step[i] = moved - ws.value[i];

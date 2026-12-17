@@ -25,7 +25,9 @@ enum Termination : int {
   kMaxRejectedSteps = 7,            ///< Not converged: too many steps rejected in a row.
   kInfeasible = 8,                  ///< Augmented Lagrangian: constraints still violated at the
                                     ///< maximum penalty, or after max_outer_iterations.
-  kNonFiniteStep = 9,               ///< As kMaxRejectedSteps, the last step was not finite.
+  kNonFiniteStep = 9,               ///< No finite step: the system stayed singular after the
+                                    ///< shifted retries, or the step was not finite (GN; LM
+                                    ///< when the last rejected step was not finite).
   kNonFiniteCost = 10,              ///< The cost or a constraint value was NaN or infinite.
 };
 

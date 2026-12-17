@@ -6,7 +6,8 @@
 /**
  * @file cunlsdx.cuh
  * @brief cuNLSDx: device-side Gauss-Newton, Levenberg-Marquardt and augmented-Lagrangian
- * minimizers for batches of small nonlinear least-squares problems, one problem per thread block.
+ * minimizers for batches of small nonlinear least-squares problems: one problem per thread block,
+ * per tile of a warp, or per thread.
  *
  * What a user writes: an evaluator (evaluator.cuh) describing the problem, and a kernel that
  * constructs a minimizer on shared memory and calls minimize(). Everything else (normal
@@ -20,6 +21,9 @@
 #include "cunlsdx/evaluator.cuh"
 #include "cunlsdx/gauss_newton.cuh"
 #include "cunlsdx/levenberg_marquardt.cuh"
+#include "cunlsdx/linear/cholesky.cuh"
+#include "cunlsdx/loss.cuh"
+#include "cunlsdx/manifold/manifolds.cuh"
 #include "cunlsdx/options.cuh"
 #include "cunlsdx/result.cuh"
 #include "cunlsdx/shape.cuh"

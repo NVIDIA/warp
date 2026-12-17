@@ -133,7 +133,7 @@ DEFAULT_OPTIONS = {
         "max_num_iterations": 50,
         "state_tolerance": 1e-10,
         "cost_tolerance": 1e-10,
-        "regularization": 1e-9,
+        "regularization": 1e-6,
     },
     Kind.LEVENBERG_MARQUARDT: {
         "max_num_iterations": 50,
@@ -143,7 +143,7 @@ DEFAULT_OPTIONS = {
         "relative_reduction_tolerance": 1e-7,
         "min_gain_ratio": 1e-3,
         "initial_damping": 1e-4,
-        "min_damping": 1e-10,
+        "min_damping": 1e-6,
         "max_damping": 1e10,
         "damping_increase": 2.0,
         "damping_decrease": 0.5,
@@ -169,23 +169,60 @@ OPTIONS_STRUCT = {
 
 @dataclass(frozen=True)
 class Sizes:
-    """The compile-time sizes of one problem (cunlsdx::Shape)."""
+    """The blocks of one problem (cunlsdx::Shape) and the sizes derived from them.
 
-    tangent: int
-    ambient: int
-    rows: int
-    states: int
-    factors: int
-    equality_rows: int
-    inequality_rows: int
-    constraints: int
+    ``state_blocks``: ``(count, ambient, tangent)`` per state group; ``factor_blocks``:
+    ``(count, residual_dim, columns)`` per factor term; ``constraint_blocks``:
+    ``(inequality, count, residual_dim, columns)`` per constraint term. Blocks are in layout order,
+    which is also the order of their states, instances and residuals."""
+
+    state_blocks: tuple
+    factor_blocks: tuple
+    constraint_blocks: tuple
     bounded: bool
-    max_rows: int  # most rows of one instance
-    max_columns: int  # most Jacobian columns of one instance
 
     @property
-    def constraint_rows(self) -> int:
-        return self.equality_rows + self.inequality_rows
+    def tangent(self) -> int:
+        return sum(c * t for c, _, t in self.state_blocks)
+
+    @property
+    def ambient(self) -> int:
+        return sum(c * a for c, a, _ in self.state_blocks)
+
+    @property
+    def states(self) -> int:
+        return sum(c for c, _, _ in self.state_blocks)
+
+    @property
+    def factors(self) -> int:
+        return sum(c for c, _, _ in self.factor_blocks)
+
+    @property
+    def residuals(self) -> int:
+        return sum(c * d for c, d, _ in self.factor_blocks)
+
+    @property
+    def constraints(self) -> int:
+        return sum(c for _, c, _, _ in self.constraint_blocks)
+
+    @property
+    def constraint_residuals(self) -> int:
+        return sum(c * d for _, c, d, _ in self.constraint_blocks)
+
+    @property
+    def max_residual_dim(self) -> int:
+        return max(d for *_, d, _ in self.factor_blocks + self.constraint_blocks)
+
+    @property
+    def max_columns(self) -> int:
+        return max(k for *_, k in self.factor_blocks + self.constraint_blocks)
+
+    def template_ints(self) -> tuple:
+        """NS, NF, NC, then the blocks back to back (cunlsdx_glue::ShapeOf)."""
+        flat = [len(self.state_blocks), len(self.factor_blocks), len(self.constraint_blocks)]
+        for block in self.state_blocks + self.factor_blocks + self.constraint_blocks:
+            flat.extend(int(v) for v in block)
+        return tuple(flat)
 
 
 class Storage(enum.IntEnum):
@@ -201,75 +238,82 @@ class Storage(enum.IntEnum):
 def solve_state_bytes(kind: Kind, sizes: Sizes) -> int:
     """sizeof(Minimizer::SolveState). Gauss-Newton: three counters. Levenberg-Marquardt: λ and four
     counters. Augmented Lagrangian: its LM state, five counters and three floats per constraint
-    row."""
+    residual."""
     if kind == Kind.GAUSS_NEWTON:
         return 3 * _FLOAT
     levenberg_marquardt = 5 * _FLOAT
     if kind == Kind.LEVENBERG_MARQUARDT:
         return levenberg_marquardt
-    return levenberg_marquardt + 5 * _FLOAT + 3 * sizes.constraint_rows * _FLOAT
+    return levenberg_marquardt + 5 * _FLOAT + 3 * sizes.constraint_residuals * _FLOAT
 
 
-def scratch_bytes(kind: Kind, sizes: Sizes, storage: Storage, block_dim: int) -> int:
-    """Minimizer::scratch_bytes: the cunlsdx::detail::Workspace of the (augmented) problem.
-    ``block_dim`` is the threads per problem (1 for one problem per thread)."""
-    rows, items = sizes.rows, sizes.factors
+def _round16(size: int) -> int:
+    return (size + 15) // 16 * 16
+
+
+def scratch_bytes(kind: Kind, sizes: Sizes, storage: Storage, group: int, linear_solver: str = "cholesky") -> int:
+    """Minimizer::scratch_bytes for one problem: the cunlsdx::detail::Workspace of the (augmented)
+    problem, rounded to 16 bytes, then the linear solver's scratch (cuSolverDx: its status int).
+    ``group`` is the threads per problem (1 for one problem per thread)."""
+    residuals, factors = sizes.residuals, sizes.factors
     if kind == Kind.AUGMENTED_LAGRANGIAN:
-        rows += sizes.constraint_rows
-        items += sizes.constraints
+        residuals += sizes.constraint_residuals
+        factors += sizes.constraints
     n = sizes.tangent
     packed = n * (n + 1) // 2
     accumulate = storage == Storage.ACCUMULATE
     floats = (
         2 * sizes.ambient
-        + (0 if accumulate else rows + rows * n)
+        + (0 if accumulate else residuals + residuals * n)
         + (2 if accumulate else 1) * packed
         + n * n
         + (2 if accumulate else 1) * n
-        + 6 * n
-        + 2 * items
-        + block_dim
+        + 7 * n
+        + 2 * factors
+        + group
     )
+    size = _round16(floats * _FLOAT) + (16 if linear_solver == "cusolverdx" else 0)
     if kind == Kind.AUGMENTED_LAGRANGIAN:
-        floats += sizes.constraint_rows + block_dim
-    return floats * _FLOAT
+        size = _round16(size + (sizes.constraint_residuals + group) * _FLOAT)
+    return size
 
 
 @dataclass
 class NativeConfig:
-    """What the builtin needs to emit one minimizer: its kind, sizes, storage, linear solver and
-    generated evaluator."""
+    """What the builtin needs to emit one minimizer: its kind, sizes, storage, execution, linear
+    solver and generated evaluator."""
 
     kind: Kind
     sizes: Sizes
     storage: Storage
-    block_dim: int
+    block_dim: int  # threads per block (1: one problem per thread)
+    tile_dim: int  # threads per problem (block_dim: one problem per block; 1: per thread)
     linear_solver: str  # "cholesky" (built in) or "cusolverdx"
     functions: tuple  # load, store, plus, linearize, constrain, bound (Warp functions)
 
+    @property
+    def problems_per_block(self) -> int:
+        return max(self.block_dim // self.tile_dim, 1)
+
     def scratch_bytes(self) -> int:
-        return scratch_bytes(self.kind, self.sizes, self.storage, self.block_dim)
+        """Scratch of one problem."""
+        return scratch_bytes(self.kind, self.sizes, self.storage, self.tile_dim, self.linear_solver)
+
+    def shared_bytes(self) -> int:
+        """Shared memory of one block: a scratch slice per problem (none for one per thread)."""
+        return 0 if self.tile_dim == 1 else self.problems_per_block * self.scratch_bytes()
 
     def template_args(self) -> tuple:
-        s = self.sizes
         return (
             int(self.kind),
-            s.tangent,
-            s.ambient,
-            s.rows,
-            s.states,
-            s.factors,
-            s.equality_rows,
-            s.inequality_rows,
-            s.constraints,
-            int(s.bounded),
-            s.max_rows,
-            s.max_columns,
             int(self.storage),
             self.block_dim,
-            solve_state_bytes(self.kind, s),
+            self.tile_dim,
+            int(self.sizes.bounded),
+            solve_state_bytes(self.kind, self.sizes),
             self.scratch_bytes(),
             ctypes.sizeof(OPTIONS_STRUCT[self.kind].ctype),
+            *self.sizes.template_ints(),
         )
 
 
@@ -315,7 +359,7 @@ def _cholesky_ltos(config: NativeConfig, options, builder) -> tuple:
             config.block_dim,
             parameters,
             builder,
-            smem_estimate_bytes=config.scratch_bytes(),
+            smem_estimate_bytes=config.shared_bytes(),
         )
         symbols.append(Var(symbol, str, False, True, False))
         ltos.append(lto)
@@ -331,9 +375,7 @@ def _dispatch(input_types, return_type, output_list, bound_args, options, builde
     else:
         solvers, ltos = (0, 0), []  # the built-in Cholesky
     func_args = (*solvers, *config.functions, args, bound_args["problem"], bound_args["start"], bound_args["budget"])
-    # One problem per thread keeps its scratch in local memory: no shared memory to reserve.
-    shared = 0 if config.block_dim == 1 else config.scratch_bytes()
-    return func_args, config.template_args(), ltos, shared
+    return func_args, config.template_args(), ltos, config.shared_bytes()
 
 
 context.add_builtin(

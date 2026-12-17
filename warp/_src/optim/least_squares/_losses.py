@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Robust losses as Warp functions: ``loss_<name>(s, a) -> wp.vec2(rho(s), √rho'(s))`` for the squared
-row norm s and scale a. A factor's cost is ½rho(s); its rows and Jacobian rows are scaled by √rho'(s)
+residual norm s and scale a. A factor's cost is ½rho(s); its residuals and Jacobian are scaled by √rho'(s)
 (iteratively reweighted least squares; Ceres's correction reduces to this for losses with
 rho'' <= 0, as all of these have)."""
 

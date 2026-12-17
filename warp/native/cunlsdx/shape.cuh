@@ -5,111 +5,232 @@
 
 /**
  * @file shape.cuh
- * @brief The sizes of one problem, as compile-time constants.
+ * @brief The shape of one problem: its state blocks and factor blocks, as compile-time types.
  *
- * A Shape holds sizes only: no factors, manifolds or data. Two different problems with the same
- * sizes share one minimizer instantiation. Sizes are capacities: a problem may use fewer states
- * (unused ones keep their values) and switch factor instances off.
+ * A problem is a list of state blocks (Count states of one manifold) and factor blocks (Count
+ * instances with ResidualDim residuals each); every size a minimizer needs is derived from them.
+ * A Shape holds no data, losses or connectivity: two problems with the same blocks share one
+ * minimizer instantiation. Sizes are capacities: a problem may leave states unused and switch
+ * factor instances off.
  *
- *   using MyShape = cunlsdx::Shape<cunlsdx::Tangent<6>, cunlsdx::Ambient<7>,
- *                                  cunlsdx::Rows<400>, cunlsdx::Factors<200>,
- *                                  cunlsdx::MaxRows<2>, cunlsdx::MaxColumns<6>>;
+ *   namespace dx = cunlsdx;
+ *   using Shape = dx::Shape<
+ *       dx::States<dx::StateBlock<dx::SE3, 4>, dx::StateBlock<dx::Vector<3>, 20>>,  // manifold, count
+ *       dx::Factors<dx::FactorBlock<60, 2, 9>>,          // count, residual dim, Jacobian columns
+ *       dx::Constraints<dx::Inequalities<12, 1, 6>>>;    // optional (AugmentedLagrangian only)
+ *
+ * States are numbered block by block: state s of the problem is state s - (states of earlier
+ * blocks) of its block. Factor instances and constraint instances are numbered the same way, and
+ * their residuals follow one another in that order.
  */
 
 #pragma once
 
 namespace cunlsdx {
 
-/** @brief n: tangent coordinates of all states (the size of the dense normal equations). */
-template <int N>
-struct Tangent {};
-/** @brief Storage floats of all states (defaults to the tangent size). */
-template <int N>
-struct Ambient {};
-/** @brief m: objective residual rows (the dense Jacobian is m × n). */
-template <int N>
-struct Rows {};
-/** @brief State slots the evaluator loads, stores and moves (defaults to 1). */
-template <int N>
-struct States {};
-/** @brief Objective factor instances the evaluator linearizes (defaults to 1). */
-template <int N>
-struct Factors {};
-/** @brief Equality constraint rows, c(x) = 0 (augmented Lagrangian only). */
-template <int N>
-struct EqualityRows {};
-/** @brief Inequality constraint rows, c(x) <= 0 (augmented Lagrangian only). */
-template <int N>
-struct InequalityRows {};
-/** @brief Constraint instances the evaluator evaluates (augmented Lagrangian only). */
-template <int N>
-struct Constraints {};
-/** @brief 1 if some tangent coordinates have box bounds (the evaluator then provides bound()). */
-template <int N>
-struct Bounded {};
-/** @brief The most rows one factor or constraint instance writes (defaults to 1). */
-template <int N>
-struct MaxRows {};
-/** @brief The most Jacobian columns one instance writes: Σ tangent of the states it reads
- * (defaults to the tangent size n). */
-template <int N>
-struct MaxColumns {};
-
-/** @brief How the normal equations are built from the instances' Jacobian blocks. */
-enum Storage : int {
-  /** Scatter the blocks into a dense m × n Jacobian, then H = JᵀJ. Bitwise reproducible. */
-  kDense = 0,
-  /** Add each block's JᵀJ and Jᵀr straight into H and g: no Jacobian is stored and the work
-   * follows the sparsity of J. Shared-memory atomics: not bitwise reproducible. */
-  kAccumulate = 1,
+/** @brief A manifold given by its sizes only, for evaluators that provide plus() themselves. */
+template <int Ambient, int Tangent>
+struct Dims {
+  static constexpr int kAmbient = Ambient;
+  static constexpr int kTangent = Tangent;
 };
-/** @brief The Storage of the normal equations (defaults to kDense). */
-template <int S>
-struct JacobianStorage {};
+
+/**
+ * @brief Count states of one manifold. The manifold provides kAmbient (storage floats) and
+ * kTangent (tangent coordinates), and Plus(x, δ, y) unless the evaluator has a plus() member.
+ */
+template <class Manifold, int Count = 1>
+struct StateBlock {
+  static_assert(Count > 0, "StateBlock<Manifold, Count>: Count must be positive");
+  using manifold = Manifold;
+  static constexpr int count = Count;
+  static constexpr int ambient = Manifold::kAmbient;
+  static constexpr int tangent = Manifold::kTangent;
+};
+
+/**
+ * @brief Count objective factor instances, each with ResidualDim residuals whose Jacobian spans
+ * Columns tangent coordinates (Σ tangent of the states one instance reads).
+ */
+template <int Count, int ResidualDim, int Columns>
+struct FactorBlock {
+  static_assert(Count > 0 && ResidualDim > 0 && Columns > 0,
+                "FactorBlock<Count, ResidualDim, Columns>: all three must be positive");
+  static constexpr int count = Count;
+  static constexpr int residual_dim = ResidualDim;
+  static constexpr int columns = Columns;
+  static constexpr bool inequality = false;
+};
+
+/** @brief Count equality constraint instances c(x) = 0 (sizes as in FactorBlock). */
+template <int Count, int ResidualDim, int Columns>
+struct Equalities : FactorBlock<Count, ResidualDim, Columns> {};
+
+/** @brief Count inequality constraint instances c(x) <= 0 (sizes as in FactorBlock). */
+template <int Count, int ResidualDim, int Columns>
+struct Inequalities : FactorBlock<Count, ResidualDim, Columns> {
+  static constexpr bool inequality = true;
+};
+
+/** @brief The state blocks of a problem, in order. */
+template <class... Blocks>
+struct States {};
+/** @brief The objective factor blocks of a problem, in order. */
+template <class... Blocks>
+struct Factors {};
+/** @brief The constraint blocks of a problem (Equalities and Inequalities, in any order). */
+template <class... Blocks>
+struct Constraints {};
 
 namespace detail {
 
-// Finds Param<N> among Params and yields N, or Default when it is absent.
-template <template <int> class Param, int Default, class... Params>
-struct Find {
-  static constexpr int value = Default;
+constexpr int Max(int a, int b) { return a > b ? a : b; }
+
+/** @brief Where one state lives: its offsets and sizes in the storage and tangent vectors. */
+struct StateLocation {
+  int ambient_offset;
+  int ambient;
+  int tangent_offset;
+  int tangent;
 };
-template <template <int> class Param, int Default, int N, class... Rest>
-struct Find<Param, Default, Param<N>, Rest...> {
-  static constexpr int value = N;
+
+/** @brief Sizes of a list of state blocks, where each state lives, and their manifolds' plus. */
+template <class... Blocks>
+struct StateList;
+
+template <>
+struct StateList<> {
+  static constexpr int count = 0;
+  static constexpr int ambient = 0;
+  static constexpr int tangent = 0;
+  static __host__ __device__ StateLocation Locate(int) { return {0, 0, 0, 0}; }
+  static __device__ void Plus(int, const float*, const float*, float*) {}
 };
-template <template <int> class Param, int Default, class First, class... Rest>
-struct Find<Param, Default, First, Rest...> : Find<Param, Default, Rest...> {};
+
+template <class First, class... Rest>
+struct StateList<First, Rest...> {
+  using Tail = StateList<Rest...>;
+  static constexpr int count = First::count + Tail::count;
+  static constexpr int ambient = First::count * First::ambient + Tail::ambient;
+  static constexpr int tangent = First::count * First::tangent + Tail::tangent;
+
+  /** @brief The location of state s (0 <= s < count). */
+  static __host__ __device__ StateLocation Locate(int s) {
+    if (s < First::count) {
+      return {s * First::ambient, First::ambient, s * First::tangent, First::tangent};
+    }
+    StateLocation l = Tail::Locate(s - First::count);
+    l.ambient_offset += First::count * First::ambient;
+    l.tangent_offset += First::count * First::tangent;
+    return l;
+  }
+
+  /** @brief y = x ⊞ δ for state s by its block's Manifold::Plus (x, y: all storage; δ: all
+   * tangents). */
+  static __device__ void Plus(int s, const float* x, const float* delta, float* y) {
+    if (s < First::count) {
+      const int a = s * First::ambient;
+      First::manifold::Plus(x + a, delta + s * First::tangent, y + a);
+      return;
+    }
+    Tail::Plus(s - First::count, x + First::count * First::ambient,
+               delta + First::count * First::tangent, y + First::count * First::ambient);
+  }
+};
+
+/** @brief Where one factor or constraint instance lives. */
+struct InstanceLocation {
+  int block;           ///< Index of its block in the list.
+  int index;           ///< Index of the instance within its block.
+  int first_residual;  ///< Its first residual among all residuals of the list.
+  int residual_dim;    ///< Residuals of one instance of its block.
+  int columns;         ///< Jacobian columns of one instance of its block.
+};
+
+/** @brief Sizes of a list of factor (or constraint) blocks, and where each instance lives. */
+template <class... Blocks>
+struct InstanceList;
+
+template <>
+struct InstanceList<> {
+  static constexpr int blocks = 0;
+  static constexpr int count = 0;
+  static constexpr int residuals = 0;
+  static constexpr int max_residual_dim = 0;
+  static constexpr int max_columns = 0;
+  static __host__ __device__ InstanceLocation Locate(int) { return {0, 0, 0, 0, 0}; }
+  static __host__ __device__ bool IsInequality(int) { return false; }
+};
+
+template <class First, class... Rest>
+struct InstanceList<First, Rest...> {
+  using Tail = InstanceList<Rest...>;
+  static constexpr int blocks = 1 + Tail::blocks;
+  static constexpr int count = First::count + Tail::count;
+  static constexpr int residuals = First::count * First::residual_dim + Tail::residuals;
+  static constexpr int max_residual_dim = Max(First::residual_dim, Tail::max_residual_dim);
+  static constexpr int max_columns = Max(First::columns, Tail::max_columns);
+
+  /** @brief The location of instance f (0 <= f < count). */
+  static __host__ __device__ InstanceLocation Locate(int f) {
+    if (f < First::count) {
+      return {0, f, f * First::residual_dim, First::residual_dim, First::columns};
+    }
+    InstanceLocation l = Tail::Locate(f - First::count);
+    l.block += 1;
+    l.first_residual += First::count * First::residual_dim;
+    return l;
+  }
+
+  /** @brief Whether residual q belongs to an Inequalities block. */
+  static __host__ __device__ bool IsInequality(int q) {
+    constexpr int own = First::count * First::residual_dim;
+    return q < own ? First::inequality : Tail::IsInequality(q - own);
+  }
+};
 
 }  // namespace detail
 
-/** @brief The sizes of one problem. Parameters may appear in any order. */
-template <class... Params>
+/** @brief The shape of one problem (see the file comment). Constraints are optional. */
+template <class StatesT, class FactorsT, class ConstraintsT = Constraints<>>
 struct Shape {
-  static constexpr int tangent = detail::Find<Tangent, -1, Params...>::value;
-  static constexpr int ambient = detail::Find<Ambient, tangent, Params...>::value;
-  static constexpr int rows = detail::Find<Rows, -1, Params...>::value;
-  static constexpr int states = detail::Find<States, 1, Params...>::value;
-  static constexpr int factors = detail::Find<Factors, 1, Params...>::value;
-  static constexpr int equality_rows = detail::Find<EqualityRows, 0, Params...>::value;
-  static constexpr int inequality_rows = detail::Find<InequalityRows, 0, Params...>::value;
-  static constexpr int constraints = detail::Find<Constraints, 0, Params...>::value;
-  static constexpr bool bounded = detail::Find<Bounded, 0, Params...>::value != 0;
-  static constexpr int max_rows = detail::Find<MaxRows, 1, Params...>::value;
-  static constexpr int max_columns = detail::Find<MaxColumns, tangent, Params...>::value;
-  static constexpr Storage storage =
-      static_cast<Storage>(detail::Find<JacobianStorage, kDense, Params...>::value);
+  static_assert(sizeof(StatesT) == 0,
+                "Shape: pass the blocks wrapped as Shape<States<...>, Factors<...>> or "
+                "Shape<States<...>, Factors<...>, Constraints<...>>");
+};
 
-  /** @brief All constraint rows: equalities first, then inequalities. */
-  static constexpr int constraint_rows = equality_rows + inequality_rows;
+template <class... S, class... F, class... C>
+struct Shape<States<S...>, Factors<F...>, Constraints<C...>> {
+  using StateList = detail::StateList<S...>;
+  using FactorList = detail::InstanceList<F...>;
+  using ConstraintList = detail::InstanceList<C...>;
 
-  static_assert(tangent > 0, "Shape: Tangent<n> with n > 0 is required");
-  static_assert(rows > 0, "Shape: Rows<m> with m > 0 is required");
-  static_assert(ambient >= tangent, "Shape: Ambient<a> must be at least Tangent<n>");
-  static_assert(states > 0 && factors > 0, "Shape: States and Factors must be positive");
-  static_assert(max_rows > 0 && max_columns > 0, "Shape: MaxRows and MaxColumns must be positive");
-  static_assert((constraints > 0) == (constraint_rows > 0),
-                "Shape: Constraints<c> and constraint rows must be given together");
+  /** @brief n: tangent coordinates of all states (the size of the normal equations). */
+  static constexpr int tangent = StateList::tangent;
+  /** @brief Storage floats of all states. */
+  static constexpr int ambient = StateList::ambient;
+  /** @brief States of all blocks. */
+  static constexpr int states = StateList::count;
+  /** @brief Objective factor instances of all blocks. */
+  static constexpr int factors = FactorList::count;
+  /** @brief m: objective residuals of all instances (the dense Jacobian is m × n). */
+  static constexpr int residuals = FactorList::residuals;
+  /** @brief Constraint instances of all blocks. */
+  static constexpr int constraints = ConstraintList::count;
+  /** @brief Constraint residuals of all instances. */
+  static constexpr int constraint_residuals = ConstraintList::residuals;
+  /** @brief The most residuals one factor or constraint instance has. */
+  static constexpr int max_residual_dim =
+      detail::Max(FactorList::max_residual_dim, ConstraintList::max_residual_dim);
+  /** @brief The most Jacobian columns one factor or constraint instance spans. */
+  static constexpr int max_columns =
+      detail::Max(FactorList::max_columns, ConstraintList::max_columns);
+
+  static_assert(sizeof...(S) > 0, "Shape: States<...> needs at least one StateBlock");
+  static_assert(sizeof...(F) > 0, "Shape: Factors<...> needs at least one FactorBlock");
+  static_assert(max_columns <= tangent,
+                "Shape: a block spans more Jacobian columns than the problem has tangent "
+                "coordinates");
 };
 
 }  // namespace cunlsdx

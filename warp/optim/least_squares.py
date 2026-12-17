@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Batched nonlinear least squares on the GPU: Gauss-Newton, Levenberg-Marquardt and augmented
-Lagrangian minimizers for many small problems with one structure, one problem per thread block.
+Lagrangian minimizers for many small problems with one structure: one problem per thread block,
+per tile of a block, or per thread.
 
 Problems are described over the user's own arrays and solved in place::
 
@@ -24,6 +25,11 @@ from warp._src.optim.least_squares._manifolds import Vector as Vector
 from warp._src.optim.least_squares._manifolds import SO3 as SO3
 from warp._src.optim.least_squares._manifolds import SE3 as SE3
 from warp._src.optim.least_squares._manifolds import SE2 as SE2
+from warp._src.optim.least_squares._manifolds import SO2 as SO2
+from warp._src.optim.least_squares._manifolds import Sim2 as Sim2
+from warp._src.optim.least_squares._manifolds import Sim3 as Sim3
+from warp._src.optim.least_squares._manifolds import sim2_transform_point as sim2_transform_point
+from warp._src.optim.least_squares._manifolds import sim3_transform_point as sim3_transform_point
 
 from warp._src.optim.least_squares._problem import Problem as Problem
 from warp._src.optim.least_squares._problem import States as States
