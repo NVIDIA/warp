@@ -980,15 +980,8 @@ inline CUDA_CALLABLE void adj_quat_to_axis_angle(
         t_qy = D * u[1] * qw;
         t_qz = D * u[2] * qw;
         t_qw = -D * l;
-    } else {
-        if (abs(qw) > Compute(kEps)) {
-            Compute c = Compute(2) / (sqrt(Compute(3)) * abs(qw));
-            t_qx = c;
-            t_qy = c;
-            t_qz = c;
-        }
-        // o/w we have a null quat_t which cannot backpropagate
     }
+    // Preserve Warp's zero-gradient convention for identity/null quaternions (matching adj_length(0) = 0).
 
     Compute wide_adj_angle = Compute(adj_angle);
     adj_q.x += Type(adj_v[0] + t_qx * wide_adj_angle);

@@ -663,7 +663,7 @@ inline CUDA_CALLABLE void adj_svd3(
     const Type epsilon = _svd_config<Type>::SVD_EPSILON;
 
     // Split 1 / (s_j^2 - s_i^2) into skew 1 / (s_i + s_j) and symmetric 1 / (s_i - s_j) modes (as in adj_svd2),
-    // preserving exact polar rotation (U V^T) gradients at repeated singular values while accounting for signed sigma[2].
+    // preserving exact polar rotation (U V^T) gradients at repeated singular values with signed sigma[2].
     mat_t<3, 3, Type> Ut_adj_U = mul(transpose(U), adj_U);
     mat_t<3, 3, Type> Vt_adj_V = mul(transpose(V), adj_V);
     mat_t<3, 3, Type> adj_P = mat_t<3, 3, Type>(adj_sigma[0], 0, 0, 0, adj_sigma[1], 0, 0, 0, adj_sigma[2]);
@@ -679,9 +679,7 @@ inline CUDA_CALLABLE void adj_svd3(
             Type c_skew = abs(half_s_sum) > Type(epsilon) * s_scale
                 ? Type(0.5) * (half_a_u - half_a_v) / half_s_sum
                 : Type(0);
-            Type c_sym = abs(s_diff) > Type(2) * Type(epsilon) * s_scale
-                ? -(half_a_u + half_a_v) / s_diff
-                : Type(0);
+            Type c_sym = abs(s_diff) > Type(2) * Type(epsilon) * s_scale ? -(half_a_u + half_a_v) / s_diff : Type(0);
 
             adj_P.data[i][j] = c_skew + c_sym;
             adj_P.data[j][i] = c_sym - c_skew;
