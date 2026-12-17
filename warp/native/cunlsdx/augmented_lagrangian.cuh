@@ -169,7 +169,17 @@ class AugmentedLagrangian {
       }
     }
 
-    const float max_violation = solved ? MaxViolation(problem, index) : LastMaxViolation(state);
+    if (!solved) {
+      // No step in this call (a zero budget, or continuing a finished solve): still load the
+      // states (for states()) and report the current cost, as GaussNewton and LevenbergMarquardt do.
+      Group::Sync();
+      const Result current =
+          inner_.minimize(augmented, index, options.lm, state.inner, Start::kContinue, 0);
+      Group::Sync();
+      initial_cost = final_cost = current.final_cost;
+      solved = true;
+    }
+    const float max_violation = MaxViolation(problem, index);
     if (Group::Lane() == 0) {
       state.started = 1;
       state.iterations = iterations;
@@ -246,13 +256,6 @@ class AugmentedLagrangian {
     EvaluateConstraints(problem, index);
     float largest = 0.f;
     Group::ForEach(kResiduals, [&](int q) { largest = fmaxf(largest, Violation(q, values_[q])); });
-    return Group::Max(largest, reduce_);
-  }
-
-  /** @brief Largest residual violation recorded by the last multiplier update. */
-  __device__ float LastMaxViolation(const SolveState& state) {
-    float largest = 0.f;
-    Group::ForEach(kResiduals, [&](int q) { largest = fmaxf(largest, state.violations[q]); });
     return Group::Max(largest, reduce_);
   }
 

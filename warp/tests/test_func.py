@@ -404,6 +404,43 @@ def test_nested_grad(test, device):
 
 
 @wp.func
+def cubed(x: float):
+    return x * x * x
+
+
+@wp.func_replay(cubed)
+def replay_cubed(x: float):
+    # A replay that uses wp.grad(): it is emitted in pass 3, yet callers' adjoints call it.
+    return x * x * x + 0.0 * wp.grad(square)(x)
+
+
+@wp.func
+def cubed_plus_grad_func(x: float):
+    return cubed(x) + grad_func(x)
+
+
+@wp.kernel
+def replay_with_grad_kernel(x: wp.array[float], y: wp.array[float]):
+    tid = wp.tid()
+    y[tid] = cubed_plus_grad_func(x[tid])
+
+
+def test_replay_using_grad(test, device):
+    """A custom replay function that uses wp.grad() precedes the adjoints that replay it."""
+    n = 4
+    x_np = np.arange(n, dtype=np.float32)
+    x = wp.array(x_np, dtype=float, device=device, requires_grad=True)
+    y = wp.zeros(n, dtype=float, device=device, requires_grad=True)
+    tape = wp.Tape()
+    with tape:
+        wp.launch(replay_with_grad_kernel, dim=n, inputs=[x, y], device=device)
+    assert_np_equal(y.numpy(), x_np**3 + 3.0 * x_np, tol=1e-5)
+    tape.backward(grads={y: wp.ones(n, dtype=float, device=device)})
+    # Only cubed is differentiated: calls into a wp.grad() user have no reverse part.
+    assert_np_equal(x.grad.numpy(), 3.0 * x_np**2, tol=1e-4)
+
+
+@wp.func
 def scaled_by(op: wp.Function, x: float, scale: float):
     return op(x) * scale
 
@@ -1015,6 +1052,7 @@ add_kernel_test(
 add_function_test(TestFunc, func=test_grad, name="test_grad", devices=devices)
 add_function_test(TestFunc, func=test_grad_in_called_func, name="test_grad_in_called_func", devices=devices)
 add_function_test(TestFunc, func=test_nested_grad, name="test_nested_grad", devices=devices)
+add_function_test(TestFunc, func=test_replay_using_grad, name="test_replay_using_grad", devices=devices)
 add_function_test(TestFunc, func=test_grad_in_func_grad, name="test_grad_in_func_grad", devices=devices)
 
 

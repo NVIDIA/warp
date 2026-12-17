@@ -48,16 +48,18 @@ struct Trivial {
   __host__ __device__ Weight operator()(float s) const { return {s, 1.f}; }
 };
 
+// The losses are written in u = |r| / a, never forming a² or s / a², so they stay finite (and
+// exact to float32 precision) over float32's whole range of residuals and scales.
+
 /** @brief Huber with threshold a: quadratic for |r| <= a, linear beyond. */
 struct Huber {
   float a;
   __host__ __device__ Weight operator()(float s) const {
-    const float a2 = a * a;
-    if (s <= a2) {
+    const float r = sqrtf(s);
+    if (r <= a) {
       return {s, 1.f};
     }
-    const float r = sqrtf(s);
-    return {2.f * a * r - a2, sqrtf(a / r)};
+    return {a * (2.f * r - a), sqrtf(a / r)};
   }
 };
 
@@ -65,21 +67,29 @@ struct Huber {
 struct Cauchy {
   float a;
   __host__ __device__ Weight operator()(float s) const {
-    // t = s / a², without forming a² (it overflows for huge scales); for tiny t, ρ = a² log(1 + t)
-    // = s (1 - t/2 + ...) is s to float32 precision (a² log1p(t) would be inf · 0 or 0 there).
-    const float t = (s / a) / a;
-    const float rho = t < 1e-6f ? s : (a * a) * log1pf(t);
-    return {rho, 1.f / sqrtf(1.f + t)};
+    const float u = sqrtf(s) / a;
+    if (u < 1e-3f) {  // ρ = s (1 - u²/2 + ...): s to float32 precision
+      return {s, 1.f};
+    }
+    if (u < 1e18f) {  // ρ = s · log(1 + u²) / u²
+      const float t = u * u;
+      return {s * (log1pf(t) / t), 1.f / sqrtf(1.f + t)};
+    }
+    return {2.f * a * (a * logf(u)), 1.f / u};  // log(1 + u²) = 2 log u; s finite: a² is small
   }
 };
 
-/** @brief Soft L1 with scale a: ρ(s) = 2a²(√(1 + s/a²) - 1). */
+/** @brief Soft L1 with scale a: ρ(s) = 2a²(√(1 + s/a²) - 1), as 2s / (√(1 + s/a²) + 1) (no
+ * cancellation for small s). */
 struct SoftL1 {
   float a;
   __host__ __device__ Weight operator()(float s) const {
-    const float root = sqrtf(1.f + (s / a) / a);
-    // 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it)
-    return {2.f * (s / (root + 1.f)), 1.f / sqrtf(root)};  // divide first: 2s may overflow
+    const float r = sqrtf(s);
+    const float root = hypotf(1.f, r / a);  // √(1 + u²) without overflow
+    if (isinf(root)) {
+      return {2.f * r * a, 0.f};  // ρ → 2|r|a for |r| ≫ a
+    }
+    return {2.f * (s / (root + 1.f)), 1.f / sqrtf(root)};
   }
 };
 
@@ -88,7 +98,7 @@ struct Arctan {
   float a;
   __host__ __device__ Weight operator()(float s) const {
     const float ratio = s / a;
-    return {a * atanf(ratio), 1.f / sqrtf(1.f + ratio * ratio)};
+    return {a * atanf(ratio), 1.f / hypotf(1.f, ratio)};
   }
 };
 

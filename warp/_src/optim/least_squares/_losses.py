@@ -8,39 +8,52 @@ rho'' <= 0, as all of these have)."""
 
 import warp as wp
 
+# The losses are written in u = |r| / a, never forming a² or s / a², so they stay finite (and exact
+# to float32 precision) over float32's whole range of residuals and scales (as cuNLSDx's).
+
+
+@wp.func
+def _hypot1(u: float) -> float:
+    """sqrt(1 + u²) without overflow (u >= 0)."""
+    if u > 1.0:
+        v = 1.0 / u
+        return u * wp.sqrt(1.0 + v * v)
+    return wp.sqrt(1.0 + u * u)
+
 
 @wp.func
 def loss_huber(s: float, a: float) -> wp.vec2:
-    a2 = a * a
-    if s <= a2:
-        return wp.vec2(s, 1.0)
     r = wp.sqrt(s)
-    return wp.vec2(2.0 * a * r - a2, wp.sqrt(a / r))
+    if r <= a:
+        return wp.vec2(s, 1.0)
+    return wp.vec2(a * (2.0 * r - a), wp.sqrt(a / r))
 
 
 @wp.func
 def loss_cauchy(s: float, a: float) -> wp.vec2:
-    # t = s / a² without forming a² (it overflows for huge scales); for tiny t, a² log(1 + t) is s
-    # to float32 precision, and log(1 + t) itself would round to 0.
-    t = (s / a) / a
-    rho = s
-    if t >= 1.0e-6:
-        rho = (a * a) * wp.log(1.0 + t)
-    return wp.vec2(rho, 1.0 / wp.sqrt(1.0 + t))
+    u = wp.sqrt(s) / a
+    if u < 1.0e-3:  # rho = s (1 - u²/2 + ...): s to float32 precision
+        return wp.vec2(s, 1.0)
+    if u < 1.0e18:  # rho = s log(1 + u²) / u²
+        t = u * u
+        return wp.vec2(s * (wp.log(1.0 + t) / t), 1.0 / wp.sqrt(1.0 + t))
+    return wp.vec2(2.0 * a * (a * wp.log(u)), 1.0 / u)  # log(1 + u²) = 2 log u
 
 
 @wp.func
 def loss_soft_l1(s: float, a: float) -> wp.vec2:
-    root = wp.sqrt(1.0 + (s / a) / a)
-    # 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it);
-    # divide before doubling, since 2s may overflow
+    # 2a²(root - 1) = 2s / (root + 1): no cancellation for small s (float32 step tests need it)
+    r = wp.sqrt(s)
+    root = _hypot1(r / a)
+    if wp.isinf(root):
+        return wp.vec2(2.0 * r * a, 0.0)  # rho -> 2|r|a for |r| >> a
     return wp.vec2(2.0 * (s / (root + 1.0)), 1.0 / wp.sqrt(root))
 
 
 @wp.func
 def loss_arctan(s: float, a: float) -> wp.vec2:
     ratio = s / a
-    return wp.vec2(a * wp.atan(ratio), 1.0 / wp.sqrt(1.0 + ratio * ratio))
+    return wp.vec2(a * wp.atan(ratio), 1.0 / _hypot1(wp.abs(ratio)))
 
 
 FUNCTIONS = {

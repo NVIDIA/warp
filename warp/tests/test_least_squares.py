@@ -8,6 +8,7 @@ built-in manifolds, block / tile / thread execution, singular systems, in-kernel
 budgets.
 """
 
+import types
 import unittest
 
 import numpy as np
@@ -15,6 +16,7 @@ import numpy as np
 import warp as wp
 import warp.optim.least_squares as ls
 from warp._src.optim.least_squares import _codegen as ls_codegen
+from warp._src.optim.least_squares import _layout as ls_layout
 from warp._src.optim.least_squares import _losses as ls_losses
 from warp._src.optim.least_squares import _minimizers as ls_minimizers
 from warp.tests.unittest_utils import *
@@ -545,17 +547,46 @@ def test_numeric_jacobian_mixed_tangents(test, device):
 
 
 @wp.kernel(module="unique")  # its own block size: other kernels of this file call minimize()
-def evaluate_soft_l1(s: wp.array(dtype=float), out: wp.array(dtype=float)):
+def evaluate_losses(s: wp.array(dtype=float), a: wp.array(dtype=float), out: wp.array(dtype=wp.vec4)):
     i = wp.tid()
-    out[i] = ls_losses.loss_soft_l1(s[i], 1.0)[0]
+    out[i] = wp.vec4(
+        ls_losses.loss_huber(s[i], a[i])[0],
+        ls_losses.loss_cauchy(s[i], a[i])[0],
+        ls_losses.loss_soft_l1(s[i], a[i])[0],
+        ls_losses.loss_arctan(s[i], a[i])[0],
+    )
 
 
-def test_soft_l1_small_residuals(test, device):
-    """rho(s) ≈ s for small s: the cancelling form 2a²(√(1+s/a²) - 1) gave 0 in float32."""
-    s = wp.array([1e-8, 1e-4, 8.0], dtype=float, device=device)
-    out = wp.zeros(3, dtype=float, device=device)
-    wp.launch(evaluate_soft_l1, dim=3, inputs=[s, out], device=device)
-    np.testing.assert_allclose(out.numpy(), [1e-8, 1e-4, 2.0 * (3.0 - 1.0)], rtol=1e-4)
+def test_losses_over_float_range(test, device):
+    """The losses match their closed forms and stay finite at the extremes.
+
+    The extremes are small residuals and huge or tiny scales, where a naive form cancels or
+    overflows.
+    """
+    s = np.array([1e-8, 0.3, 12.0, 500.0, 1e30, 2.0**126, 2.0**64], dtype=np.float32)
+    a = np.array([1.0, 2.0, 2.0, 2.0, 1e-5, 2.0**64, 2.0**-32], dtype=np.float32)
+    out = wp.zeros(len(s), dtype=wp.vec4, device=device)
+    wp.launch(
+        evaluate_losses,
+        dim=len(s),
+        inputs=[wp.array(s, dtype=float, device=device), wp.array(a, dtype=float, device=device), out],
+        device=device,
+    )
+    rho = out.numpy().astype(np.float64)
+    s64, a64 = s.astype(np.float64), a.astype(np.float64)
+    r = np.sqrt(s64)
+    t = s64 / a64**2
+    expected = np.stack(
+        [
+            np.where(r <= a64, s64, a64 * (2.0 * r - a64)),
+            a64**2 * np.log1p(t),
+            2.0 * s64 / (np.sqrt(1.0 + t) + 1.0),
+            a64 * np.arctan(s64 / a64),
+        ],
+        axis=1,
+    )
+    test.assertTrue(np.all(np.isfinite(rho)))
+    np.testing.assert_allclose(rho, expected, rtol=2e-5)
 
 
 @wp.func
@@ -664,6 +695,26 @@ def test_out_of_range_indices_switch_instances_off(test, device):
     np.testing.assert_allclose(y.numpy()[:, 0], 9.0, atol=1e-5)
 
 
+def test_index_and_overlap_checks(test, device):
+    """Empty index arrays are rejected; overlap checks handle negative strides."""
+    x = wp.zeros((4, 3), dtype=float, device=device)
+    with test.assertRaisesRegex(ValueError, "index list is empty"):
+        ls.States(x)[[]]
+    problem = ls.Problem()
+    problem.add_factor(slot_to_target, ls.States(x)[wp.zeros((1, 0), dtype=wp.int32, device=device)], 1.0)
+    with test.assertRaisesRegex(ValueError, "index array has no entries"):
+        ls.LevenbergMarquardt(problem, **block_solver())
+
+    def view(ptr, shape, strides):
+        return types.SimpleNamespace(ptr=ptr, shape=shape, strides=strides, dtype=wp.float32, device=device)
+
+    forward = view(1000, (4,), (4,))  # bytes [1000, 1016)
+    reversed_ = view(1012, (4,), (-4,))  # the same four floats, last to first
+    test.assertTrue(ls_layout._overlap(forward, reversed_))
+    test.assertTrue(ls_layout._overlap(reversed_, reversed_))
+    test.assertFalse(ls_layout._overlap(forward, view(1016, (4,), (4,))))
+
+
 def test_overlapping_states_rejected(test, device):
     """Two States over overlapping views would be solved as independent unknowns."""
     x = wp.zeros((4, 4), dtype=float, device=device)
@@ -716,13 +767,14 @@ for name in [
     "test_mask_types_get_their_own_code",
     "test_state_read_twice",
     "test_numeric_jacobian_mixed_tangents",
-    "test_soft_l1_small_residuals",
+    "test_losses_over_float_range",
     "test_validation_of_inputs",
     "test_one_element_vector_storage",
     "test_stable_module_names",
     "test_vector_bound_constants_on_flat_states",
     "test_out_of_range_indices_switch_instances_off",
     "test_overlapping_states_rejected",
+    "test_index_and_overlap_checks",
 ]:
     add_function_test(TestLeastSquares, name, globals()[name], devices=devices)
 

@@ -256,11 +256,13 @@ def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[
 
 
 def _extent(array: wp.array) -> tuple[int, int]:
-    """The byte range [first, last) an array's elements occupy."""
-    last = array.ptr + wp_types.type_size_in_bytes(array.dtype)
+    """The byte range [first, last) an array's elements occupy (strides may be negative)."""
+    low = high = 0
     for size, stride in zip(array.shape, array.strides, strict=True):
-        last += max(size - 1, 0) * stride
-    return array.ptr, last
+        offset = max(size - 1, 0) * stride
+        low += min(offset, 0)
+        high += max(offset, 0)
+    return array.ptr + low, array.ptr + high + wp_types.type_size_in_bytes(array.dtype)
 
 
 def _overlap(a: wp.array, b: wp.array) -> bool:
@@ -287,6 +289,11 @@ def _check_index(index: wp.array, num_problems: int, where: str) -> None:
             f"{where}: index array has one row per problem (got shape {index.shape}, expected (1, K)). "
             "Fix: per-problem connectivity is not supported in v1; share one structure across the batch, and use "
             "active= for per-problem differences."
+        )
+    if index.ndim != 2 or index.shape[1] < 1:
+        raise ValueError(
+            f"{where}: index array has no entries (got shape {index.shape}, expected (1, K) with K >= 1). "
+            "Fix: pass at least one index; switch instances off with active= instead."
         )
 
 

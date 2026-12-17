@@ -196,8 +196,8 @@ class LevenbergMarquardt {
       s.termination = kCostTolerance;
     } else if (m.finite() && m.step_norm_squared < options.state_tolerance) {
       s.termination = kStateTolerance;
-    } else if (m.finite() &&
-               m.predicted_reduction < options.relative_reduction_tolerance * m.cost) {
+    } else if (accept && m.predicted_reduction < options.relative_reduction_tolerance * m.cost) {
+      // Only a taken step's model says the solve has converged; a rejected step's model was wrong.
       s.termination = kRelativeReductionTolerance;
     } else if (!accept && s.rejections >= options.max_consecutive_rejected_steps) {
       s.termination = m.finite() ? kMaxRejectedSteps : kNonFiniteStep;

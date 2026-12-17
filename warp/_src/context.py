@@ -3917,6 +3917,27 @@ class ModuleBuilder:
             [self.fatbins[key] for key in sorted(self.fatbins)],
         )
 
+    @staticmethod
+    def _dependency_order(functions, members):
+        """``functions`` ordered so that each comes after the functions of ``members`` it calls,
+        directly or as a callee's custom replay or gradient function."""
+        order = []
+        visited = set()
+
+        def visit(func):
+            if func in visited:
+                return
+            visited.add(func)
+            for callee in func.adj.called_user_functions:
+                for dependency in (callee, callee.custom_replay_func, callee.custom_grad_func):
+                    if dependency is not None and dependency in members:
+                        visit(dependency)
+            order.append(func)
+
+        for func in functions:
+            visit(func)
+        return order
+
     def _codegen_functions(self, functions, device, forward_only=False, reverse_only=False):
         """Helper to generate code for a list of functions.
 
@@ -4093,8 +4114,9 @@ class ModuleBuilder:
         # These must come after pass 2 because they call adjoint functions. The callers (functions
         # that do not use wp.grad() themselves) keep their own adjoints, emitted right after their
         # forward, so a later wp.grad() of such a caller finds it (calls into wp.grad() users have
-        # no reverse part). Functions are in call order: callees before callers.
-        for func in grad_functions:
+        # no reverse part). Each function follows everything of pass 3 it calls, including its
+        # callees' custom replay and gradient functions, which the builder adds after their callers.
+        for func in self._dependency_order(grad_functions, late):
             source += self._codegen_functions([func], device, forward_only=True)
             if not func.adj.uses_grad_call:
                 source += self._codegen_functions([func], device, reverse_only=True)

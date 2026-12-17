@@ -200,6 +200,8 @@ class States:
         if isinstance(index, int):
             index = [index]
         if isinstance(index, (list, tuple)):
+            if not index:
+                raise ValueError("States.__getitem__: the index list is empty. Fix: pass at least one index.")
             index = wp.array([list(index)], dtype=wp.int32, device=self.array.device)
             self._owned_indices.append(index)
         if not isinstance(index, wp.array) or index.dtype != wp.int32 or index.ndim != 2:
