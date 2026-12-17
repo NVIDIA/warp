@@ -284,13 +284,15 @@ template <class Minimizer, int SolveStateBytes, int ScratchBytes, int OptionsByt
 // options, per-problem state and results live in the generated Args struct (fields `options`,
 // `solve_state` and `result`), whose Python mirrors have the C++ layouts (checked in minimize).
 template <class Minimizer, class ProblemT, class Args>
-__device__ void run(Minimizer& minimizer, const ProblemT& problem, Args& args, int index, int start, int budget)
+__device__ void
+run(Minimizer& minimizer, const ProblemT& problem, Args& args, int index, int start_mode, int iteration_budget)
 {
     namespace dx = ::cunlsdx;
     using State = typename Minimizer::SolveState;
     const auto& options = *reinterpret_cast<const typename Minimizer::Options*>(args.options.data);
     State& state = reinterpret_cast<State*>(args.solve_state.data)[index];
-    const dx::Result r = minimizer.minimize(problem, index, options, state, static_cast<dx::Start>(start), budget);
+    const dx::Result r
+        = minimizer.minimize(problem, index, options, state, static_cast<dx::Start>(start_mode), iteration_budget);
     if (Minimizer::Group::Lane() == 0) {
         reinterpret_cast<dx::Result*>(args.result.data)[index] = r;
     }
@@ -311,8 +313,9 @@ template <
     class Potrs,
     class ProblemT,
     class Args>
-__device__ void
-solve_one(Potrf potrf, Potrs potrs, const ProblemT& problem, Args& args, int index, int start, int budget)
+__device__ void solve_one(
+    Potrf potrf, Potrs potrs, const ProblemT& problem, Args& args, int index, int start_mode, int iteration_budget
+)
 {
     namespace dx = ::cunlsdx;
     using Exec = typename ExecOf<BlockDim, TileDim>::type;
@@ -323,7 +326,7 @@ solve_one(Potrf potrf, Potrs potrs, const ProblemT& problem, Args& args, int ind
         check<Minimizer, SolveStateBytes, ScratchBytes, OptionsBytes>();
         float4 scratch[(ScratchBytes + 15) / 16];
         Minimizer minimizer(scratch);
-        run(minimizer, problem, args, index, start, budget);
+        run(minimizer, problem, args, index, start_mode, iteration_budget);
     } else {
         static_assert(BlockDim == WP_TILE_BLOCK_DIM, "cunlsdx_minimize: launch with the minimizer's block_dim");
         // One scratch slice per problem of the block (one for Block execution).
@@ -334,14 +337,14 @@ solve_one(Potrf potrf, Potrs potrs, const ProblemT& problem, Args& args, int ind
             using Minimizer = typename MinimizerOf<K, Shape, Exec, Storage, dx::linear::Cholesky>::type;
             check<Minimizer, SolveStateBytes, ScratchBytes, OptionsBytes>();
             Minimizer minimizer(scratch);
-            run(minimizer, problem, args, index, start, budget);
+            run(minimizer, problem, args, index, start_mode, iteration_budget);
         } else {
             static_assert(TileDim == BlockDim, "cunlsdx_minimize: cuSolverDx needs one problem per block");
             using Linear = LtoCholesky<Potrf, Potrs>;
             using Minimizer = typename MinimizerOf<K, Shape, Exec, Storage, Linear>::type;
             check<Minimizer, SolveStateBytes, ScratchBytes, OptionsBytes>();
             Minimizer minimizer(scratch, Linear { potrf, potrs });
-            run(minimizer, problem, args, index, start, budget);
+            run(minimizer, problem, args, index, start_mode, iteration_budget);
         }
         tile_shared_storage_t::alloc(-kProblems * ScratchBytes);
     }
@@ -383,8 +386,8 @@ __device__ void minimize(
     Constrain constrain,
     Args& args,
     int index,
-    int start,
-    int budget
+    int start_mode,
+    int iteration_budget
 )
 {
     namespace dx = ::cunlsdx;
@@ -399,13 +402,13 @@ __device__ void minimize(
         using Builder = ProblemOf<Shape, Args, States, Bounds, Linearize, Constrain, FactorSeq, ConstraintSeq>;
         const auto problem = Builder::make(states, Bounds { args, bound }, args, linearize, constrain);
         solve_one<K, Shape, Storage, BlockDim, TileDim, SolveStateBytes, ScratchBytes, OptionsBytes>(
-            potrf, potrs, problem, args, index, start, budget
+            potrf, potrs, problem, args, index, start_mode, iteration_budget
         );
     } else {
         using Builder = ProblemOf<Shape, Args, States, dx::NoBounds, Linearize, Constrain, FactorSeq, ConstraintSeq>;
         const auto problem = Builder::make(states, dx::NoBounds {}, args, linearize, constrain);
         solve_one<K, Shape, Storage, BlockDim, TileDim, SolveStateBytes, ScratchBytes, OptionsBytes>(
-            potrf, potrs, problem, args, index, start, budget
+            potrf, potrs, problem, args, index, start_mode, iteration_budget
         );
     }
 }

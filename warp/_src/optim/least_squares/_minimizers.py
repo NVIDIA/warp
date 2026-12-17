@@ -151,7 +151,7 @@ class _Minimizer:
         self.Args = namespace["Args"]
         """The generated struct type: annotate a kernel parameter with it."""
         self.minimize = namespace["minimize"]
-        """``minimize(args, problem, iteration_budget, start) -> ls.Result``: a collective device
+        """``minimize(args, index, iteration_budget, start_mode) -> ls.Result``: a collective device
         function for the user's own kernels (launched with ``wp.launch_tiled`` and
         :attr:`block_dim`; every thread of the problem's block or tile calls it). Warp compiles a
         module for one block size: kernels for minimizers with different :attr:`block_dim` belong
@@ -186,25 +186,37 @@ class _Minimizer:
         self.args.result = self.result
         self.device = device
 
-    def solve(self, iteration_budget: int | None = None, start: Start = Start.AUTO, active=None, stream=None):
+    def solve(
+        self,
+        iteration_budget: int | None = None,
+        start_mode: Start = Start.AUTO,
+        problem_mask: wp.array | None = None,
+        stream=None,
+    ):
         """Minimizes every problem: one kernel launch, no host synchronization.
 
         Args:
-            iteration_budget: Most steps in this call (default: until the solve stops); resume
-                with ``start=ls.Start.CONTINUE``.
-            start: What to keep from the previous call (:class:`Start`).
-            active: Optional int32 array ``(N,)``: problems with 0 are left untouched.
+            iteration_budget: Most iterations in this call (default: until the solve stops);
+                resume with ``start_mode=ls.Start.CONTINUE``. ``max_num_iterations`` still caps
+                the total across calls.
+            start_mode: What to keep from the previous call on each problem (:class:`Start`).
+            problem_mask: Optional int32 array ``(N,)``: problems with 0 are skipped and left
+                untouched.
             stream: The stream to launch on (default: the device's current stream).
         """
-        if active is None:
-            active = self._no_mask
-        elif not isinstance(active, wp.array) or active.dtype != wp.int32 or active.shape != (self.num_problems,):
+        if problem_mask is None:
+            problem_mask = self._no_mask
+        elif (
+            not isinstance(problem_mask, wp.array)
+            or problem_mask.dtype != wp.int32
+            or problem_mask.shape != (self.num_problems,)
+        ):
             raise TypeError(
-                f"{type(self).__name__}.solve: active must be an int32 array of shape ({self.num_problems},) "
-                f"(got {active!r}). Fix: pass one 0/1 entry per problem."
+                f"{type(self).__name__}.solve: problem_mask must be an int32 array of shape ({self.num_problems},) "
+                f"(got {problem_mask!r}). Fix: pass one 0/1 entry per problem."
             )
         budget = 0x7FFFFFFF if iteration_budget is None else int(iteration_budget)
-        inputs = [self.args, active, int(start), budget]
+        inputs = [self.args, problem_mask, int(start_mode), budget]
         if self.execution == "thread":
             wp.launch(self._solve_kernel, dim=self.num_problems, inputs=inputs, device=self.device, stream=stream)
         else:

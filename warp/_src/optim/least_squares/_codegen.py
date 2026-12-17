@@ -11,7 +11,7 @@ Generated, per configuration (see ``configuration_key``):
   ``load``/``store`` (states ↔ scratch) and ``plus`` (x ⊞ δ per state), ``bound`` (box bounds of
   one tangent coordinate), one ``term_<t>`` per factor or constraint (one instance: residuals,
   Jacobian, cost), reached through ``linearize_terms`` / ``constrain_terms`` by block;
-* ``minimize(args, problem, iteration_budget, start)``: the device function users call in their
+* ``minimize(args, index, iteration_budget, start_mode)``: the device function users call in their
   own kernels, and the ``solve`` kernel behind ``minimizer.solve()``.
 
 Only functions, types and capacities are baked into the source. Which states an instance reads
@@ -496,23 +496,23 @@ class Generator:
     def _entry_points(self) -> None:
         src = self.src
         src("@wp.func")
-        src("def minimize(args: Args, problem: int, iteration_budget: int, start: int) -> Result:")
-        src("minimize_builtin(args, problem, start, iteration_budget)", 1)
-        src("return args.result[problem]", 1)
+        src("def minimize(args: Args, index: int, iteration_budget: int, start_mode: int) -> Result:")
+        src("minimize_builtin(args, index, start_mode, iteration_budget)", 1)
+        src("return args.result[index]", 1)
         src()
         src("@wp.kernel(enable_backward=False)")
-        src("def solve(args: Args, active: wp.array(dtype=wp.int32), start: int, iteration_budget: int):")
+        src("def solve(args: Args, problem_mask: wp.array(dtype=wp.int32), start_mode: int, iteration_budget: int):")
         if self.tile_dim == 1:  # one problem per thread (plain launch)
-            src("problem = wp.tid()", 1)
+            src("index = wp.tid()", 1)
         elif self.problems_per_block == 1:  # one per thread block (tiled launch)
-            src("problem, _lane = wp.tid()", 1)
+            src("index, _lane = wp.tid()", 1)
         else:  # one per tile of the block; the last block may have tiles without a problem
             src("block, lane = wp.tid()", 1)
-            src(f"problem = block * {self.problems_per_block} + lane // {self.tile_dim}", 1)
-            src("if problem >= args.result.shape[0]:", 1)
+            src(f"index = block * {self.problems_per_block} + lane // {self.tile_dim}", 1)
+            src("if index >= args.result.shape[0]:", 1)
             src("return", 2)
-        src("if active.shape[0] > 0:", 1)
-        src("if active[problem] == 0:", 2)
+        src("if problem_mask.shape[0] > 0:", 1)
+        src("if problem_mask[index] == 0:", 2)
         src("return", 3)
-        src("minimize_builtin(args, problem, start, iteration_budget)", 1)
+        src("minimize_builtin(args, index, start_mode, iteration_budget)", 1)
         src()

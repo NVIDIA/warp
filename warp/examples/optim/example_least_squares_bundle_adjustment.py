@@ -158,7 +158,7 @@ class Example:
 
     def step(self):
         # Every repetition restarts from the same guess: an independent solve, not a warm start.
-        self.lm.solve(start=ls.Start.FRESH)
+        self.lm.solve(start_mode=ls.Start.FRESH)
 
     def marker_errors(self):
         return np.linalg.norm(self.markers.numpy() - self.truth_markers, axis=-1)

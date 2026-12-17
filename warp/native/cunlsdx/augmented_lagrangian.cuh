@@ -93,7 +93,7 @@ class AugmentedLagrangian {
   /** @brief Minimizes one constrained problem. Collective; see LevenbergMarquardt::minimize. */
   template <class ProblemT>
   __device__ Result minimize(const ProblemT& problem, int index, const Options& options,
-                             SolveState& state, Start start = Start::kAuto,
+                             SolveState& state, Start start_mode = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
     int started = state.started;
     int iterations = state.iterations;
@@ -102,11 +102,11 @@ class AugmentedLagrangian {
     int termination = state.termination;
     Group::Sync();  // every thread has read the scalars before thread 0 may write them
 
-    if (start == Start::kAuto) {
-      start = started ? Start::kWarm : Start::kFresh;
+    if (start_mode == Start::kAuto) {
+      start_mode = started ? Start::kWarm : Start::kFresh;
     }
     Start inner_start = Start::kWarm;
-    if (start == Start::kFresh || !started) {
+    if (start_mode == Start::kFresh || !started) {
       Group::ForEach(kResiduals, [&](int q) {
         state.multipliers[q] = 0.f;
         state.penalties[q] = options.initial_penalty;
@@ -114,7 +114,7 @@ class AugmentedLagrangian {
       });
       inner_start = Start::kFresh;
     }
-    if (start == Start::kContinue && started) {
+    if (start_mode == Start::kContinue && started) {
       inner_start = running ? Start::kContinue : Start::kWarm;
     } else {
       // A new solve: multipliers and penalties may carry over (kWarm), but the violations they

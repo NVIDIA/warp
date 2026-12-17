@@ -61,12 +61,12 @@ class GaussNewton {
   /** @brief Minimizes one problem; see LevenbergMarquardt::minimize. */
   template <class ProblemT>
   __device__ Result minimize(const ProblemT& problem, int index, const Options& options,
-                             SolveState& state, Start start = Start::kAuto,
+                             SolveState& state, Start start_mode = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
     detail::CheckProblemShape<Shape, ProblemT>();
     SolveState s = state;
     Group::Sync();  // every thread has read the state before thread 0 may write it back
-    if (start != Start::kContinue || !s.started) {  // Gauss-Newton keeps nothing else
+    if (start_mode != Start::kContinue || !s.started) {  // Gauss-Newton keeps nothing else
       s.iterations = 0;
       s.termination = kNotDetermined;
     }

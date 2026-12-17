@@ -244,7 +244,7 @@ class Example:
 
     def step(self):
         # Every repetition restarts from the same guess: an independent solve, not a warm start.
-        self.lm.solve(start=ls.Start.FRESH)
+        self.lm.solve(start_mode=ls.Start.FRESH)
 
     def errors(self):
         mount, intrinsics, gravity = self.truth

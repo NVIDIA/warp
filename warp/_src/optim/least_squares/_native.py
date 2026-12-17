@@ -374,13 +374,20 @@ def _dispatch(input_types, return_type, output_list, bound_args, options, builde
         solvers, ltos = _cholesky_ltos(config, options, builder)
     else:
         solvers, ltos = (0, 0), []  # the built-in Cholesky
-    func_args = (*solvers, *config.functions, args, bound_args["problem"], bound_args["start"], bound_args["budget"])
+    func_args = (
+        *solvers,
+        *config.functions,
+        args,
+        bound_args["index"],
+        bound_args["start_mode"],
+        bound_args["iteration_budget"],
+    )
     return func_args, config.template_args(), ltos, config.shared_bytes()
 
 
 context.add_builtin(
     "cunlsdx_minimize",
-    input_types={"args": typing.Any, "problem": int, "start": int, "budget": int},
+    input_types={"args": typing.Any, "index": int, "start_mode": int, "iteration_budget": int},
     value_type=None,
     lto_dispatch_func=_dispatch,
     namespace="wp::cunlsdx_glue::",
@@ -393,4 +400,4 @@ context.add_builtin(
 )
 
 minimize_builtin = context.builtin_functions["cunlsdx_minimize"]
-"""The builtin itself, for generated code: ``minimize_builtin(args, problem, start, budget)``."""
+"""The builtin itself, for generated code: ``minimize_builtin(args, index, start_mode, iteration_budget)``."""

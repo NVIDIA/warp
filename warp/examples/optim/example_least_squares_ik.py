@@ -209,7 +209,7 @@ class Example:
         wp.launch(
             update_targets, dim=num_envs, inputs=[self.step_index, self.centers, self.phases, self.dt, self.targets]
         )
-        self.solver.solve(start=ls.Start.FRESH)
+        self.solver.solve(start_mode=ls.Start.FRESH)
         with wp.ScopedCapture() as capture:
             self.control_step()
         self.graph = capture.graph
@@ -222,7 +222,7 @@ class Example:
             inputs=[self.step_index, self.centers, self.phases, self.dt, self.targets],
         )
         # Warm start: keep the damping from the last step; the joints already hold the last answer.
-        self.solver.solve(iteration_budget=self.iterations_per_step, start=ls.Start.WARM)
+        self.solver.solve(iteration_budget=self.iterations_per_step, start_mode=ls.Start.WARM)
 
     def step(self):
         wp.capture_launch(self.graph)

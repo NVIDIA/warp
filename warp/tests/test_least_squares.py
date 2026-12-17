@@ -191,7 +191,7 @@ def test_trajectory_index_arrays(test, device):
     prev.assign(np.arange(1, length, dtype=np.int32)[None, :])
     nxt.assign(np.arange(0, length - 1, dtype=np.int32)[None, :])
     traj.assign(truth + 0.1)
-    lm.solve(start=ls.Start.FRESH)
+    lm.solve(start_mode=ls.Start.FRESH)
     expected = truth.copy()
     expected[:, :, 0] = -np.arange(length)
     np.testing.assert_allclose(traj.numpy(), expected, atol=1e-4)
@@ -263,19 +263,19 @@ def test_budgeted_calls_continue(test, device):
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=exponential_jacobian)
     lm = ls.LevenbergMarquardt(problem)
-    lm.solve(iteration_budget=1, start=ls.Start.FRESH)
+    lm.solve(iteration_budget=1, start_mode=ls.Start.FRESH)
     test.assertTrue(np.all(lm.result.numpy()["termination"] == int(ls.Termination.NOT_DETERMINED)))
     for _ in range(50):
-        lm.solve(iteration_budget=1, start=ls.Start.CONTINUE)
+        lm.solve(iteration_budget=1, start_mode=ls.Start.CONTINUE)
     np.testing.assert_allclose(params.numpy(), truth, atol=1e-3)
 
 
-def test_active_mask(test, device):
+def test_problem_mask(test, device):
     params, t, y, truth = exponential_data(4, 32, device)
     problem = ls.Problem()
     problem.add_factor(exponential_residual, ls.States(params), t, y, jacobian=exponential_jacobian)
     lm = ls.LevenbergMarquardt(problem)
-    lm.solve(active=wp.array([1, 0, 1, 0], dtype=wp.int32, device=device))
+    lm.solve(problem_mask=wp.array([1, 0, 1, 0], dtype=wp.int32, device=device))
     solution = params.numpy()
     np.testing.assert_allclose(solution[[0, 2]], truth[[0, 2]], atol=1e-3)
     np.testing.assert_allclose(solution[[1, 3]], [[1.0, 0.0], [1.0, 0.0]])
@@ -510,7 +510,7 @@ for name in [
     "test_custom_manifold",
     "test_minimize_in_user_kernel_and_graph",
     "test_budgeted_calls_continue",
-    "test_active_mask",
+    "test_problem_mask",
     "test_validation_messages",
     "test_tile_execution",
     "test_singular_systems",

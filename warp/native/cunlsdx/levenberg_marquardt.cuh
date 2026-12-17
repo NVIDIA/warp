@@ -98,19 +98,19 @@ class LevenbergMarquardt {
    * @param index Which problem of the batch: passed to the problem's states and factors.
    * @param options Run-time options.
    * @param state This problem's SolveState; read at the start, written at the end (by thread 0).
-   * @param start What to keep from the previous call (Start).
+   * @param start_mode What to keep from the previous call on this problem (Start).
    * @param iteration_budget Most steps this call takes; the solve continues on a later call with
    *        Start::kContinue.
    * @return Termination, iterations and costs of this problem after the call.
    */
   template <class ProblemT>
   __device__ Result minimize(const ProblemT& problem, int index, const Options& options,
-                             SolveState& state, Start start = Start::kAuto,
+                             SolveState& state, Start start_mode = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
     detail::CheckProblemShape<Shape, ProblemT>();
     SolveState s = state;
     Group::Sync();  // every thread has read the state before thread 0 may write it back
-    Restart(s, start, options);
+    Restart(s, start_mode, options);
 
     float cost = iteration_.Begin(problem, index);
     const float initial_cost = cost;
@@ -134,15 +134,16 @@ class LevenbergMarquardt {
   __device__ const float* states() const { return iteration_.states(); }
 
  private:
-  /** @brief Applies `start`: a fresh solve resets λ, a warm one keeps it, both reset counters. */
-  static __device__ void Restart(SolveState& s, Start start, const Options& options) {
-    if (start == Start::kAuto) {
-      start = s.started ? Start::kWarm : Start::kFresh;
+  /** @brief Applies `start_mode`: a fresh solve resets λ, a warm one keeps it; both reset the
+   * counters. */
+  static __device__ void Restart(SolveState& s, Start start_mode, const Options& options) {
+    if (start_mode == Start::kAuto) {
+      start_mode = s.started ? Start::kWarm : Start::kFresh;
     }
-    if (start == Start::kFresh || !s.started) {
+    if (start_mode == Start::kFresh || !s.started) {
       s.damping = options.initial_damping;
     }
-    if (start != Start::kContinue || !s.started) {
+    if (start_mode != Start::kContinue || !s.started) {
       s.iterations = 0;
       s.rejections = 0;
       s.termination = kNotDetermined;
