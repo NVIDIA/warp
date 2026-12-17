@@ -13876,7 +13876,9 @@ def capture_begin(
           :class:`Graph` branch of :func:`capture_if` or :func:`capture_while`;
           pass a callable branch instead, which follows the enclosing capture's
           setting. Requires conditional graph node support; otherwise the
-          whole buffer is sorted. Ignored on CPU devices.
+          whole buffer is sorted. Raises :class:`ValueError` with
+          ``external=True`` because adding these nodes requires Warp to own
+          the capture lifecycle. Ignored on CPU devices.
     """
     # IMPORTANT: Keep imports out of capture_begin's shared path. Some hosts retain import
     # tracebacks, which can keep large objects in caller frames alive.
@@ -13916,6 +13918,9 @@ def capture_begin(
         return
 
     # ---- CUDA capture path ----
+    if external and deterministic_sort_prefix:
+        raise ValueError("deterministic_sort_prefix=True is not supported with external=True")
+
     if force_module_load is None:
         if runtime.driver_version is not None and runtime.driver_version >= (12, 3):
             # Driver versions 12.3 and can compile modules during graph capture

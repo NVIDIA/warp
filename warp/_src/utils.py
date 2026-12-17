@@ -2374,6 +2374,7 @@ class ScopedCapture:
             this capture sort only a buffer prefix sized from the records each
             replay emits. The graph then cannot be a :class:`Graph` branch of
             :func:`capture_if` or :func:`capture_while`. Default is ``False``.
+            Raises :class:`ValueError` with ``external=True`` on CUDA devices.
             See :func:`capture_begin` for details.
 
     Attributes:
