@@ -13,6 +13,7 @@ import warp.tests.deterministic.test_deterministic_scatter as scatter_module
 from warp._src.deterministic_prefix import SORT_PREFIX_MAX_COUNT, select_sort_prefix, sort_prefix_sizes_t
 from warp.tests.deterministic.common import DeterministicTestBase, cuda_devices
 from warp.tests.deterministic.test_deterministic_graph_capture import _decrement_iter_kernel, _load_capture_modules
+from warp.tests.test_utils import _CudaDriverGraph
 from warp.tests.unittest_utils import add_function_test
 
 PREFIX_THREADS = 1024
@@ -571,6 +572,159 @@ def test_graph_capture_sort_prefix_setting_is_per_capture(test, device):
             np.testing.assert_array_equal(_bits(output), expected)
 
 
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_owned_capture_sort_prefix_modes(test, device):
+    """Keep prefix selection through pause/resume and module-load/capture modes."""
+    values, targets = _prefix_inputs(device, seed=79)
+    counts_np = _counts_for_total(1)
+    counts = wp.array(counts_np, dtype=wp.int32, device=device)
+    output = _initial_output(device)
+    _load_capture_modules(device, prefix_scatter_kernel)
+    for mode, force_load in (
+        (wp.CaptureMode.GLOBAL, None),
+        (wp.CaptureMode.THREAD_LOCAL, False),
+        (wp.CaptureMode.RELAXED, None),
+    ):
+        with test.subTest(capture_mode=mode, force_module_load=force_load):
+            with wp.ScopedCapture(
+                device=device, capture_mode=mode, force_module_load=force_load, deterministic_sort_prefix=True
+            ) as capture:
+                paused = wp._src.context.capture_pause(device=device)
+                wp._src.context.capture_resume(paused, device=device)
+                wp.launch(
+                    prefix_scatter_kernel,
+                    dim=PREFIX_THREADS,
+                    inputs=[values, targets, counts],
+                    outputs=[output],
+                    device=device,
+                )
+            output.assign(_initial_output(device))
+            wp.capture_launch(capture.graph)
+            np.testing.assert_array_equal(
+                _bits(output), _eager_prefix_result(prefix_scatter_kernel, values, targets, counts_np, device)
+            )
+            np.testing.assert_array_equal(_prefix_conditions(capture.graph, 4), [1, 0, 0, 0])
+
+    with test.assertRaisesRegex(wp.WarpDeterminismError, "cannot serialize.*with APIC"):
+        with wp.ScopedCapture(device=device, apic=True, deterministic_sort_prefix=True):
+            wp.launch(
+                prefix_scatter_kernel,
+                dim=PREFIX_THREADS,
+                inputs=[values, targets, counts],
+                outputs=[output],
+                device=device,
+            )
+
+
+def test_external_capture_sort_prefix_rejected(test, device):
+    """Reject prefix sorting before either public API touches a foreign capture."""
+    _load_capture_modules(device, _decrement_iter_kernel)
+    with wp.ScopedDevice(device):
+        stream = wp.get_stream(device)
+        counter = wp.zeros(1, dtype=wp.int32, device=device)
+        for scoped in (False, True):
+            for apic in (False, True):
+                with test.subTest(scoped=scoped, apic=apic):
+                    owner = _CudaDriverGraph(test, stream)
+
+                    def captured_work(scoped=scoped, apic=apic):
+                        capture_id = wp._src.context.runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
+                        try:
+                            with test.assertRaisesRegex(ValueError, "deterministic_sort_prefix.*external"):
+                                if scoped:
+                                    with wp.ScopedCapture(
+                                        stream=stream, external=True, apic=apic, deterministic_sort_prefix=True
+                                    ):
+                                        pass
+                                else:
+                                    wp.capture_begin(
+                                        stream=stream, external=True, apic=apic, deterministic_sort_prefix=True
+                                    )
+                            test.assertNotIn(stream, device.captures)
+                            test.assertIsNone(wp._src.context.runtime._apic_capture)
+                        finally:
+                            # Clean up a registration if the rejection is missing, so the
+                            # regression fails without contaminating subsequent captures.
+                            if stream in device.captures:
+                                wp.capture_end(stream=stream)
+                        test.assertTrue(stream.is_capturing)
+                        test.assertEqual(
+                            wp._src.context.runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream), capture_id
+                        )
+                        test.assertIsNone(wp._src.context.runtime._apic_capture)
+                        wp.launch(_decrement_iter_kernel, dim=1, inputs=[counter], stream=stream)
+
+                    try:
+                        owner.capture(captured_work)
+                        counter.fill_(3)
+                        for expected in (2, 1, 0):
+                            owner.launch()
+                            np.testing.assert_array_equal(counter.numpy(), [expected])
+                    finally:
+                        owner.destroy()
+
+
+def test_external_capture_default_scatter_replays(test, device):
+    """Default deterministic scatter preserves foreign ownership through both APIs."""
+    values, targets = _prefix_inputs(device, seed=73)
+    counts = wp.zeros(PREFIX_THREADS, dtype=wp.int32, device=device)
+    output = _initial_output(device)
+    counter = wp.zeros(1, dtype=wp.int32, device=device)
+    _load_capture_modules(device, prefix_scatter_kernel, _decrement_iter_kernel)
+    with wp.ScopedDevice(device):
+        stream = wp.get_stream(device)
+        for scoped in (False, True):
+            for capture_mode in (wp.CaptureMode.THREAD_LOCAL, wp.CaptureMode.RELAXED):
+                with test.subTest(scoped=scoped, capture_mode=capture_mode):
+                    owner = _CudaDriverGraph(test, stream)
+                    graphs = []
+
+                    def scatter():
+                        wp.launch(
+                            prefix_scatter_kernel,
+                            dim=PREFIX_THREADS,
+                            inputs=[values, targets, counts],
+                            outputs=[output],
+                            stream=stream,
+                        )
+
+                    def captured_work(scoped=scoped, capture_mode=capture_mode, graphs=graphs):
+                        capture_id = wp._src.context.runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
+                        wp.launch(_decrement_iter_kernel, dim=1, inputs=[counter], stream=stream)
+                        if scoped:
+                            with wp.ScopedCapture(stream=stream, external=True, capture_mode=capture_mode) as capture:
+                                scatter()
+                            graphs.append(capture.graph)
+                        else:
+                            wp.capture_begin(stream=stream, external=True, capture_mode=capture_mode)
+                            try:
+                                scatter()
+                            finally:
+                                graphs.append(wp.capture_end(stream=stream))
+                        test.assertTrue(stream.is_capturing)
+                        test.assertEqual(
+                            wp._src.context.runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream), capture_id
+                        )
+                        test.assertFalse(_has_prefix_flags(graphs[0]))
+                        wp.launch(_decrement_iter_kernel, dim=1, inputs=[counter], stream=stream)
+
+                    try:
+                        owner.capture(captured_work, capture_mode=capture_mode)
+                        for total in (0, 1025, 16385):
+                            counts_np = _counts_for_total(total)
+                            counts.assign(counts_np)
+                            output.assign(_initial_output(device))
+                            counter.fill_(2)
+                            owner.launch()
+                            np.testing.assert_array_equal(counter.numpy(), [0])
+                            np.testing.assert_array_equal(
+                                _bits(output),
+                                _eager_prefix_result(prefix_scatter_kernel, values, targets, counts_np, device),
+                            )
+                    finally:
+                        owner.destroy()
+
+
 class TestDeterministicSortPrefix(DeterministicTestBase):
     """Test captured deterministic launches that sort a prefix sized from the emitted records."""
 
@@ -593,6 +747,9 @@ for _name in (
     "test_graph_capture_default_scatter_graph_is_branch",
     "test_graph_capture_sort_prefix_graph_branch_rejected",
     "test_graph_capture_sort_prefix_setting_is_per_capture",
+    "test_external_capture_sort_prefix_rejected",
+    "test_external_capture_default_scatter_replays",
+    "test_owned_capture_sort_prefix_modes",
 ):
     _add(_name)
 
