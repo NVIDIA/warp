@@ -52,11 +52,11 @@ class GaussNewton {
       : iteration_(scratch, linear) {}
 
   /** @brief Minimizes one problem; see LevenbergMarquardt::minimize. */
-  template <class Evaluator>
-  __device__ Result minimize(const Evaluator& evaluator, int problem, const Options& options,
+  template <class P>
+  __device__ Result minimize(const P& problem, int index, const Options& options,
                              SolveState& state, Start start = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
-    detail::CheckEvaluatorShape<Shape, Evaluator>();
+    detail::CheckProblemShape<Shape, P>();
     SolveState s = state;
     Group::Sync();  // every thread has read the state before thread 0 may write it back
     if (start != Start::kContinue || !s.started) {  // Gauss-Newton keeps nothing else
@@ -65,7 +65,7 @@ class GaussNewton {
     }
     s.started = 1;
 
-    float cost = iteration_.Begin(evaluator, problem);
+    float cost = iteration_.Begin(problem, index);
     const float initial_cost = cost;
     if (s.termination == kNotDetermined && !isfinite(cost)) {
       s.termination = kNonFiniteCost;
@@ -73,10 +73,10 @@ class GaussNewton {
       s.termination = kCostTolerance;
     }
     for (int step = 0; step < iteration_budget && s.termination == kNotDetermined; ++step) {
-      cost = Step(evaluator, problem, options, cost, s);
+      cost = Step(problem, index, options, cost, s);
     }
 
-    iteration_.End(evaluator, problem);
+    iteration_.End(problem, index);
     if (Group::Lane() == 0) {
       state = s;
     }
@@ -88,12 +88,12 @@ class GaussNewton {
 
  private:
   /** @brief One step: solve, take it iff the cost decreases, check termination. */
-  template <class Evaluator>
-  __device__ float Step(const Evaluator& evaluator, int problem, const Options& options, float cost,
+  template <class P>
+  __device__ float Step(const P& problem, int index, const Options& options, float cost,
                         SolveState& s) {
     const float epsilon = fmaxf(options.regularization * iteration_.MaxDiagonal(), 1e-30f);
     const detail::StepMeasurements m =
-        iteration_.Try(evaluator, problem, cost, [&](int, float) { return epsilon; });
+        iteration_.Try(problem, index, cost, [&](int, float) { return epsilon; });
     const bool accept = m.finite() && m.decreased();
     s.iterations += 1;
     if (accept) {

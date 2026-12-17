@@ -30,7 +30,7 @@ from ._native import (
 )
 from ._problem import Problem
 
-# Configuration key -> generated namespace (Args, evaluator functions, minimize, solve).
+# Configuration key -> generated namespace (Args, the problem's functions, minimize, solve).
 _generated: dict = {}
 
 _SHARED_MEMORY_MARGIN = 1024  # bytes left for Warp's own per-block shared memory
@@ -344,8 +344,8 @@ class _Minimizer:
         namespace = _generated.get(key)
         if namespace is None:
             namespace = Generator(layout, self._kind, key, self.tile_dim, self.problems_per_block).generate()
-            functions = tuple(namespace[f] for f in ("load", "store", "plus", "linearize", "constrain", "bound"))
-            register(namespace["Args"], self._config(layout, functions))
+            names = ("load", "store", "plus", "bound", "linearize_terms", "constrain_terms")
+            register(namespace["Args"], self._config(layout, tuple(namespace[f] for f in names)))
             _generated[key] = namespace
         return namespace
 

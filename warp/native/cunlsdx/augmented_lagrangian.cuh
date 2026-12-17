@@ -24,9 +24,9 @@
 #pragma once
 
 #include "cunlsdx/config.cuh"
-#include "cunlsdx/detail/augmented_evaluator.cuh"
+#include "cunlsdx/detail/augmented_problem.cuh"
 #include "cunlsdx/detail/block.cuh"
-#include "cunlsdx/detail/evaluation.cuh"
+#include "cunlsdx/detail/problem_calls.cuh"
 #include "cunlsdx/levenberg_marquardt.cuh"
 #include "cunlsdx/linear/cholesky.cuh"
 #include "cunlsdx/options.cuh"
@@ -75,8 +75,8 @@ class AugmentedLagrangian {
         reduce_(values_ + kResiduals) {}
 
   /** @brief Minimizes one constrained problem. Collective; see LevenbergMarquardt::minimize. */
-  template <class Evaluator>
-  __device__ Result minimize(const Evaluator& evaluator, int problem, const Options& options,
+  template <class P>
+  __device__ Result minimize(const P& problem, int index, const Options& options,
                              SolveState& state, Start start = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
     int started = state.started;
@@ -107,9 +107,9 @@ class AugmentedLagrangian {
       termination = kNotDetermined;
       Group::ForEach(kResiduals, [&](int q) { state.violations[q] = Infinity(); });
     }
-    Group::Sync();  // multipliers and penalties visible to the augmented evaluator
+    Group::Sync();  // multipliers and penalties visible to the augmented problem
 
-    const detail::AugmentedEvaluator<Evaluator> augmented{evaluator, state.multipliers,
+    const detail::AugmentedProblem<P> augmented{problem, state.multipliers,
                                                           state.penalties};
     float initial_cost = 0.f;
     float final_cost = 0.f;
@@ -119,7 +119,7 @@ class AugmentedLagrangian {
       const int done_before = inner_start == Start::kContinue ? state.inner.iterations : 0;
       Group::Sync();  // read before the inner solve's thread 0 writes its state
       const Result inner =
-          inner_.minimize(augmented, problem, options.lm, state.inner, inner_start, budget);
+          inner_.minimize(augmented, index, options.lm, state.inner, inner_start, budget);
       Group::Sync();  // the inner state written by thread 0 is visible to all
       if (!solved) {
         initial_cost = inner.initial_cost;
@@ -139,7 +139,7 @@ class AugmentedLagrangian {
         termination = kNonFiniteCost;
         break;
       }
-      const Update update = UpdateMultipliers(evaluator, problem, options, state);
+      const Update update = UpdateMultipliers(problem, index, options, state);
       outer += 1;
       if (update.max_violation <= options.constraint_tolerance) {
         termination = inner.termination;
@@ -148,7 +148,7 @@ class AugmentedLagrangian {
       }
     }
 
-    const float max_violation = solved ? MaxViolation(evaluator, problem) : LastMaxViolation(state);
+    const float max_violation = solved ? MaxViolation(problem, index) : LastMaxViolation(state);
     if (Group::Lane() == 0) {
       state.started = 1;
       state.iterations = iterations;
@@ -169,14 +169,14 @@ class AugmentedLagrangian {
   };
 
   /** @brief Raw constraint values c(x) at the inner solve's states, into values_. */
-  template <class Evaluator>
-  __device__ void EvaluateConstraints(const Evaluator& evaluator, int problem) {
+  template <class P>
+  __device__ void EvaluateConstraints(const P& problem, int index) {
     Group::Fill(values_, kResiduals, 0.f);  // inactive instances leave their residuals at 0
     Group::ForEach(Shape::constraints, [&](int c) {
       const detail::InstanceLocation l = Shape::ConstraintList::Locate(c);
       Linearization<Shape> out(l.block, l.index, l.first_residual, l.residual_dim, l.columns,
                                false);
-      evaluator.constrain(problem, c, inner_.states(), out);
+      problem.constrain(index, c, inner_.states(), out);
       for (int i = 0; i < out.written_residuals(); ++i) {
         values_[out.first_residual() + i] = out.value(i);
       }
@@ -189,10 +189,10 @@ class AugmentedLagrangian {
   }
 
   /** @brief Steps 2 to 4 of an outer iteration, one constraint residual per thread. */
-  template <class Evaluator>
-  __device__ Update UpdateMultipliers(const Evaluator& evaluator, int problem,
+  template <class P>
+  __device__ Update UpdateMultipliers(const P& problem, int index,
                                       const Options& options, SolveState& state) {
-    EvaluateConstraints(evaluator, problem);
+    EvaluateConstraints(problem, index);
     float largest = 0.f;
     bool stalled = false;
     Group::ForEach(kResiduals, [&](int q) {
@@ -217,9 +217,9 @@ class AugmentedLagrangian {
   }
 
   /** @brief Largest residual violation at the current states (for the Result). */
-  template <class Evaluator>
-  __device__ float MaxViolation(const Evaluator& evaluator, int problem) {
-    EvaluateConstraints(evaluator, problem);
+  template <class P>
+  __device__ float MaxViolation(const P& problem, int index) {
+    EvaluateConstraints(problem, index);
     float largest = 0.f;
     Group::ForEach(kResiduals, [&](int q) { largest = fmaxf(largest, Violation(q, values_[q])); });
     return Group::Max(largest, reduce_);

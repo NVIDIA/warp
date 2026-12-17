@@ -8,17 +8,19 @@
  * @brief Device-side Levenberg-Marquardt: minimizes one problem per thread group (Block<N>,
  * Tile<W> or Thread).
  *
- *   using Lm = cunlsdx::LevenbergMarquardt<MyEvaluator::Shape, cunlsdx::Block<64>>;
+ *   using Lm = cunlsdx::LevenbergMarquardt<Shape, cunlsdx::Block<64>>;
  *   // full form: LevenbergMarquardt<Shape, Exec = Block<64>, Storage = Dense,
  *   //                               Linear = linear::Cholesky>
+ *   using MyProblem = cunlsdx::Problem<Shape, cunlsdx::StateArrays<Shape>,
+ *                                      cunlsdx::Factors<Reprojection>>;   // problem.cuh
  *
- *   __global__ void solve(MyEvaluator evaluator, Lm::Options options, Lm::SolveState* states,
+ *   __global__ void solve(MyProblem problem, Lm::Options options, Lm::SolveState* states,
  *                         cunlsdx::Result* results) {
  *     extern __shared__ float4 scratch[];
  *     Lm lm(scratch);
- *     const int problem = blockIdx.x;
- *     const cunlsdx::Result result = lm.minimize(evaluator, problem, options, states[problem]);
- *     if (threadIdx.x == 0) results[problem] = result;
+ *     const int index = blockIdx.x;  // the problem of the batch this block solves
+ *     const cunlsdx::Result result = lm.minimize(problem, index, options, states[index]);
+ *     if (threadIdx.x == 0) results[index] = result;
  *   }
  *   // solve<<<num_problems, Lm::block_dim, Lm::scratch_bytes>>>(...);
  *
@@ -71,8 +73,8 @@ class LevenbergMarquardt {
    * @brief Minimizes one problem. Collective: every thread of the group calls it with the same
    * arguments.
    *
-   * @param evaluator The problem structure (evaluator.cuh) with Evaluator::Shape == Shape.
-   * @param problem Index of the problem, passed through to the evaluator.
+   * @param problem The problem (problem.cuh) with P::Shape == Shape.
+   * @param problem Index of the problem, passed through to the problem.
    * @param options Run-time options.
    * @param state This problem's SolveState; read at the start, written at the end (by thread 0).
    * @param start What to keep from the previous call (Start).
@@ -80,16 +82,16 @@ class LevenbergMarquardt {
    *        Start::kContinue.
    * @return Termination, iterations and costs of this problem after the call.
    */
-  template <class Evaluator>
-  __device__ Result minimize(const Evaluator& evaluator, int problem, const Options& options,
+  template <class P>
+  __device__ Result minimize(const P& problem, int index, const Options& options,
                              SolveState& state, Start start = Start::kAuto,
                              int iteration_budget = kUnlimitedBudget) {
-    detail::CheckEvaluatorShape<Shape, Evaluator>();
+    detail::CheckProblemShape<Shape, P>();
     SolveState s = state;
     Group::Sync();  // every thread has read the state before thread 0 may write it back
     Restart(s, start, options);
 
-    float cost = iteration_.Begin(evaluator, problem);
+    float cost = iteration_.Begin(problem, index);
     const float initial_cost = cost;
     if (s.termination == kNotDetermined && !isfinite(cost)) {
       s.termination = kNonFiniteCost;
@@ -97,10 +99,10 @@ class LevenbergMarquardt {
       s.termination = kCostTolerance;
     }
     for (int step = 0; step < iteration_budget && s.termination == kNotDetermined; ++step) {
-      cost = Step(evaluator, problem, options, cost, s);
+      cost = Step(problem, index, options, cost, s);
     }
 
-    iteration_.End(evaluator, problem);
+    iteration_.End(problem, index);
     if (Group::Lane() == 0) {
       state = s;
     }
@@ -128,12 +130,12 @@ class LevenbergMarquardt {
   }
 
   /** @brief One step: solve, judge, take or reject, adapt λ, check termination. */
-  template <class Evaluator>
-  __device__ float Step(const Evaluator& evaluator, int problem, const Options& options, float cost,
+  template <class P>
+  __device__ float Step(const P& problem, int index, const Options& options, float cost,
                         SolveState& s) {
     const float damping = s.damping;
     const detail::StepMeasurements m = iteration_.Try(
-        evaluator, problem, cost,
+        problem, index, cost,
         [&](int, float diagonal) { return damping * fmaxf(diagonal, options.min_diagonal); });
 
     // Take the step iff its gain ratio is good enough (by the gradient below cost resolution).

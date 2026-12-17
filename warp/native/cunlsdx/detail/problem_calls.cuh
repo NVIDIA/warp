@@ -4,9 +4,9 @@
  */
 
 /**
- * @file evaluation.cuh
- * @brief Calls into the evaluator, spread across the group: load and store the states, linearize
- * all factor instances, move to a trial point. The only place a minimizer touches the evaluator.
+ * @file problem_calls.cuh
+ * @brief Calls into the problem, spread across the group: load and store the states, linearize
+ * all factor instances, move to a trial point. The only place a minimizer touches the problem.
  *
  * Each instance writes its residuals and the Jacobian over its own columns into a thread-local
  * Linearization; this file places them according to the Jacobian storage: scattered into the
@@ -17,54 +17,10 @@
 
 #include "cunlsdx/detail/block.cuh"
 #include "cunlsdx/detail/workspace.cuh"
-#include "cunlsdx/evaluator.cuh"
+#include "cunlsdx/problem.cuh"
 
 namespace cunlsdx {
 namespace detail {
-
-/** @brief Whether Evaluator has plus(int, const float*, const float*, float*). */
-template <class Evaluator>
-struct HasPlus {
-  template <class E>
-  static constexpr auto Check(int) -> decltype(static_cast<const E*>(nullptr)->plus(
-                                                   0, static_cast<const float*>(nullptr),
-                                                   static_cast<const float*>(nullptr),
-                                                   static_cast<float*>(nullptr)),
-                                               true) {
-    return true;
-  }
-  template <class E>
-  static constexpr bool Check(...) {
-    return false;
-  }
-  static constexpr bool value = Check<Evaluator>(0);
-};
-
-/** @brief Whether Evaluator has bound(int, int, const float*): the problem has box bounds. */
-template <class Evaluator>
-struct HasBound {
-  template <class E>
-  static constexpr auto Check(int) -> decltype(static_cast<const E*>(nullptr)->bound(
-                                                   0, 0, static_cast<const float*>(nullptr)),
-                                               true) {
-    return true;
-  }
-  template <class E>
-  static constexpr bool Check(...) {
-    return false;
-  }
-  static constexpr bool value = Check<Evaluator>(0);
-};
-
-/** @brief Whether two types are the same (no <type_traits> under NVRTC). */
-template <class A, class B>
-struct IsSame {
-  static constexpr bool value = false;
-};
-template <class A>
-struct IsSame<A, A> {
-  static constexpr bool value = true;
-};
 
 /** @brief The cost of a linearized point, and how much lower it is than the current point. */
 struct Evaluated {
@@ -74,32 +30,32 @@ struct Evaluated {
 };
 
 template <class Shape, class Group, class Storage, class Linear>
-struct Evaluation {
+struct ProblemCalls {
   static constexpr int n = Shape::tangent;
   using Space = Workspace<Shape, Group, Storage, Linear>;
   using Out = cunlsdx::Linearization<Shape>;
 
-  /** @brief Copies every state of `problem` into ws.x. */
-  template <class Evaluator>
-  static __device__ void Load(const Evaluator& evaluator, int problem, Space& ws) {
-    Group::ForEach(Shape::states, [&](int s) { evaluator.load(problem, s, ws.x); });
+  /** @brief Copies every state of problem `index` into ws.x. */
+  template <class P>
+  static __device__ void Load(const P& problem, int index, Space& ws) {
+    Group::ForEach(Shape::states, [&](int s) { problem.load(index, s, ws.x); });
     Group::Sync();
   }
 
-  /** @brief Copies ws.x back into every state of `problem`. */
-  template <class Evaluator>
-  static __device__ void Store(const Evaluator& evaluator, int problem, const Space& ws) {
-    Group::ForEach(Shape::states, [&](int s) { evaluator.store(problem, s, ws.x); });
+  /** @brief Copies ws.x back into every state of problem `index`. */
+  template <class P>
+  static __device__ void Store(const P& problem, int index, const Space& ws) {
+    Group::ForEach(Shape::states, [&](int s) { problem.store(index, s, ws.x); });
     Group::Sync();
   }
 
-  /** @brief ws.trial_x = ws.x ⊞ ws.step, state by state (the evaluator's plus, or the
+  /** @brief ws.trial_x = ws.x ⊞ ws.step, state by state (the problem's plus, or the
    * manifolds'). */
-  template <class Evaluator>
-  static __device__ void MoveToTrial(const Evaluator& evaluator, Space& ws) {
+  template <class P>
+  static __device__ void MoveToTrial(const P& problem, Space& ws) {
     Group::ForEach(Shape::states, [&](int s) {
-      if constexpr (HasPlus<Evaluator>::value) {
-        evaluator.plus(s, ws.x, ws.step, ws.trial_x);
+      if constexpr (HasPlus<P>::value) {
+        problem.plus(s, ws.x, ws.step, ws.trial_x);
       } else {
         Shape::StateList::Plus(s, ws.x, ws.step, ws.trial_x);
       }
@@ -113,8 +69,8 @@ struct Evaluation {
    * into `hessian` (packed) and `gradient`. `reference_costs` (may be null) are the instance
    * costs to measure the reduction against.
    */
-  template <class Evaluator>
-  static __device__ Evaluated Linearize(const Evaluator& evaluator, int problem, const float* point,
+  template <class P>
+  static __device__ Evaluated Linearize(const P& problem, int index, const float* point,
                                         float* costs, const float* reference_costs, float* hessian,
                                         float* gradient, Space& ws) {
     Clear(hessian, gradient, ws);
@@ -123,7 +79,7 @@ struct Evaluation {
     Group::ForEach(Shape::factors, [&](int f) {
       const InstanceLocation l = Shape::FactorList::Locate(f);
       Out out(l.block, l.index, l.first_residual, l.residual_dim, l.columns, true);
-      costs[f] = evaluator.linearize(problem, f, point, out);
+      costs[f] = problem.linearize(index, f, point, out);
       out.CheckWritten();
       if constexpr (Space::accumulate) {
         Accumulate(out, hessian, gradient);

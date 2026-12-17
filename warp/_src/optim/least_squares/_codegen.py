@@ -7,10 +7,10 @@ Generated, per configuration (see ``configuration_key``):
 
 * ``Args``: a ``@wp.struct`` holding every bound array, plus the minimizer's own memory
   (``options``, ``solve_state``, ``result``);
-* the cuNLSDx evaluator, six ``@wp.func``s the native minimizer calls back:
-  ``load``/``store`` (states ↔ scratch), ``plus`` (x ⊞ δ per state), ``linearize`` (one
-  objective factor instance: residuals, Jacobian, cost), ``constrain`` (one constraint instance) and
-  ``bound`` (box bounds of one tangent coordinate);
+* the parts of a cuNLSDx Problem, ``@wp.func``s the native minimizer calls back:
+  ``load``/``store`` (states ↔ scratch) and ``plus`` (x ⊞ δ per state), ``bound`` (box bounds of
+  one tangent coordinate), one ``term_<t>`` per factor or constraint (one instance: residuals,
+  Jacobian, cost), reached through ``linearize_terms`` / ``constrain_terms`` by block;
 * ``minimize(args, problem, iteration_budget, start)``: the device function users call in their
   own kernels, and the ``solve`` kernel behind ``minimizer.solve()``.
 
@@ -83,8 +83,8 @@ class Generator:
     # -----------------------------------------------------------------------------------------
 
     def generate(self) -> dict:
-        """Returns the namespace holding Args, load, store, plus, linearize, constrain, bound,
-        minimize and solve. It is a real module (in sys.modules), so Warp resolves its annotations
+        """Returns the namespace holding Args, load, store, plus, bound, term_<t> (one per factor
+        and constraint), linearize_terms, constrain_terms, minimize and solve. It is a real module (in sys.modules), so Warp resolves its annotations
         and source like any other."""
         self._args_struct()
         for g in self.layout.groups:
@@ -93,8 +93,8 @@ class Generator:
         self._plus()
         for t in self.layout.factors + self.layout.constraints:
             self._term(t)
-        self._dispatch("linearize", self.layout.factors)
-        self._dispatch("constrain", self.layout.constraints)
+        self._terms_of_block("linearize_terms", self.layout.factors)
+        self._terms_of_block("constrain_terms", self.layout.constraints)
         self._bound()
         self._entry_points()
 
@@ -435,14 +435,19 @@ class Generator:
         src(f"return w * {fn}({call})" if dim == 1 else f"return wp.dot(w, {fn}({call}))", 1)
         src()
 
-    def _dispatch(self, name: str, terms: list[TermLayout]) -> None:
-        """name(args, p, item, ...) -> float: instance `item` of these terms (inactive if none)."""
+    def _terms_of_block(self, name: str, terms: list[TermLayout]) -> None:
+        """name(args, p, block, k, ...) -> float: instance k of term `block` (inactive if none).
+
+        The native Problem holds one factor per block, and each calls this with its own block
+        index. Routing every term through one function gives each term a single call site, so
+        nvcc inlines it (a term called from several places is emitted out of line, with its Args
+        copied to local memory on every call)."""
         src = self.src
         src("@wp.func")
-        src(f"def {name}({self._BLOCK_PARAMS.replace('k: int', 'item: int')}) -> float:")
-        for t in terms:
-            src(f"if item < {t.first_item + t.count}:", 1)
-            src(f"return term_{t.name}(args, p, item - {t.first_item}, x, out_r, out_J, out_cols, meta, want)", 2)
+        src(f"def {name}({self._BLOCK_PARAMS.replace('k: int', 'block: int, k: int')}) -> float:")
+        for b, t in enumerate(terms):
+            src(f"if block == {b}:", 1)
+            src(f"return term_{t.name}(args, p, k, x, out_r, out_J, out_cols, meta, want)", 2)
         src("meta[0] = 0", 1)
         src("return 0.0", 1)
         src()

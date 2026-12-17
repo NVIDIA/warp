@@ -4,48 +4,17 @@
  */
 
 /**
- * @file evaluator.cuh
- * @brief The evaluator contract: the problem-specific code a minimizer calls, and the
- * Linearization through which it writes one instance's residuals and Jacobian.
+ * @file linearization.cuh
+ * @brief Linearization: one factor or constraint instance's residuals and Jacobian, as a factor
+ * writes them (problem.cuh).
  *
- * An evaluator describes one problem structure. The minimizer owns the loop, the scratch memory
- * and the thread mapping; it calls the evaluator for one state or one factor instance at a time,
- * spread across the threads of the group. Every member is const and must not synchronize.
- *
- *   struct MyEvaluator {
- *     using Shape = cunlsdx::Shape<...>;                                  // shape.cuh
- *
- *     // State s of problem p: copy its storage floats into / out of x (all states' storage,
- *     // state s at Shape::StateList::Locate(s).ambient_offset).
- *     __device__ void load(int p, int s, float* x) const;
- *     __device__ void store(int p, int s, const float* x) const;
- *
- *     // Optional: y = x ⊞ δ for state s. Without it, each StateBlock's Manifold::Plus is used.
- *     __device__ void plus(int s, const float* x, const float* delta, float* y) const;
- *
- *     // Objective factor instance f of problem p at x (out.block(), out.index() say which):
- *     // write its residuals and Jacobian through `out` and return out.finish(loss), or return
- *     // out.deactivate() for an instance that is switched off.
- *     __device__ float linearize(int p, int f, const float* x,
- *                                cunlsdx::Linearization<Shape>& out) const;
- *
- *     // Only with constraints (AugmentedLagrangian): constraint instance c of problem p at x.
- *     // Write the raw values c(x) and their Jacobian (out.block() counts constraint blocks).
- *     __device__ void constrain(int p, int c, const float* x,
- *                               cunlsdx::Linearization<Shape>& out) const;
- *
- *     // Optional: box bounds of tangent coordinate i and its current value in x. Unbounded
- *     // coordinates return ±infinity. Without it the problem has no bounds.
- *     __device__ cunlsdx::Bound bound(int p, int i, const float* x) const;
- *   };
- *
- * A linearize() for a reprojection factor between a camera (state cam) and a point:
- *
- *   auto pose = out.state(cam);                 // its 6 Jacobian columns, a 2 x 6 view
- *   auto point = out.state(kCameras + k);       // 3 more columns, a 2 x 3 view
- *   out.residual(0) = u - pixel.x;  out.residual(1) = v - pixel.y;
- *   if (out.want_jacobian()) { pose(0, 0) = ...;  point(1, 2) = ...; }
- *   return out.finish(cunlsdx::loss::Huber{1.f});
+ *   __device__ float linearize(int index, int k, const float* x,
+ *                              cunlsdx::Linearization<Shape>& out) const {
+ *     auto pose = out.state(0);                 // its tangent columns: a residual dim x 6 view
+ *     out.residual(0) = u - pixel_u;  out.residual(1) = v - pixel_v;
+ *     if (out.want_jacobian()) { pose(0, 0) = ...; }
+ *     return out.finish(cunlsdx::loss::Huber{1.f});   // or out.deactivate()
+ *   }
  *
  * With CUNLSDX_DEBUG defined, every index is checked, unwritten residuals and Jacobian entries are
  * reported, and a violation prints the instance and traps.
@@ -72,24 +41,17 @@
 
 namespace cunlsdx {
 
-/** @brief The box bounds of one tangent coordinate and its current value. */
-struct Bound {
-  float lower;
-  float upper;
-  float value;
-};
-
 namespace detail {
 
 /** @brief NaN, which marks unwritten entries in debug builds. */
 __device__ inline float QuietNaN() { return __int_as_float(0x7fffffff); }
 
 /**
- * @brief One factor or constraint instance's residuals and Jacobian, filled by the evaluator.
+ * @brief One factor or constraint instance's residuals and Jacobian, filled by its factor.
  *
  * The minimizer creates it in thread-local memory, already knowing the instance's block, its
- * residuals and how many Jacobian columns its block spans (from the Shape). The evaluator writes
- * the residuals and, through state() views, the Jacobian over just the columns it touches. The
+ * residuals and how many Jacobian columns its block spans (from the Shape). The factor writes the
+ * residuals and, through state() views, the Jacobian over just the columns it touches. The
  * minimizer then places the result (a dense Jacobian, or straight into H and g).
  */
 template <class StateList, int MaxResidualDim, int MaxColumns>
@@ -140,7 +102,7 @@ class Linearization {
 #endif
   }
 
-  // ---- For the evaluator -------------------------------------------------------------------
+  // ---- For the factor ----------------------------------------------------------------------
 
   /** @brief The instance's block in Factors<...> (or Constraints<...> in constrain()). */
   __device__ int block() const { return block_; }
@@ -167,7 +129,7 @@ class Linearization {
   }
 
   /** @brief Appends tangent columns [first, first + count) and returns them as a view (for
-   * evaluators not organised by states). */
+   * factors not organised by states). */
   __device__ Columns columns(int first, int count) {
     CUNLSDX_CHECK(num_columns_ + count <= capacity_,
                   "block %d spans %d Jacobian columns but instance %d uses more\n", block_,
@@ -213,7 +175,7 @@ class Linearization {
     return 0.5f * w.rho;
   }
 
-  // ---- Raw access, for generated evaluators -------------------------------------------------
+  // ---- Raw access, for generated factors ---------------------------------------------------
 
   /** @brief residual_dim() floats. */
   __device__ float* residual_data() { return residuals_; }
@@ -228,7 +190,7 @@ class Linearization {
                   capacity_, index_, count);
     num_columns_ = count;
   }
-  /** @brief The most residuals of one instance, for a generated evaluator's views. */
+  /** @brief The most residuals of one instance, for a generated factor's views. */
   static constexpr int kMaxResidualDim = MaxResidualDim;
   /** @brief The Jacobian's row stride. */
   static constexpr int kMaxColumns = MaxColumns;
@@ -251,7 +213,7 @@ class Linearization {
   /** @brief Renumbers the block (the augmented Lagrangian maps its constraint blocks back). */
   __device__ void set_block(int block) { block_ = block; }
 
-  /** @brief Debug builds: traps on residuals or Jacobian entries the evaluator did not write. */
+  /** @brief Debug builds: traps on residuals or Jacobian entries the factor did not write. */
   __device__ void CheckWritten() const {
 #if defined(CUNLSDX_DEBUG)
     for (int i = 0; i < written_residuals(); ++i) {
@@ -284,7 +246,8 @@ class Linearization {
 
 }  // namespace detail
 
-/** @brief The Linearization an evaluator of `Shape` receives (see detail::Linearization). */
+/** @brief The Linearization the factors of a problem of `Shape` write (see
+ * detail::Linearization). */
 template <class Shape>
 using Linearization =
     detail::Linearization<typename Shape::StateList, Shape::max_residual_dim, Shape::max_columns>;

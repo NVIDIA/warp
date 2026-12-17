@@ -5,7 +5,7 @@
 
 /**
  * @file manifolds.cuh
- * @brief The built-in manifolds, for StateBlock<Manifold, Count> and for evaluator authors.
+ * @brief The built-in manifolds, for StateBlock<Manifold, Count> and for problem authors.
  *
  * Every manifold is a struct of static __host__ __device__ functions over float arrays, with the
  * same members (matrices row-major):

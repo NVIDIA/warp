@@ -8,8 +8,8 @@ This module owns everything whose layout must match C++:
 * the options structs and :class:`Result`, Warp mirrors of the cuNLSDx structs (same field order
   and types, so the native side reads them in place);
 * the byte sizes of each minimizer's per-problem ``SolveState`` and per-call scratch;
-* the internal builtin ``cunlsdx_minimize``, which hands a generated evaluator (six Warp
-  functions) to the native minimizer.
+* the internal builtin ``cunlsdx_minimize``, which hands the generated problem (Warp functions
+  for the states, the bounds and the terms) to the native minimizer.
 
 Sizes computed here are checked against C++ with ``static_assert`` when a kernel compiles.
 """
@@ -281,7 +281,7 @@ def scratch_bytes(kind: Kind, sizes: Sizes, storage: Storage, group: int, linear
 @dataclass
 class NativeConfig:
     """What the builtin needs to emit one minimizer: its kind, sizes, storage, execution, linear
-    solver and generated evaluator."""
+    solver and generated problem."""
 
     kind: Kind
     sizes: Sizes
@@ -289,7 +289,7 @@ class NativeConfig:
     block_dim: int  # threads per block (1: one problem per thread)
     tile_dim: int  # threads per problem (block_dim: one problem per block; 1: per thread)
     linear_solver: str  # "cholesky" (built in) or "cusolverdx"
-    functions: tuple  # load, store, plus, linearize, constrain, bound (Warp functions)
+    functions: tuple  # load, store, plus, bound, linearize_terms, constrain_terms (Warp functions)
 
     @property
     def problems_per_block(self) -> int:

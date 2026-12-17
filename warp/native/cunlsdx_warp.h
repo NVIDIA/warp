@@ -3,17 +3,17 @@
 
 // Glue between warp.optim.least_squares and the vendored cuNLSDx minimizers (warp/native/cunlsdx).
 //
-// warp.optim.least_squares generates, per problem structure, six Warp functions (load, store,
-// plus, linearize, constrain, bound) over a generated Args struct. The internal builtin
-// `cunlsdx_minimize` passes them here as callables, with the problem's blocks as template ints
-// and the cuSolverDx LTO entry points when the minimizer uses them; this header turns them into a
-// cuNLSDx Shape, evaluator and linear solver and runs one minimizer on one problem.
+// warp.optim.least_squares generates, per problem structure, Warp functions over a generated Args
+// struct: load, store, plus, bound, and the factor and constraint terms by block. The internal
+// builtin `cunlsdx_minimize` passes them here as callables, with the problem's blocks as template
+// ints and the cuSolverDx LTO entry points when the minimizer uses them; this header turns them
+// into a cuNLSDx Shape, Problem and linear solver and runs one minimizer on one problem.
 
 #pragma once
 
 #if defined(__CUDACC__)
 #if defined(_DEBUG) && !defined(CUNLSDX_DEBUG)
-#define CUNLSDX_DEBUG  // Warp's debug mode turns on cuNLSDx's evaluator checks
+#define CUNLSDX_DEBUG  // Warp's debug mode turns on cuNLSDx's checks of the generated factors
 #endif
 #include "cunlsdx/cunlsdx.cuh"
 #endif
@@ -79,68 +79,60 @@ template <int NS, int NF, int NC, int... Layout> struct ShapeOf {
     using type = ::cunlsdx::Shape<typename StatesT::type, typename FactorsT::type, typename ConstraintsT::type>;
 };
 
-// ---- The evaluator ------------------------------------------------------------------------------
+// ---- The problem --------------------------------------------------------------------------------
+//
+// Warp generates, per problem structure, functions over its Args struct: load / store / plus of
+// one state, bound of one tangent coordinate, and linearize_terms / constrain_terms (instance k of
+// the term of block b: residuals, Jacobian, columns, and two ints it writes, whether the instance
+// is active and how many Jacobian columns it wrote). Here they become the parts of a cuNLSDx
+// Problem.
 
-// The cuNLSDx evaluator contract, answered by the generated Warp functions. Buffers are handed to
-// them as Warp arrays: the scratch states and steps, and one instance's residuals, Jacobian and
-// columns, plus two ints the function writes: whether the instance is active, and how many
-// Jacobian columns it wrote. Which residuals the instance owns comes from the Shape.
-template <class ShapeT, class Args, class Load, class Store, class Plus, class Linearize, class Constrain>
-struct Evaluator {
-    using Shape = ShapeT;
-    using Out = ::cunlsdx::Linearization<Shape>;
+template <class T> CUDA_CALLABLE array_t<T> view(const T* data, int size)
+{
+    return array_t<T>(const_cast<T*>(data), size);
+}
 
+// Where the states live: the user's arrays, through the generated load / store / plus.
+template <class Shape, class Args, class Load, class Store, class Plus> struct WarpStates {
     Args& args;
     Load load_fn;
     Store store_fn;
     Plus plus_fn;
-    Linearize linearize_fn;
-    Constrain constrain_fn;
 
-    template <class T> static CUDA_CALLABLE array_t<T> view(const T* data, int size)
+    __device__ __forceinline__ void load(int index, int s, float* x) const
     {
-        return array_t<T>(const_cast<T*>(data), size);
+        load_fn(args, index, s, view(x, Shape::ambient));
     }
 
-    __device__ void load(int p, int s, float* x) const { load_fn(args, p, s, view(x, Shape::ambient)); }
+    __device__ __forceinline__ void store(int index, int s, const float* x) const
+    {
+        store_fn(args, index, s, view(x, Shape::ambient));
+    }
 
-    __device__ void store(int p, int s, const float* x) const { store_fn(args, p, s, view(x, Shape::ambient)); }
-
-    __device__ void plus(int s, const float* x, const float* d, float* y) const
+    __device__ __forceinline__ void plus(int s, const float* x, const float* d, float* y) const
     {
         plus_fn(args, s, view(x, Shape::ambient), view(d, Shape::tangent), view(y, Shape::ambient));
     }
+};
 
-    __device__ float linearize(int p, int f, const float* x, Out& out) const
+// The factor (or constraint) of one block: the generated function of the block's terms, called
+// with this block's index (Warp routes every term through one function, so each is inlined).
+template <class Shape, class Args, class Fn, int Block> struct WarpTerm {
+    using Out = ::cunlsdx::Linearization<Shape>;
+
+    Args& args;
+    Fn fn;
+
+    __device__ __forceinline__ float linearize(int index, int k, const float* x, Out& out) const
     {
         int32 meta[2];
-        const float cost = linearize_fn(
-            args, p, f, view(x, Shape::ambient), view(out.residual_data(), Out::kMaxResidualDim),
+        const float cost = fn(
+            args, index, Block, k, view(x, Shape::ambient), view(out.residual_data(), Out::kMaxResidualDim),
             view(out.jacobian_data(), Out::kMaxResidualDim * Out::kMaxColumns),
             view(out.column_data(), Out::kMaxColumns), view(meta, 2), int32(out.want_jacobian())
         );
-        return describe(out, meta) ? cost : out.deactivate();
-    }
-
-    __device__ void constrain(int p, int c, const float* x, Out& out) const
-    {
-        int32 meta[2];
-        constrain_fn(
-            args, p, c, view(x, Shape::ambient), view(out.residual_data(), Out::kMaxResidualDim),
-            view(out.jacobian_data(), Out::kMaxResidualDim * Out::kMaxColumns),
-            view(out.column_data(), Out::kMaxColumns), view(meta, 2), int32(out.want_jacobian())
-        );
-        if (!describe(out, meta)) {
-            out.deactivate();
-        }
-    }
-
-private:
-    // Records the columns the generated function wrote; returns whether the instance is active.
-    static __device__ bool describe(Out& out, const int32* meta)
-    {
         if (!meta[0]) {
-            return false;
+            return out.deactivate();
         }
         out.set_num_columns(meta[1]);
 #if defined(CUNLSDX_DEBUG)
@@ -151,18 +143,55 @@ private:
             );
         }
 #endif
-        return true;
+        return cost;
     }
 };
 
-// The same evaluator for a problem with box bounds: adds bound(), which the minimizer detects.
-template <class Base, class BoundFn> struct BoundedEvaluator : Base {
+// Box bounds through the generated bound function.
+template <class Shape, class Args, class BoundFn> struct WarpBounds {
+    Args& args;
     BoundFn bound_fn;
 
-    __device__::cunlsdx::Bound bound(int p, int i, const float* x) const
+    __device__ __forceinline__::cunlsdx::Bound bound(int index, int i, const float* x) const
     {
-        const vec_t<3, float32> b = bound_fn(this->args, p, i, Base::view(x, Base::Shape::ambient));
+        const vec_t<3, float32> b = bound_fn(args, index, i, view(x, Shape::ambient));
         return { b[0], b[1], b[2] };
+    }
+};
+
+template <int... I> struct Seq { };
+template <int N, int... I> struct MakeSeq : MakeSeq<N - 1, N - 1, I...> { };
+template <int... I> struct MakeSeq<0, I...> {
+    using type = Seq<I...>;
+};
+
+// The Problem: one WarpTerm per factor block and per constraint block.
+template <
+    class Shape,
+    class Args,
+    class StatesT,
+    class BoundsT,
+    class Linearize,
+    class Constrain,
+    class FSeq,
+    class CSeq>
+struct ProblemOf;
+template <class Shape, class Args, class StatesT, class BoundsT, class Linearize, class Constrain, int... F, int... C>
+struct ProblemOf<Shape, Args, StatesT, BoundsT, Linearize, Constrain, Seq<F...>, Seq<C...>> {
+    using type = ::cunlsdx::Problem<
+        Shape,
+        StatesT,
+        ::cunlsdx::Factors<WarpTerm<Shape, Args, Linearize, F>...>,
+        ::cunlsdx::Constraints<WarpTerm<Shape, Args, Constrain, C>...>,
+        BoundsT>;
+
+    static __device__ type
+    make(const StatesT& states, const BoundsT& bounds, Args& args, Linearize linearize, Constrain constrain)
+    {
+        return type { states,
+                      { WarpTerm<Shape, Args, Linearize, F> { args, linearize }... },
+                      { WarpTerm<Shape, Args, Constrain, C> { args, constrain }... },
+                      bounds };
     }
 };
 
@@ -252,16 +281,16 @@ template <class Minimizer, int SolveStateBytes, int ScratchBytes, int OptionsByt
 // Runs a minimizer on one problem and writes its result (by the group's first thread). The
 // options, per-problem state and results live in the generated Args struct (fields `options`,
 // `solve_state` and `result`), whose Python mirrors have the C++ layouts (checked in minimize).
-template <class Minimizer, class EvaluatorT, class Args>
-__device__ void run(Minimizer& minimizer, const EvaluatorT& evaluator, Args& args, int problem, int start, int budget)
+template <class Minimizer, class ProblemT, class Args>
+__device__ void run(Minimizer& minimizer, const ProblemT& problem, Args& args, int index, int start, int budget)
 {
     namespace dx = ::cunlsdx;
     using State = typename Minimizer::SolveState;
     const auto& options = *reinterpret_cast<const typename Minimizer::Options*>(args.options.data);
-    State& state = reinterpret_cast<State*>(args.solve_state.data)[problem];
-    const dx::Result r = minimizer.minimize(evaluator, problem, options, state, static_cast<dx::Start>(start), budget);
+    State& state = reinterpret_cast<State*>(args.solve_state.data)[index];
+    const dx::Result r = minimizer.minimize(problem, index, options, state, static_cast<dx::Start>(start), budget);
     if (Minimizer::Group::Lane() == 0) {
-        reinterpret_cast<dx::Result*>(args.result.data)[problem] = r;
+        reinterpret_cast<dx::Result*>(args.result.data)[index] = r;
     }
     Minimizer::Group::Sync();  // the result is visible to the whole group on return
 }
@@ -278,10 +307,10 @@ template <
     int OptionsBytes,
     class Potrf,
     class Potrs,
-    class EvaluatorT,
+    class ProblemT,
     class Args>
 __device__ void
-solve_one(Potrf potrf, Potrs potrs, const EvaluatorT& evaluator, Args& args, int problem, int start, int budget)
+solve_one(Potrf potrf, Potrs potrs, const ProblemT& problem, Args& args, int index, int start, int budget)
 {
     namespace dx = ::cunlsdx;
     using Exec = typename ExecOf<BlockDim, TileDim>::type;
@@ -292,7 +321,7 @@ solve_one(Potrf potrf, Potrs potrs, const EvaluatorT& evaluator, Args& args, int
         check<Minimizer, SolveStateBytes, ScratchBytes, OptionsBytes>();
         float4 scratch[(ScratchBytes + 15) / 16];
         Minimizer minimizer(scratch);
-        run(minimizer, evaluator, args, problem, start, budget);
+        run(minimizer, problem, args, index, start, budget);
     } else {
         static_assert(BlockDim == WP_TILE_BLOCK_DIM, "cunlsdx_minimize: launch with the minimizer's block_dim");
         // One scratch slice per problem of the block (one for Block execution).
@@ -303,14 +332,14 @@ solve_one(Potrf potrf, Potrs potrs, const EvaluatorT& evaluator, Args& args, int
             using Minimizer = typename MinimizerOf<K, Shape, Exec, Storage, dx::linear::Cholesky>::type;
             check<Minimizer, SolveStateBytes, ScratchBytes, OptionsBytes>();
             Minimizer minimizer(scratch);
-            run(minimizer, evaluator, args, problem, start, budget);
+            run(minimizer, problem, args, index, start, budget);
         } else {
             static_assert(TileDim == BlockDim, "cunlsdx_minimize: cuSolverDx needs one problem per block");
             using Linear = LtoCholesky<Potrf, Potrs>;
             using Minimizer = typename MinimizerOf<K, Shape, Exec, Storage, Linear>::type;
             check<Minimizer, SolveStateBytes, ScratchBytes, OptionsBytes>();
             Minimizer minimizer(scratch, Linear { potrf, potrs });
-            run(minimizer, evaluator, args, problem, start, budget);
+            run(minimizer, problem, args, index, start, budget);
         }
         tile_shared_storage_t::alloc(-kProblems * ScratchBytes);
     }
@@ -338,20 +367,20 @@ template <
     class Load,
     class Store,
     class Plus,
+    class BoundFn,
     class Linearize,
-    class Constrain,
-    class BoundFn>
+    class Constrain>
 __device__ void minimize(
     Potrf potrf,
     Potrs potrs,
     Load load,
     Store store,
     Plus plus,
+    BoundFn bound,
     Linearize linearize,
     Constrain constrain,
-    BoundFn bound,
     Args& args,
-    int problem,
+    int index,
     int start,
     int budget
 )
@@ -359,16 +388,22 @@ __device__ void minimize(
     namespace dx = ::cunlsdx;
     using Shape = typename ShapeOf<NS, NF, NC, Layout...>::type;
     using Storage = typename StorageOf<StorageKind>::type;
-    using Base = Evaluator<Shape, Args, Load, Store, Plus, Linearize, Constrain>;
-    const Base base { args, load, store, plus, linearize, constrain };
+    using States = WarpStates<Shape, Args, Load, Store, Plus>;
+    using FactorSeq = typename MakeSeq<NF>::type;
+    using ConstraintSeq = typename MakeSeq<NC>::type;
+    const States states { args, load, store, plus };
     if constexpr (Bounded) {
-        const BoundedEvaluator<Base, BoundFn> evaluator { base, bound };
+        using Bounds = WarpBounds<Shape, Args, BoundFn>;
+        using Builder = ProblemOf<Shape, Args, States, Bounds, Linearize, Constrain, FactorSeq, ConstraintSeq>;
+        const auto problem = Builder::make(states, Bounds { args, bound }, args, linearize, constrain);
         solve_one<K, Shape, Storage, BlockDim, TileDim, SolveStateBytes, ScratchBytes, OptionsBytes>(
-            potrf, potrs, evaluator, args, problem, start, budget
+            potrf, potrs, problem, args, index, start, budget
         );
     } else {
+        using Builder = ProblemOf<Shape, Args, States, dx::NoBounds, Linearize, Constrain, FactorSeq, ConstraintSeq>;
+        const auto problem = Builder::make(states, dx::NoBounds {}, args, linearize, constrain);
         solve_one<K, Shape, Storage, BlockDim, TileDim, SolveStateBytes, ScratchBytes, OptionsBytes>(
-            potrf, potrs, base, args, problem, start, budget
+            potrf, potrs, problem, args, index, start, budget
         );
     }
 }

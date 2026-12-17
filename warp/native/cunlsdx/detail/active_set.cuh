@@ -4,17 +4,18 @@
  */
 
 /**
- * @file box_bounds.cuh
+ * @file active_set.cuh
  * @brief Box bounds on tangent coordinates by a projected active set, in every minimizer:
  *   1. a coordinate at a bound whose descent direction points outward is held (δ_i = 0);
  *   2. after a solve, coordinates the step pushes through a bound are held onto that bound
  *      (δ_i = bound - x_i) and the free coordinates are solved again (a few times at most);
  *   3. the final step is clamped so x ⊞ δ stays inside the box.
- * Problems whose evaluator has no bound() member compile none of this.
+ * Problems whose problem has no bound() member compile none of this.
  */
 
 #pragma once
 
+#include "cunlsdx/bounds.cuh"
 #include "cunlsdx/detail/block.cuh"
 #include "cunlsdx/detail/workspace.cuh"
 
@@ -22,7 +23,7 @@ namespace cunlsdx {
 namespace detail {
 
 template <class Space, class Group>
-struct BoxBounds {
+struct ActiveSet {
   static constexpr int n = Space::n;
 
   /** @brief Clears the held set (unbounded problems call only this). */
@@ -32,11 +33,11 @@ struct BoxBounds {
   }
 
   /** @brief Reads bounds and current values at ws.x, and holds coordinates pushed outward. */
-  template <class Evaluator>
-  static __device__ void HoldActive(const Evaluator& evaluator, int problem,
+  template <class P>
+  static __device__ void HoldActive(const P& problem, int index,
                                     Space& ws) {
     Group::ForEach(n, [&](int i) {
-      const Bound b = evaluator.bound(problem, i, ws.x);
+      const Bound b = problem.bound(index, i, ws.x);
       ws.lower[i] = b.lower;
       ws.upper[i] = b.upper;
       ws.value[i] = b.value;

@@ -5,12 +5,12 @@
 
 /**
  * @file loss.cuh
- * @brief Robust losses for evaluators. A loss ρ(s) of the squared residual norm s = |r|² enters
+ * @brief Robust losses for problems. A loss ρ(s) of the squared residual norm s = |r|² enters
  * the cost as ½ρ(s); the residuals and the Jacobian are scaled by √ρ'(s) (iteratively reweighted
  * least squares, which is what Ceres's correction reduces to for losses with ρ'' <= 0, as all
  * of these have).
  *
- *   return out.finish(cunlsdx::loss::Cauchy{1.f});   // in an evaluator's linearize()
+ *   return out.finish(cunlsdx::loss::Cauchy{1.f});   // in an problem's linearize()
  */
 
 #pragma once

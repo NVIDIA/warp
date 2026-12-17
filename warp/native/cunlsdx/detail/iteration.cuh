@@ -15,8 +15,8 @@
 #pragma once
 
 #include "cunlsdx/config.cuh"
-#include "cunlsdx/detail/box_bounds.cuh"
-#include "cunlsdx/detail/evaluation.cuh"
+#include "cunlsdx/detail/active_set.cuh"
+#include "cunlsdx/detail/problem_calls.cuh"
 #include "cunlsdx/detail/normal_equations.cuh"
 #include "cunlsdx/detail/workspace.cuh"
 
@@ -67,12 +67,12 @@ class Iteration {
 
   __device__ Iteration(void* scratch, Linear linear) : ws_(scratch), linear_(linear) {}
 
-  /** @brief Loads the states of `problem` and linearizes there; returns the cost. */
-  template <class Evaluator>
-  __device__ float Begin(const Evaluator& evaluator, int problem) {
-    Eval::Load(evaluator, problem, ws_);
+  /** @brief Loads the states of problem `index` and linearizes there; returns the cost. */
+  template <class P>
+  __device__ float Begin(const P& problem, int index) {
+    Calls::Load(problem, index, ws_);
     Bounds::Release(ws_);
-    const float cost = Eval::Linearize(evaluator, problem, ws_.x, ws_.factor_cost, nullptr,
+    const float cost = Calls::Linearize(problem, index, ws_.x, ws_.factor_cost, nullptr,
                                        ws_.hessian, ws_.gradient, ws_)
                            .cost;
     if constexpr (!Space::accumulate) {
@@ -88,14 +88,14 @@ class Iteration {
    * @brief Solves (H + diag(damping(i, H_ii))) δ = -g, with box bounds held and δ clamped, and
    * linearizes at x ⊞ δ. The current point is unchanged until Accept.
    */
-  template <class Evaluator, class Damping>
-  __device__ StepMeasurements Try(const Evaluator& evaluator, int problem, float cost,
+  template <class P, class Damping>
+  __device__ StepMeasurements Try(const P& problem, int index, float cost,
                                   Damping&& damping) {
     StepMeasurements m{};
     m.cost = cost;
-    constexpr bool bounded = HasBound<Evaluator>::value;
+    constexpr bool bounded = HasBound<P>::value;
     if constexpr (bounded) {
-      Bounds::HoldActive(evaluator, problem, ws_);
+      Bounds::HoldActive(problem, index, ws_);
     }
     m.gradient_norm_squared = Normal::GradientNormSquared(ws_.gradient, ws_);
     typename Normal::Model model{};
@@ -113,9 +113,9 @@ class Iteration {
     if (m.solved) {
       m.predicted_reduction = model.predicted_reduction;
       m.step_norm_squared = model.step_norm_squared;
-      Eval::MoveToTrial(evaluator, ws_);
+      Calls::MoveToTrial(problem, ws_);
       const Evaluated trial =
-          Eval::Linearize(evaluator, problem, ws_.trial_x, ws_.trial_factor_cost, ws_.factor_cost,
+          Calls::Linearize(problem, index, ws_.trial_x, ws_.trial_factor_cost, ws_.factor_cost,
                           ws_.trial_hessian, ws_.trial_gradient, ws_);
       m.new_cost = trial.cost;
       m.cost_reduction = trial.cost_reduction;
@@ -132,10 +132,10 @@ class Iteration {
     }
   }
 
-  /** @brief Stores the current point into the states of `problem`. */
-  template <class Evaluator>
-  __device__ void End(const Evaluator& evaluator, int problem) {
-    Eval::Store(evaluator, problem, ws_);
+  /** @brief Stores the current point into the states of problem `index`. */
+  template <class P>
+  __device__ void End(const P& problem, int index) {
+    Calls::Store(problem, index, ws_);
   }
 
   /** @brief The current point, in scratch memory (storage floats of all states). */
@@ -143,8 +143,8 @@ class Iteration {
 
  private:
   using Normal = NormalEquations<Shape, Group, Storage, Linear>;
-  using Bounds = BoxBounds<Space, Group>;
-  using Eval = Evaluation<Shape, Group, Storage, Linear>;
+  using Bounds = ActiveSet<Space, Group>;
+  using Calls = ProblemCalls<Shape, Group, Storage, Linear>;
 
   /** @brief Re-solves with bound crossings held at most this many times per step. */
   static constexpr int kBoundRefinements = 3;
@@ -153,11 +153,11 @@ class Iteration {
   Linear linear_;
 };
 
-/** @brief Checks at compile time that an evaluator answers for the minimizer's Shape. */
-template <class Shape, class Evaluator>
-__device__ constexpr void CheckEvaluatorShape() {
-  static_assert(IsSame<typename Evaluator::Shape, Shape>::value,
-                "minimize: the evaluator's Shape differs from the minimizer's Shape");
+/** @brief Checks at compile time that a problem answers for the minimizer's Shape. */
+template <class Shape, class P>
+__device__ constexpr void CheckProblemShape() {
+  static_assert(IsSame<typename P::Shape, Shape>::value,
+                "minimize: the problem's Shape differs from the minimizer's Shape");
 }
 
 }  // namespace detail

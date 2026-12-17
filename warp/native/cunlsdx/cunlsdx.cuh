@@ -9,21 +9,25 @@
  * minimizers for batches of small nonlinear least-squares problems: one problem per thread block,
  * per tile of a warp, or per thread.
  *
- * What a user writes: an evaluator (evaluator.cuh) describing the problem, and a kernel that
- * constructs a minimizer on shared memory and calls minimize(). Everything else (normal
+ * What a user writes: a Shape (shape.cuh), one factor per kind of residual, and a Problem
+ * (problem.cuh) composing them with where the states live and optional bounds; then a kernel that
+ * constructs a minimizer on scratch memory and calls minimize(). Everything else (normal
  * equations, damping, linear solve, box bounds, constraint handling, termination) is inside.
  */
 
 #pragma once
 
 #include "cunlsdx/augmented_lagrangian.cuh"
+#include "cunlsdx/bounds.cuh"
 #include "cunlsdx/config.cuh"
-#include "cunlsdx/evaluator.cuh"
 #include "cunlsdx/gauss_newton.cuh"
 #include "cunlsdx/levenberg_marquardt.cuh"
 #include "cunlsdx/linear/cholesky.cuh"
+#include "cunlsdx/linearization.cuh"
 #include "cunlsdx/loss.cuh"
 #include "cunlsdx/manifold/manifolds.cuh"
 #include "cunlsdx/options.cuh"
+#include "cunlsdx/problem.cuh"
 #include "cunlsdx/result.cuh"
 #include "cunlsdx/shape.cuh"
+#include "cunlsdx/states.cuh"

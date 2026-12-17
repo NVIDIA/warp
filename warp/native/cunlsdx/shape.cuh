@@ -9,7 +9,8 @@
  *
  * A problem is a list of state blocks (Count states of one manifold) and factor blocks (Count
  * instances with ResidualDim residuals each); every size a minimizer needs is derived from them.
- * A Shape holds no data, losses or connectivity: two problems with the same blocks share one
+ * A Shape holds no data, losses or connectivity (those are the Problem's, problem.cuh): two
+ * problems with the same blocks share one
  * minimizer instantiation. Sizes are capacities: a problem may leave states unused and switch
  * factor instances off.
  *
@@ -28,7 +29,7 @@
 
 namespace cunlsdx {
 
-/** @brief A manifold given by its sizes only, for evaluators that provide plus() themselves. */
+/** @brief A manifold given by its sizes only, for problems that provide plus() themselves. */
 template <int Ambient, int Tangent>
 struct Dims {
   static constexpr int kAmbient = Ambient;
@@ -37,7 +38,7 @@ struct Dims {
 
 /**
  * @brief Count states of one manifold. The manifold provides kAmbient (storage floats) and
- * kTangent (tangent coordinates), and Plus(x, δ, y) unless the evaluator has a plus() member.
+ * kTangent (tangent coordinates), and Plus(x, δ, y) unless the problem has a plus() member.
  */
 template <class Manifold, int Count = 1>
 struct StateBlock {
@@ -86,12 +87,16 @@ namespace detail {
 
 constexpr int Max(int a, int b) { return a > b ? a : b; }
 
-/** @brief Where one state lives: its offsets and sizes in the storage and tangent vectors. */
+/** @brief Where one state lives: its block, and its offsets and sizes in the storage and tangent
+ * vectors of the problem. */
 struct StateLocation {
-  int ambient_offset;
-  int ambient;
-  int tangent_offset;
-  int tangent;
+  int block;           ///< Index of its StateBlock.
+  int slot;            ///< Index of the state within its block.
+  int count;           ///< States in its block.
+  int ambient_offset;  ///< First storage float.
+  int ambient;         ///< Storage floats.
+  int tangent_offset;  ///< First tangent coordinate.
+  int tangent;         ///< Tangent coordinates.
 };
 
 /** @brief Sizes of a list of state blocks, where each state lives, and their manifolds' plus. */
@@ -100,16 +105,19 @@ struct StateList;
 
 template <>
 struct StateList<> {
+  static constexpr int blocks = 0;
   static constexpr int count = 0;
   static constexpr int ambient = 0;
   static constexpr int tangent = 0;
-  static __host__ __device__ StateLocation Locate(int) { return {0, 0, 0, 0}; }
+  static __host__ __device__ StateLocation Locate(int) { return {0, 0, 0, 0, 0, 0, 0}; }
+  static __host__ __device__ StateLocation LocateTangent(int) { return {0, 0, 0, 0, 0, 0, 0}; }
   static __device__ void Plus(int, const float*, const float*, float*) {}
 };
 
 template <class First, class... Rest>
 struct StateList<First, Rest...> {
   using Tail = StateList<Rest...>;
+  static constexpr int blocks = 1 + Tail::blocks;
   static constexpr int count = First::count + Tail::count;
   static constexpr int ambient = First::count * First::ambient + Tail::ambient;
   static constexpr int tangent = First::count * First::tangent + Tail::tangent;
@@ -117,12 +125,18 @@ struct StateList<First, Rest...> {
   /** @brief The location of state s (0 <= s < count). */
   static __host__ __device__ StateLocation Locate(int s) {
     if (s < First::count) {
-      return {s * First::ambient, First::ambient, s * First::tangent, First::tangent};
+      return {0, s, First::count, s * First::ambient, First::ambient, s * First::tangent,
+              First::tangent};
     }
-    StateLocation l = Tail::Locate(s - First::count);
-    l.ambient_offset += First::count * First::ambient;
-    l.tangent_offset += First::count * First::tangent;
-    return l;
+    return Shift(Tail::Locate(s - First::count));
+  }
+
+  /** @brief The location of the state holding tangent coordinate i (0 <= i < tangent). */
+  static __host__ __device__ StateLocation LocateTangent(int i) {
+    if (i < First::count * First::tangent) {
+      return Locate(i / First::tangent);
+    }
+    return Shift(Tail::LocateTangent(i - First::count * First::tangent));
   }
 
   /** @brief y = x ⊞ δ for state s by its block's Manifold::Plus (x, y: all storage; δ: all
@@ -135,6 +149,15 @@ struct StateList<First, Rest...> {
     }
     Tail::Plus(s - First::count, x + First::count * First::ambient,
                delta + First::count * First::tangent, y + First::count * First::ambient);
+  }
+
+ private:
+  /** @brief A location in the tail, seen from this list. */
+  static __host__ __device__ StateLocation Shift(StateLocation l) {
+    l.block += 1;
+    l.ambient_offset += First::count * First::ambient;
+    l.tangent_offset += First::count * First::tangent;
+    return l;
   }
 };
 
