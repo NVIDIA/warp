@@ -4056,9 +4056,19 @@ class ModuleBuilder:
         # Pass 3: Forward functions that use wp.grad() (these call adjoints, so must come after pass 2)
         #         Note: Functions using wp.grad() don't have adjoints generated.
 
-        # Separate functions into those that use grad() and those that don't
-        grad_functions = [f for f in self.functions.keys() if f.adj.uses_grad_call]
-        non_grad_functions = [f for f in self.functions.keys() if not f.adj.uses_grad_call]
+        # Separate functions into those that use grad() and those that don't. A function that
+        # calls (directly, through callees, or as a callable argument) a function using grad()
+        # must also come after the adjoints, so it joins pass 3.
+        late = {f for f in self.functions.keys() if f.adj.uses_grad_call}
+        grew = bool(late)
+        while grew:
+            grew = False
+            for f in self.functions.keys():
+                if f not in late and any(callee in late for callee in f.adj.called_user_functions):
+                    late.add(f)
+                    grew = True
+        grad_functions = [f for f in self.functions.keys() if f in late]
+        non_grad_functions = [f for f in self.functions.keys() if f not in late]
 
         # Pass 1: Forward functions that don't use grad()
         source += self._codegen_functions(non_grad_functions, device, forward_only=True)

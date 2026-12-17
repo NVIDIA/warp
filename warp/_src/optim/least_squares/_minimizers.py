@@ -1,0 +1,310 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The three minimizers: :class:`GaussNewton`, :class:`LevenbergMarquardt` and
+:class:`AugmentedLagrangian` (always with Levenberg-Marquardt inner solves).
+
+Constructing one validates the problem, generates and compiles the device code (cached per
+problem structure) and allocates the only memory the user does not own: per-problem solver
+state, options and results. A call (:meth:`solve`, or :attr:`minimize` inside a user kernel) only
+launches: nothing is allocated, copied or compiled per call.
+"""
+
+from __future__ import annotations
+
+import warp as wp
+
+from ._codegen import Generator
+from ._layout import Layout, build_layout, configuration_key
+from ._native import (
+    DEFAULT_OPTIONS,
+    OPTIONS_STRUCT,
+    Kind,
+    NativeConfig,
+    Result,
+    Start,
+    Storage,
+    cusolverdx_available,
+    register,
+    scratch_bytes,
+    solve_state_bytes,
+)
+from ._problem import Problem
+
+# Configuration key -> generated namespace (Args, evaluator functions, minimize, solve).
+_generated: dict = {}
+
+_SHARED_MEMORY_MARGIN = 1024  # bytes left for Warp's own per-block shared memory
+
+
+class Options:
+    """The options of one minimizer, in device memory. Setting a field uploads it, so CUDA graphs
+    captured earlier see the new value on replay. ``al.options.lm`` holds the inner LM options."""
+
+    def __init__(self, device_array: wp.array, host, path: tuple = ()):
+        object.__setattr__(self, "_device", device_array)
+        object.__setattr__(self, "_host", host)
+        object.__setattr__(self, "_path", path)
+
+    def _node(self):
+        node = self._host
+        for name in self._path:
+            node = getattr(node, name)
+        return node
+
+    def __getattr__(self, name):
+        value = getattr(self._node(), name)
+        if isinstance(value, wp._src.codegen.StructInstance):
+            return Options(self._device, self._host, (*self._path, name))
+        return value
+
+    def __setattr__(self, name, value):
+        node = self._node()
+        if not hasattr(node, name):
+            raise AttributeError(f"Options: no option {name!r}. Fix: see the {type(node).__name__} fields.")
+        setattr(node, name, value)
+        # Write the nested struct back into its parents, then upload the whole struct.
+        for depth in range(len(self._path), 0, -1):
+            parent = self._host
+            for part in self._path[: depth - 1]:
+                parent = getattr(parent, part)
+            setattr(parent, self._path[depth - 1], node)
+            node = parent
+        upload = wp.array([self._host], dtype=self._device.dtype, device=self._device.device)
+        wp.copy(self._device, upload)
+
+    def __repr__(self) -> str:
+        node = self._node()
+        fields = ", ".join(f"{k}={getattr(node, k)!r}" for k in node._cls.vars)
+        return f"Options({fields})"
+
+
+def _default_block_dim(layout: Layout) -> int:
+    """Lanes for the widest parallel step: the factor instances, or the n² entries of the normal
+    equations and the Cholesky updates (about 16 per lane). Rounded to 32, between 32 and 128."""
+    s = layout.sizes
+    work = max(s.factors + s.constraints, s.tangent * s.tangent // 16)
+    return max(32, min(128, (work + 31) // 32 * 32))
+
+
+class _Minimizer:
+    """Shared by the three minimizers; see :class:`LevenbergMarquardt` for the members."""
+
+    _kind: Kind
+
+    def __init__(
+        self,
+        problem: Problem,
+        *,
+        execution: str = "block",
+        block_dim: int | None = None,
+        jacobian_storage: str = "dense",
+        linear_solver: str = "cholesky",
+        **options,
+    ):
+        if not isinstance(problem, Problem):
+            raise TypeError(
+                f"{type(self).__name__}.__init__: expected an ls.Problem (got {type(problem).__name__}). "
+                "Fix: build the problem with ls.Problem() and add_factor()."
+            )
+        layout = build_layout(problem, self._kind)
+        if execution not in ("block", "thread"):
+            raise ValueError(
+                f"{type(self).__name__}.__init__: unknown execution (got {execution!r}, expected 'block' or 'thread'). "
+                "Fix: pass execution='block' (one problem per thread block) or 'thread' (one per thread)."
+            )
+        self.execution = execution
+        """``"block"``: one problem per thread block; ``"thread"``: one per thread (tiny problems)."""
+        if execution == "thread":
+            if block_dim not in (None, 1):
+                raise ValueError(
+                    f"{type(self).__name__}.__init__: block_dim does not apply to execution='thread' (got {block_dim}). "
+                    "Fix: leave block_dim out."
+                )
+            block_dim = 1
+        elif block_dim is None:
+            block_dim = _default_block_dim(layout)
+        if block_dim != 1 and (block_dim % 32 != 0 or not 32 <= block_dim <= 1024):
+            raise ValueError(
+                f"{type(self).__name__}.__init__: block_dim must be a multiple of 32 in [32, 1024] "
+                f"(got {block_dim}). Fix: pass e.g. block_dim=64."
+            )
+        self.storage = self._check_storage(jacobian_storage)
+        """How the normal equations are built (:class:`Storage`)."""
+        self.linear_solver = self._check_linear_solver(linear_solver, execution)
+        """``"cholesky"`` (built in) or ``"cusolverdx"``."""
+        if execution == "block":
+            self._check_shared_memory(layout, block_dim)
+
+        self.problem = problem
+        self.num_problems = layout.num_problems
+        self.block_dim = block_dim
+        """Threads per problem: pass it to ``wp.launch_tiled`` when calling :attr:`minimize` (1 for
+        ``execution="thread"``: launch one thread per problem with ``wp.launch``)."""
+        self.sizes = layout.sizes
+        """The compile-time sizes (tangent n, rows m, states, instances, constraint rows)."""
+
+        namespace = self._generate(layout, block_dim)
+        self.Args = namespace["Args"]
+        """The generated struct type: annotate a kernel parameter with it."""
+        self.minimize = namespace["minimize"]
+        """``minimize(args, problem, iteration_budget, start) -> ls.Result``: a collective device
+        function for the user's own kernels (launched with ``wp.launch_tiled`` and
+        :attr:`block_dim`)."""
+        self.source = namespace["__source__"]
+        """The generated Warp source (for reading and debugging)."""
+        self._solve_kernel = namespace["solve"]
+
+        device = layout.device
+        options_struct = OPTIONS_STRUCT[self._kind]
+        host = self._default_options(options_struct)
+        self._options_array = wp.array([host], dtype=options_struct, device=device)
+        self.options = Options(self._options_array, host)
+        """Run-time options in device memory (see :class:`Options`)."""
+        for name, value in options.items():
+            setattr(self.options, name, value)
+
+        self.result = wp.zeros(self.num_problems, dtype=Result, device=device)
+        """``wp.array(dtype=ls.Result)``: the outcome of the last call, per problem."""
+        self._solve_state = wp.zeros(
+            self.num_problems * solve_state_bytes(self._kind, layout.sizes), dtype=wp.uint8, device=device
+        )
+        self._no_mask = wp.empty(0, dtype=wp.int32, device=device)
+
+        self.args = self.Args()
+        """The ``Args`` instance bound to the problem's arrays: pass it to kernels calling
+        :attr:`minimize`."""
+        for name, array in layout.arrays.items():
+            setattr(self.args, name, array)
+        self.args.options = self._options_array
+        self.args.solve_state = self._solve_state
+        self.args.result = self.result
+        self.device = device
+
+    def solve(self, iteration_budget: int | None = None, start: Start = Start.AUTO, active=None, stream=None):
+        """Minimizes every problem: one kernel launch, no host synchronization.
+
+        Args:
+            iteration_budget: Most steps in this call (default: until the solve stops); resume
+                with ``start=ls.Start.CONTINUE``.
+            start: What to keep from the previous call (:class:`Start`).
+            active: Optional int32 array ``(N,)``: problems with 0 are left untouched.
+            stream: The stream to launch on (default: the device's current stream).
+        """
+        if active is None:
+            active = self._no_mask
+        elif not isinstance(active, wp.array) or active.dtype != wp.int32 or active.shape != (self.num_problems,):
+            raise TypeError(
+                f"{type(self).__name__}.solve: active must be an int32 array of shape ({self.num_problems},) "
+                f"(got {active!r}). Fix: pass one 0/1 entry per problem."
+            )
+        budget = 0x7FFFFFFF if iteration_budget is None else int(iteration_budget)
+        inputs = [self.args, active, int(start), budget]
+        if self.execution == "thread":
+            wp.launch(self._solve_kernel, dim=self.num_problems, inputs=inputs, device=self.device, stream=stream)
+        else:
+            wp.launch_tiled(
+                self._solve_kernel,
+                dim=[self.num_problems],
+                inputs=inputs,
+                block_dim=self.block_dim,
+                device=self.device,
+                stream=stream,
+            )
+
+    # -----------------------------------------------------------------------------------------
+
+    def _default_options(self, options_struct):
+        host = options_struct()
+        defaults = dict(DEFAULT_OPTIONS[self._kind])
+        if self._kind == Kind.AUGMENTED_LAGRANGIAN:
+            inner = OPTIONS_STRUCT[Kind.LEVENBERG_MARQUARDT]()
+            for name, value in DEFAULT_OPTIONS[Kind.LEVENBERG_MARQUARDT].items():
+                setattr(inner, name, value)
+            host.lm = inner
+        for name, value in defaults.items():
+            setattr(host, name, value)
+        return host
+
+    def _check_storage(self, storage: str) -> Storage:
+        choices = {"dense": Storage.DENSE, "accumulate": Storage.ACCUMULATE}
+        if storage not in choices:
+            raise ValueError(
+                f"{type(self).__name__}.__init__: unknown jacobian_storage (got {storage!r}, expected 'dense' or "
+                "'accumulate'). Fix: 'accumulate' builds H from each factor's block (no Jacobian stored); 'dense' "
+                "keeps the Jacobian and is bitwise reproducible."
+            )
+        return choices[storage]
+
+    def _check_linear_solver(self, solver: str, execution: str) -> str:
+        if solver not in ("cholesky", "cusolverdx"):
+            raise ValueError(
+                f"{type(self).__name__}.__init__: unknown linear_solver (got {solver!r}, expected 'cholesky' or "
+                "'cusolverdx'). Fix: pass one of them."
+            )
+        if solver == "cusolverdx" and execution != "block":
+            raise ValueError(
+                f"{type(self).__name__}.__init__: cuSolverDx works on thread blocks (got execution={execution!r}). "
+                "Fix: use execution='block', or linear_solver='cholesky'."
+            )
+        if solver == "cusolverdx" and not cusolverdx_available():
+            raise ValueError(
+                f"{type(self).__name__}.__init__: this Warp build has no MathDx (cuSolverDx). "
+                "Fix: use linear_solver='cholesky', or a Warp build with libmathdx."
+            )
+        return solver
+
+    def _check_shared_memory(self, layout: Layout, block_dim: int) -> None:
+        needed = scratch_bytes(self._kind, layout.sizes, self.storage, block_dim)
+        available = layout.device.max_shared_memory_per_block - _SHARED_MEMORY_MARGIN
+        if needed > available:
+            s = layout.sizes
+            raise ValueError(
+                f"{type(self).__name__}.__init__: scratch exceeds shared memory (got {needed:,} B for n={s.tangent}, "
+                f"m={s.rows + s.constraint_rows}, expected ≤ {available:,} B on {layout.device}). "
+                "Fix: jacobian_storage='accumulate', fewer unknowns or rows per problem, or a smaller block_dim."
+            )
+
+    def _generate(self, layout: Layout, block_dim: int) -> dict:
+        key = (*configuration_key(layout, self._kind, block_dim), int(self.storage), self.linear_solver)
+        namespace = _generated.get(key)
+        if namespace is None:
+            namespace = Generator(layout, self._kind, key, per_thread=block_dim == 1).generate()
+            functions = tuple(namespace[f] for f in ("load", "store", "plus", "linearize", "constrain", "bound"))
+            config = NativeConfig(self._kind, layout.sizes, self.storage, block_dim, self.linear_solver, functions)
+            register(namespace["Args"], config)
+            _generated[key] = namespace
+        return namespace
+
+
+class GaussNewton(_Minimizer):
+    """Gauss-Newton: ``(H + εI) δ = -g``; a step is taken iff the cost decreases.
+
+    Options: ``max_num_iterations``, ``state_tolerance``, ``cost_tolerance``, ``regularization``.
+    """
+
+    _kind = Kind.GAUSS_NEWTON
+
+
+class LevenbergMarquardt(_Minimizer):
+    """Levenberg-Marquardt: ``(H + λD) δ = -g``, with ``D = max(diag H, min_diagonal)``.
+
+    Args:
+        problem: The :class:`Problem` (no constraints).
+        block_dim: Threads per problem (default: from the problem's size).
+        **options: Initial option values (see :class:`Options`), e.g. ``max_num_iterations=20``.
+
+    Members: :meth:`solve`, :attr:`minimize`, :attr:`Args`, :attr:`args`, :attr:`options`,
+    :attr:`result`, :attr:`block_dim`.
+    """
+
+    _kind = Kind.LEVENBERG_MARQUARDT
+
+
+class AugmentedLagrangian(_Minimizer):
+    """Augmented Lagrangian for equality and inequality constraints, with Levenberg-Marquardt
+    inner solves. ``options.lm`` holds the inner options; the outer options are
+    ``max_outer_iterations``, ``constraint_tolerance``, ``initial_penalty``, ``penalty_growth``,
+    ``max_penalty`` and ``violation_decrease``. The iteration budget counts inner steps."""
+
+    _kind = Kind.AUGMENTED_LAGRANGIAN

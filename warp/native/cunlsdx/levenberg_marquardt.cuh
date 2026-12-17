@@ -1,0 +1,179 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+ * All rights reserved. SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @file levenberg_marquardt.cuh
+ * @brief Device-side Levenberg-Marquardt: minimizes one problem per thread group (Block<N> or
+ * Thread).
+ *
+ *   using Lm = cunlsdx::LevenbergMarquardt<MyEvaluator::Shape, cunlsdx::Block<64>>;
+ *
+ *   __global__ void solve(MyEvaluator evaluator, Lm::Options options, Lm::SolveState* states,
+ *                         cunlsdx::Result* results) {
+ *     extern __shared__ float4 scratch[];
+ *     Lm lm(scratch);
+ *     const int problem = blockIdx.x;
+ *     const cunlsdx::Result result = lm.minimize(evaluator, problem, options, states[problem]);
+ *     if (threadIdx.x == 0) results[problem] = result;
+ *   }
+ *   // solve<<<num_problems, Lm::block_dim, Lm::scratch_bytes>>>(...);
+ *
+ * Each step solves (H + λD) δ = -g with D = max(diag H, min_diagonal) and takes x ⊞ δ iff the
+ * gain ratio (actual / predicted reduction) reaches min_gain_ratio. Below float32 resolution of
+ * the cost, the step is judged by the gradient instead. λ grows on rejections (Nielsen: the k-th
+ * in a row multiplies it by damping_increase · 2^(k-1)) and shrinks after good steps.
+ */
+
+#pragma once
+
+#include "cunlsdx/config.cuh"
+#include "cunlsdx/detail/iteration.cuh"
+#include "cunlsdx/linear/block_cholesky.cuh"
+#include "cunlsdx/options.cuh"
+#include "cunlsdx/result.cuh"
+
+namespace cunlsdx {
+
+template <class Shape, class Exec = Block<64>, class Linear = linear::BlockCholesky>
+class LevenbergMarquardt {
+ public:
+  using Options = LevenbergMarquardtOptions;
+
+  /** @brief Per-problem state kept between calls, in global memory (one per problem). */
+  struct SolveState {
+    float damping;    ///< λ.
+    int started;      ///< 0 until the first call on this problem.
+    int iterations;   ///< Steps since the solve started.
+    int rejections;   ///< Steps rejected in a row.
+    int termination;  ///< Termination code; kNotDetermined while iterating.
+  };
+
+  /** @brief The threads solving one problem (Block<N>: N, Thread: 1). */
+  using Group = typename Exec::Group;
+  static constexpr int block_dim = Group::size;
+
+  /** @brief Bytes of scratch a call needs: shared memory for Block, per-thread for Thread. */
+  static constexpr int scratch_bytes = detail::Iteration<Shape, Group, Linear>::scratch_bytes;
+
+  /** @brief Binds the scratch memory and the linear solver (stateless ones need no argument). */
+  __device__ explicit LevenbergMarquardt(void* scratch, Linear linear = Linear{})
+      : iteration_(scratch, linear) {}
+
+  /**
+   * @brief Minimizes one problem. Collective: every thread of the group calls it with the same
+   * arguments.
+   *
+   * @param evaluator The problem structure (evaluator.cuh) with Evaluator::Shape == Shape.
+   * @param problem Index of the problem, passed through to the evaluator.
+   * @param options Run-time options.
+   * @param state This problem's SolveState; read at the start, written at the end (by thread 0).
+   * @param start What to keep from the previous call (Start).
+   * @param iteration_budget Most steps this call takes; the solve continues on a later call with
+   *        Start::kContinue.
+   * @return Termination, iterations and costs of this problem after the call.
+   */
+  template <class Evaluator>
+  __device__ Result minimize(const Evaluator& evaluator, int problem, const Options& options,
+                             SolveState& state, Start start = Start::kAuto,
+                             int iteration_budget = kUnlimitedBudget) {
+    detail::CheckEvaluatorShape<Shape, Evaluator>();
+    SolveState s = state;
+    Group::Sync();  // every thread has read the state before thread 0 may write it back
+    Restart(s, start, options);
+
+    float cost = iteration_.Begin(evaluator, problem);
+    const float initial_cost = cost;
+    if (s.termination == kNotDetermined && !isfinite(cost)) {
+      s.termination = kNonFiniteCost;
+    } else if (s.termination == kNotDetermined && cost < options.cost_tolerance) {
+      s.termination = kCostTolerance;
+    }
+    for (int step = 0; step < iteration_budget && s.termination == kNotDetermined; ++step) {
+      cost = Step(evaluator, problem, options, cost, s);
+    }
+
+    iteration_.End(evaluator, problem);
+    if (Group::Lane() == 0) {
+      state = s;
+    }
+    return {s.termination, s.iterations, 0, initial_cost, cost, 0.f};
+  }
+
+  /** @brief The states after minimize, in scratch memory (storage floats of all states). */
+  __device__ const float* states() const { return iteration_.states(); }
+
+ private:
+  /** @brief Applies `start`: a fresh solve resets λ, a warm one keeps it, both reset counters. */
+  static __device__ void Restart(SolveState& s, Start start, const Options& options) {
+    if (start == Start::kAuto) {
+      start = s.started ? Start::kWarm : Start::kFresh;
+    }
+    if (start == Start::kFresh || !s.started) {
+      s.damping = options.initial_damping;
+    }
+    if (start != Start::kContinue || !s.started) {
+      s.iterations = 0;
+      s.rejections = 0;
+      s.termination = kNotDetermined;
+    }
+    s.started = 1;
+  }
+
+  /** @brief One step: solve, judge, take or reject, adapt λ, check termination. */
+  template <class Evaluator>
+  __device__ float Step(const Evaluator& evaluator, int problem, const Options& options, float cost,
+                        SolveState& s) {
+    const float damping = s.damping;
+    const detail::StepMeasurements m = iteration_.Try(
+        evaluator, problem, cost,
+        [&](int, float diagonal) { return damping * fmaxf(diagonal, options.min_diagonal); });
+
+    // Take the step iff its gain ratio is good enough (by the gradient below cost resolution).
+    float gain_ratio = 0.f;
+    bool accept = false;
+    if (m.finite()) {
+      gain_ratio = m.below_cost_resolution() ? (m.decreased() ? 1.f : 0.f)
+                                             : m.cost_reduction / m.predicted_reduction;
+      accept = gain_ratio >= options.min_gain_ratio;
+    }
+    s.iterations += 1;
+    if (accept) {
+      iteration_.Accept();
+      cost = m.new_cost;
+      s.rejections = 0;
+    } else {
+      s.rejections += 1;
+    }
+
+    // λ: Nielsen escalation on rejections, decrease after good steps.
+    float next = s.damping;
+    if (!accept) {
+      next = fmaxf(next, options.min_damping) * options.damping_increase *
+             ldexpf(1.f, min(s.rejections - 1, 30));
+    } else if (gain_ratio > options.good_gain_ratio) {
+      next *= options.damping_decrease;
+    }
+    s.damping = fminf(fmaxf(next, options.min_damping), options.max_damping);
+
+    // Termination, in order: converged, too many rejections, out of iterations.
+    if (m.finite() && accept && m.new_cost < options.cost_tolerance) {
+      s.termination = kCostTolerance;
+    } else if (m.finite() && m.step_norm_squared < options.state_tolerance) {
+      s.termination = kStateTolerance;
+    } else if (m.finite() &&
+               m.predicted_reduction < options.relative_reduction_tolerance * m.cost) {
+      s.termination = kRelativeReductionTolerance;
+    } else if (!accept && s.rejections >= options.max_consecutive_rejected_steps) {
+      s.termination = m.finite() ? kMaxRejectedSteps : kNonFiniteStep;
+    } else if (s.iterations >= options.max_num_iterations) {
+      s.termination = kMaxIterations;
+    }
+    return cost;
+  }
+
+  detail::Iteration<Shape, Group, Linear> iteration_;
+};
+
+}  // namespace cunlsdx

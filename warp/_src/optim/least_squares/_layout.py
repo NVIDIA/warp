@@ -1,0 +1,332 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""From a :class:`Problem` to its layout: state groups and their offsets, how every factor input
+is read, the row and instance ranges, the compile-time sizes, and the configuration key that
+decides when compiled code can be reused.
+
+The layout holds no code; :mod:`._codegen` turns it into Warp functions.
+"""
+
+from __future__ import annotations
+
+import typing
+from dataclasses import dataclass, field
+
+import warp as wp
+from warp._src import types as wp_types
+
+from ._native import Kind, Sizes
+from ._problem import Autodiff, IndexedData, IndexedStates, Numeric, Problem, States, Term
+
+
+@dataclass
+class StateGroup:
+    """One States object: its slots in the problem's state vector."""
+
+    states: States
+    name: str  # Args field of the array
+    first_slot: int  # global slot index of its slot 0
+    ambient_offset: int  # offset of its slot 0 in x (storage floats)
+    tangent_offset: int  # offset of its slot 0 in δ (tangent coordinates)
+
+    @property
+    def slots(self) -> int:
+        return self.states.slots
+
+    @property
+    def manifold(self):
+        return self.states.manifold
+
+
+@dataclass
+class Binding:
+    """How one input of a term is read for instance k of problem p."""
+
+    kind: str  # "state", "data" or "constant"
+    value_type: typing.Any  # the Warp type passed to the residual
+    group: StateGroup | None = None  # state inputs
+    array_name: str | None = None  # data inputs: Args field
+    array: wp.array | None = None
+    index_name: str | None = None  # indexed inputs: Args field of the index array
+    per_problem: bool = False  # data: leading dimension N (else 1)
+    per_instance: bool = False  # reads [.., k] (or through the index)
+    constant_name: str | None = None
+    constant: typing.Any = None
+
+
+@dataclass
+class TermLayout:
+    """One factor or constraint with its bindings, instances and rows."""
+
+    term: Term
+    name: str
+    bindings: list[Binding]
+    count: int  # instances per problem (K)
+    first_item: int  # global index of instance 0 among factors (or among constraints)
+    first_row: int  # row of instance 0 (objective rows, or rows of the constraint block)
+    active_name: str | None = None
+    active_per_problem: bool = False
+
+    @property
+    def block_columns(self) -> int:
+        """Jacobian columns of one instance: Σ tangent of its state inputs."""
+        return sum(b.group.manifold.tangent for b in self.bindings if b.kind == "state")
+
+
+@dataclass
+class Layout:
+    groups: list[StateGroup]
+    factors: list[TermLayout]
+    constraints: list[TermLayout]
+    sizes: Sizes
+    num_problems: int
+    arrays: dict = field(default_factory=dict)  # Args field -> wp.array
+    constants: dict = field(default_factory=dict)  # name -> constant value
+
+    @property
+    def device(self):
+        return self.groups[0].states.array.device
+
+
+def _is_constant(value) -> bool:
+    return isinstance(value, (int, float)) or wp_types.is_value(type(value)) or wp_types.type_is_vector(type(value))
+
+
+def _constant_type(value):
+    if isinstance(value, (int, float)):
+        return wp.float32
+    return type(value)
+
+
+def build_layout(problem: Problem, kind: Kind) -> Layout:
+    """Analyses the problem. Raises with a fix on any inconsistency."""
+    if not problem.terms:
+        raise ValueError("Problem: no factors were added. Fix: call problem.add_factor(...).")
+    if kind != Kind.AUGMENTED_LAGRANGIAN and problem.constraints:
+        raise ValueError(
+            f"{kind.name.title().replace('_', '')}.__init__: the problem has constraints "
+            f"(got {len(problem.constraints)} constraint terms, expected 0). Fix: use ls.AugmentedLagrangian(problem)."
+        )
+    if kind == Kind.AUGMENTED_LAGRANGIAN and not problem.constraints:
+        raise ValueError(
+            "AugmentedLagrangian.__init__: the problem has no constraints. Fix: use ls.LevenbergMarquardt(problem)."
+        )
+
+    layout = Layout([], [], [], None, 0)
+    groups: dict[int, StateGroup] = {}
+
+    def group_of(states: States) -> StateGroup:
+        if id(states) not in groups:
+            first_slot = sum(g.slots for g in layout.groups)
+            ambient = sum(g.slots * g.manifold.ambient for g in layout.groups)
+            tangent = sum(g.slots * g.manifold.tangent for g in layout.groups)
+            group = StateGroup(states, f"st{len(layout.groups)}", first_slot, ambient, tangent)
+            groups[id(states)] = group
+            layout.groups.append(group)
+            layout.arrays[group.name] = states.array
+        return groups[id(states)]
+
+    # States first: their N is the batch size.
+    for term in problem.terms:
+        for item in term.inputs:
+            if isinstance(item, (States, IndexedStates)):
+                group_of(item if isinstance(item, States) else item.states)
+    if not layout.groups:
+        raise ValueError("Problem: no input of any factor is ls.States. Fix: wrap the unknowns with ls.States(array).")
+    n = layout.groups[0].states.num_problems
+    for g in layout.groups:
+        if g.states.num_problems != n:
+            raise ValueError(
+                f"Problem: states disagree on the number of problems (got {g.states.num_problems}, expected {n}). "
+                "Fix: give every States array the same leading dimension."
+            )
+        if g.states.array.device != layout.device:
+            raise ValueError("Problem: all arrays must be on one device. Fix: allocate them on the same CUDA device.")
+    layout.num_problems = n
+
+    objective_rows = 0
+    constraint_rows = 0
+    factor_items = 0
+    constraint_items = 0
+    for t, term in enumerate(problem.factors + problem.constraints):
+        name = f"t{t}"
+        bindings, count = _bind_inputs(term, name, layout, group_of)
+        is_factor = term.kind == "factor"
+        first_row = objective_rows if is_factor else constraint_rows
+        first_item = factor_items if is_factor else constraint_items
+        entry = TermLayout(term, name, bindings, count, first_item, first_row)
+        _bind_active(term, entry, layout)
+        if is_factor:
+            objective_rows += count * term.rows
+            factor_items += count
+            layout.factors.append(entry)
+        else:
+            constraint_rows += count * term.rows
+            constraint_items += count
+            layout.constraints.append(entry)
+
+    equality_rows = sum(c.count * c.term.rows for c in layout.constraints if c.term.kind == "equality")
+    for g in layout.groups:
+        for bound, which in ((g.states.lower, "lo"), (g.states.upper, "hi")):
+            if isinstance(bound, wp.array):
+                layout.arrays[f"{which}{g.name}"] = bound
+    layout.sizes = Sizes(
+        tangent=sum(g.slots * g.manifold.tangent for g in layout.groups),
+        ambient=sum(g.slots * g.manifold.ambient for g in layout.groups),
+        rows=max(objective_rows, 1),
+        states=sum(g.slots for g in layout.groups),
+        factors=max(factor_items, 1),
+        equality_rows=equality_rows,
+        inequality_rows=constraint_rows - equality_rows,
+        constraints=constraint_items,
+        bounded=any(g.states.bounded for g in layout.groups),
+        max_rows=max(t.term.rows for t in layout.factors + layout.constraints),
+        max_columns=max(max(t.block_columns, 1) for t in layout.factors + layout.constraints),
+    )
+    return layout
+
+
+def _bind_inputs(term: Term, name: str, layout: Layout, group_of) -> tuple[list[Binding], int]:
+    """One Binding per input, and the instance count K all multi-valued inputs agree on."""
+    params = list(term.fn.input_types.items())
+    bindings = []
+    counts = set()
+    for j, item in enumerate(term.inputs):
+        where = f"Problem.add_{'factor' if term.kind == 'factor' else 'constraint'}: input {j} of {term.fn.key}"
+        if isinstance(item, (States, IndexedStates)):
+            states = item if isinstance(item, States) else item.states
+            binding = Binding("state", states.manifold.storage, group=group_of(states))
+            if isinstance(item, IndexedStates):
+                _check_index(item.index, layout.num_problems or states.num_problems, where)
+                binding.index_name = f"{name}_i{j}"
+                binding.per_instance = True
+                layout.arrays[binding.index_name] = item.index
+                counts.add(item.index.shape[1])
+            elif states.slots > 1:
+                binding.per_instance = True
+                counts.add(states.slots)
+        elif isinstance(item, (wp.array, IndexedData)):
+            array = item if isinstance(item, wp.array) else item.array
+            leading = array.shape[0]
+            if leading not in (1, layout.num_problems):
+                raise ValueError(
+                    f"{where} has leading dimension {leading} but the states have {layout.num_problems} problems "
+                    f"(got {leading}, expected {layout.num_problems} or 1). Fix: allocate one row per problem, or "
+                    "reshape((1, -1)) to share it."
+                )
+            binding = Binding("data", array.dtype, array_name=f"{name}_d{j}", array=array)
+            binding.per_problem = leading == layout.num_problems and layout.num_problems > 1
+            layout.arrays[binding.array_name] = array
+            if isinstance(item, IndexedData):
+                _check_index(item.index, layout.num_problems, where)
+                binding.index_name = f"{name}_i{j}"
+                binding.per_instance = True
+                layout.arrays[binding.index_name] = item.index
+                counts.add(item.index.shape[1])
+            elif array.ndim == 2:
+                binding.per_instance = True
+                counts.add(array.shape[1])
+        elif _is_constant(item):
+            binding = Binding("constant", _constant_type(item), constant_name=f"{name}_c{j}", constant=item)
+            layout.constants[binding.constant_name] = wp.float32(item) if isinstance(item, (int, float)) else item
+        else:
+            raise TypeError(
+                f"{where} is not a States, an array or a constant (got {type(item).__name__}). "
+                "Fix: pass ls.States(...), a wp.array, or a number / Warp value."
+            )
+        expected = params[j][1]
+        if not wp_types.types_equal(binding.value_type, expected):
+            raise TypeError(
+                f"{where} has type {wp_types.type_repr(binding.value_type)} but the parameter "
+                f"'{params[j][0]}' expects {wp_types.type_repr(expected)}. Fix: pass a matching input."
+            )
+        bindings.append(binding)
+    if len(counts) > 1:
+        raise ValueError(
+            f"Problem: the inputs of {term.fn.key} disagree on the instance count (got {sorted(counts)}, "
+            "expected one K). Fix: pass arrays with the same second dimension, or index arrays of one length."
+        )
+    return bindings, counts.pop() if counts else 1
+
+
+def _check_index(index: wp.array, num_problems: int, where: str) -> None:
+    if index.shape[0] != 1:
+        raise ValueError(
+            f"{where}: index array has one row per problem (got shape {index.shape}, expected (1, K)). "
+            "Fix: per-problem connectivity is not supported in v1; share one structure across the batch, and use "
+            "active= for per-problem differences."
+        )
+
+
+def _bind_active(term: Term, entry: TermLayout, layout: Layout) -> None:
+    active = term.active
+    if active is None:
+        return
+    if not isinstance(active, wp.array) or active.dtype not in (wp.int32, wp.bool):
+        raise TypeError(
+            f"Problem: active= must be an int32 or bool wp.array shaped (N, K) or (1, K) (got {active!r}). "
+            "Fix: pass a mask array."
+        )
+    rows = active.shape[0]
+    columns = active.shape[1] if active.ndim == 2 else 1
+    if rows not in (1, layout.num_problems) or columns != entry.count:
+        raise ValueError(
+            f"Problem: active= of {term.fn.key} has shape {active.shape} (expected ({layout.num_problems} or 1, "
+            f"{entry.count})). Fix: one entry per instance."
+        )
+    entry.active_name = f"{entry.name}_a"
+    entry.active_per_problem = rows == layout.num_problems and layout.num_problems > 1
+    layout.arrays[entry.active_name] = active
+
+
+def configuration_key(layout: Layout, kind: Kind, block_dim: int) -> tuple:
+    """Everything that shapes the generated code, and nothing else: no array identities, no N, no
+    index values. Two problems with equal keys share their compiled code."""
+    groups = tuple(
+        (
+            id(g.manifold),
+            wp_types.type_repr(g.states.array.dtype),
+            g.states.array.ndim,
+            g.slots,
+            g.states.flat,
+            _bound_key(g.states.lower, layout),
+            _bound_key(g.states.upper, layout),
+        )
+        for g in layout.groups
+    )
+    terms = tuple(
+        (
+            id(t.term.fn),
+            t.term.kind,
+            t.term.loss,
+            t.term.weight,
+            id(t.term.jacobian) if not isinstance(t.term.jacobian, (Autodiff, Numeric)) else t.term.jacobian,
+            t.count,
+            t.active_name is not None,
+            t.active_per_problem,
+            tuple(
+                (
+                    b.kind,
+                    wp_types.type_repr(b.value_type),
+                    b.group.name if b.group else None,
+                    b.index_name is not None,
+                    b.per_problem,
+                    b.per_instance,
+                    b.array.ndim if b.array is not None else None,
+                    repr(b.constant) if b.kind == "constant" else None,
+                )
+                for b in t.bindings
+            ),
+        )
+        for t in layout.factors + layout.constraints
+    )
+    return (int(kind), block_dim, groups, terms, layout.num_problems > 1)
+
+
+def _bound_key(bound, layout: Layout):
+    if bound is None:
+        return None
+    if isinstance(bound, wp.array):
+        return ("array", bound.ndim, bound.shape[0] == layout.num_problems and layout.num_problems > 1)
+    return ("constant", repr(bound))
