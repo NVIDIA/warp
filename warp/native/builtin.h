@@ -1722,7 +1722,9 @@ template <typename T> struct atan_scale_traits {
     static constexpr bool needs_range_check = true;
     static inline CUDA_CALLABLE Compute d_min() { return Compute(0x1p-120f); }
     static inline CUDA_CALLABLE Compute d_max() { return Compute(0x1p+120f); }
-    static inline CUDA_CALLABLE Compute small_adj_thresh() { return Compute(0x1p-22f); }
+    static inline CUDA_CALLABLE Compute small_scale() { return Compute(0x1p+64f); }
+    static inline CUDA_CALLABLE Compute small_adj_thresh() { return Compute(0x1p-60f); }
+    static inline CUDA_CALLABLE Compute large_adj_thresh() { return Compute(0x1p+60f); }
 };
 
 template <> struct atan_scale_traits<float16> {
@@ -1731,7 +1733,9 @@ template <> struct atan_scale_traits<float16> {
     static constexpr bool needs_range_check = false;
     static inline CUDA_CALLABLE Compute d_min() { return 0.0f; }
     static inline CUDA_CALLABLE Compute d_max() { return 0.0f; }
+    static inline CUDA_CALLABLE Compute small_scale() { return 1.0f; }
     static inline CUDA_CALLABLE Compute small_adj_thresh() { return 0.0f; }
+    static inline CUDA_CALLABLE Compute large_adj_thresh() { return 0.0f; }
 };
 
 template <> struct atan_scale_traits<float64> {
@@ -1739,7 +1743,9 @@ template <> struct atan_scale_traits<float64> {
     static constexpr bool needs_range_check = true;
     static inline CUDA_CALLABLE Compute d_min() { return 0x1p-1000; }
     static inline CUDA_CALLABLE Compute d_max() { return 0x1p+1000; }
-    static inline CUDA_CALLABLE Compute small_adj_thresh() { return 0x1p-60; }
+    static inline CUDA_CALLABLE Compute small_scale() { return 0x1p+512; }
+    static inline CUDA_CALLABLE Compute small_adj_thresh() { return 0x1p-500; }
+    static inline CUDA_CALLABLE Compute large_adj_thresh() { return 0x1p+500; }
 };
 
 template <typename T> inline CUDA_CALLABLE void adj_atan_impl(T x, T& adj_x, T adj_ret)
@@ -1808,24 +1814,39 @@ template <typename T> inline CUDA_CALLABLE void adj_atan2_impl(T y, T x, T& adj_
                 dy = -(wx * dx) / wy;
             }
         } else {
+            // Scale tiny/subnormal inputs into normal range by an exact power of two before
+            // multiplying by q so subnormal products like wx * q do not lose significand bits.
+            Compute s = Traits::small_scale();
             if (abs(wx) >= abs(wy)) {
                 Compute r = wy / wx;
                 Compute q = Compute(1) + r * r;
-                Compute xq = wx * q;
-                dy = wr / xq;
-                if (abs(wr) < Traits::small_adj_thresh())
-                    dx = -r * dy;
-                else
-                    dx = -(r * wr) / xq;
+                Compute xq_s = (wx * s) * q;
+                if (abs(wr) < Traits::large_adj_thresh()) {
+                    Compute wr_s = wr * s;
+                    dy = wr_s / xq_s;
+                    if (abs(wr) < Traits::small_adj_thresh())
+                        dx = -r * dy;
+                    else
+                        dx = -(r * wr_s) / xq_s;
+                } else {
+                    dy = (wr / xq_s) * s;
+                    dx = -((r * wr) / xq_s) * s;
+                }
             } else {
                 Compute r = wx / wy;
                 Compute q = Compute(1) + r * r;
-                Compute yq = wy * q;
-                dx = -wr / yq;
-                if (abs(wr) < Traits::small_adj_thresh())
-                    dy = -r * dx;
-                else
-                    dy = (r * wr) / yq;
+                Compute yq_s = (wy * s) * q;
+                if (abs(wr) < Traits::large_adj_thresh()) {
+                    Compute wr_s = wr * s;
+                    dx = -wr_s / yq_s;
+                    if (abs(wr) < Traits::small_adj_thresh())
+                        dy = -r * dx;
+                    else
+                        dy = (r * wr_s) / yq_s;
+                } else {
+                    dx = -(wr / yq_s) * s;
+                    dy = ((r * wr) / yq_s) * s;
+                }
             }
         }
         adj_x += T(dx);

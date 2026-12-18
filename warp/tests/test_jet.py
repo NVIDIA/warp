@@ -1414,6 +1414,45 @@ def atan_extreme_adjoints_f32_kernel(
     out_atan2[i] = wp.atan2(y[i], x[i])
 
 
+@wp.kernel(enable_backward=False)
+def atan2_zero_cross_overflow_f32_kernel(
+    xs: wp.array[wp.float32],
+    ys: wp.array[wp.float32],
+    gxs: wp.array[wp.vec2],
+    gys: wp.array[wp.vec2],
+    out_grad: wp.array[wp.vec2],
+    out_hess: wp.array[wp.mat22],
+):
+    i = wp.tid()
+    x = J2_2ND.scalar(xs[i], gxs[i], wp.mat22())
+    y = J2_2ND.scalar(ys[i], gys[i], wp.mat22())
+    r = wp.atan2(y, x)
+    out_grad[i] = r.grad
+    out_hess[i] = r.hess
+
+
+@wp.kernel
+def atan_reverse_over_jet_f32_kernel(
+    scales: wp.array[wp.float32],
+    t_atan: wp.array[wp.float32],
+    t_atan2: wp.array[wp.float32],
+    t_mixed: wp.array[wp.float32],
+    out_atan_g: wp.array[wp.float32],
+    out_atan2_g: wp.array[wp.float32],
+    out_mixed_g: wp.array[wp.float32],
+):
+    i = wp.tid()
+    s = scales[i]
+    ta = J2.variable(t_atan[i], 0)
+    out_atan_g[i] = wp.atan(s * (wp.float32(1.0) + ta)).grad[0]
+
+    tb = J2.variable(t_atan2[i], 0)
+    out_atan2_g[i] = wp.atan2(J2.constant(s), s * (wp.float32(1.0) + tb)).grad[0]
+
+    tm = J2.variable(t_mixed[i], 0)
+    out_mixed_g[i] = wp.atan2(J2.constant(wp.float32(1.0)), s * (wp.float32(1.0) + tm)).grad[0]
+
+
 @wp.kernel
 def atan_extreme_adjoints_f64_kernel(
     y: wp.array[wp.float64],
@@ -1514,42 +1553,118 @@ def test_atan_atan2_extreme_scales(test, device):
     np.testing.assert_allclose(res_64[:, 2], -0.5, rtol=1.0e-12)
     np.testing.assert_allclose(res_64[:, 3], 0.5, rtol=1.0e-12)
 
-    # Native reverse-mode adjoints in float32 and float64 must agree at extreme scales.
-    y32 = wp.array([1.0e20, 1.0e-30, 2.0**-120], dtype=wp.float32, device=device, requires_grad=True)
-    x32 = wp.array([1.0e20, 1.0e-30, 2.0**65], dtype=wp.float32, device=device, requires_grad=True)
-    o_atan32 = wp.zeros(3, dtype=wp.float32, device=device, requires_grad=True)
-    o_atan2_32 = wp.zeros(3, dtype=wp.float32, device=device, requires_grad=True)
+    # Constant-angle (g_theta == 0, g_rho == inf) and purely tangential (g_rho == 0, g_theta == inf)
+    # paths must keep zero Hessian entries instead of producing 0 * inf = NaN.
+    tiny = np.float32(2.0**-140)
+    mid = np.float32(2.0**-60)
+    big_g = np.float32(2.0**70)
+    z_xs = wp.array([tiny, tiny, mid], dtype=wp.float32, device=device)
+    z_ys = wp.array([tiny, tiny, mid], dtype=wp.float32, device=device)
+    z_gxs = wp.array([[1.0, 1.0], [1.0, 0.0], [big_g, 0.0]], dtype=wp.vec2, device=device)
+    z_gys = wp.array([[1.0, 1.0], [-1.0, 0.0], [big_g, 0.0]], dtype=wp.vec2, device=device)
+    z_grad = wp.zeros(3, dtype=wp.vec2, device=device)
+    z_hess = wp.zeros(3, dtype=wp.mat22, device=device)
+    wp.launch(
+        atan2_zero_cross_overflow_f32_kernel,
+        dim=3,
+        inputs=[z_xs, z_ys, z_gxs, z_gys],
+        outputs=[z_grad, z_hess],
+        device=device,
+    )
+    np.testing.assert_array_equal(z_grad.numpy()[0], np.zeros(2, dtype=np.float32))
+    np.testing.assert_array_equal(z_grad.numpy()[2], np.zeros(2, dtype=np.float32))
+    np.testing.assert_array_equal(z_hess.numpy(), np.zeros((3, 2, 2), dtype=np.float32))
+
+    # Reverse-mode differentiation through first-order jets must preserve second derivatives at extreme scales.
+    rev_scales = np.array([1.0e10, 1.0e20, 1.0e-15, 1.0e-25], dtype=np.float32)
+    n_rev = len(rev_scales)
+    rev_s_wp = wp.array(rev_scales, dtype=wp.float32, device=device)
+    t_atan = wp.zeros(n_rev, dtype=wp.float32, device=device, requires_grad=True)
+    t_atan2 = wp.zeros(n_rev, dtype=wp.float32, device=device, requires_grad=True)
+    t_mixed = wp.zeros(n_rev, dtype=wp.float32, device=device, requires_grad=True)
+    o_rev_atan = wp.zeros(n_rev, dtype=wp.float32, device=device, requires_grad=True)
+    o_rev_atan2 = wp.zeros(n_rev, dtype=wp.float32, device=device, requires_grad=True)
+    o_rev_mixed = wp.zeros(n_rev, dtype=wp.float32, device=device, requires_grad=True)
+    tape_rev = wp.Tape()
+    with tape_rev:
+        wp.launch(
+            atan_reverse_over_jet_f32_kernel,
+            dim=n_rev,
+            inputs=[rev_s_wp, t_atan, t_atan2, t_mixed],
+            outputs=[o_rev_atan, o_rev_atan2, o_rev_mixed],
+            device=device,
+        )
+    tape_rev.backward(
+        grads={
+            o_rev_atan: wp.array([1.0, 1.0, 0.0, 0.0], dtype=wp.float32, device=device),
+            o_rev_atan2: wp.ones(n_rev, dtype=wp.float32, device=device),
+            o_rev_mixed: wp.array([1.0, 1.0, 0.0, 0.0], dtype=wp.float32, device=device),
+        }
+    )
+    np.testing.assert_allclose(o_rev_atan.numpy()[:2], [1.0e-10, 1.0e-20], rtol=1.0e-5)
+    np.testing.assert_allclose(t_atan.grad.numpy()[:2], [-2.0e-10, -2.0e-20], rtol=1.0e-5)
+    np.testing.assert_allclose(o_rev_atan2.numpy(), np.full(n_rev, -0.5, dtype=np.float32), rtol=1.0e-5)
+    np.testing.assert_allclose(t_atan2.grad.numpy(), np.full(n_rev, 0.5, dtype=np.float32), rtol=1.0e-5)
+    np.testing.assert_allclose(o_rev_mixed.numpy()[:2], [-1.0e-10, -1.0e-20], rtol=1.0e-5)
+    np.testing.assert_allclose(t_mixed.grad.numpy()[:2], [2.0e-10, 2.0e-20], rtol=1.0e-5)
+
+    # Native reverse-mode adjoints in float32 and float64 must agree at extreme scales,
+    # including subnormal inputs and large incoming adjoints near the overflow boundary.
+    u32 = np.float32(2.0**-149)
+    y32 = wp.array(
+        [1.0e20, 1.0e-30, 2.0**-120, u32, np.float32(2.0) * u32, 2.0**-100, u32],
+        dtype=wp.float32,
+        device=device,
+        requires_grad=True,
+    )
+    x32 = wp.array(
+        [1.0e20, 1.0e-30, 2.0**65, np.float32(2.0) * u32, u32, 2.0**-100, 2.0**-61],
+        dtype=wp.float32,
+        device=device,
+        requires_grad=True,
+    )
+    o_atan32 = wp.zeros(7, dtype=wp.float32, device=device, requires_grad=True)
+    o_atan2_32 = wp.zeros(7, dtype=wp.float32, device=device, requires_grad=True)
     tape = wp.Tape()
     with tape:
         wp.launch(
-            atan_extreme_adjoints_f32_kernel, dim=3, inputs=[y32, x32], outputs=[o_atan32, o_atan2_32], device=device
+            atan_extreme_adjoints_f32_kernel, dim=7, inputs=[y32, x32], outputs=[o_atan32, o_atan2_32], device=device
         )
     tape.backward(
         grads={
-            o_atan32: wp.array([1.0e20, 0.0, 0.0], dtype=wp.float32, device=device),
-            o_atan2_32: wp.array([1.0, 1.0e-30, 2.0**127], dtype=wp.float32, device=device),
+            o_atan32: wp.array([1.0e20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=wp.float32, device=device),
+            o_atan2_32: wp.array([1.0, 1.0e-30, 2.0**127, u32, u32, 2.0**28, 2.0**65], dtype=wp.float32, device=device),
         }
     )
-    np.testing.assert_allclose(x32.grad.numpy(), [1.0e-20 - 5.0e-21, -0.5, -(2.0**-123)], rtol=1.0e-5)
-    np.testing.assert_allclose(y32.grad.numpy(), [5.0e-21, 0.5, 2.0**62], rtol=1.0e-5)
+    np.testing.assert_allclose(
+        x32.grad.numpy(),
+        [1.0e-20 - 5.0e-21, -0.5, -(2.0**-123), -0.2, -0.4, -(2.0**127), -(2.0**38)],
+        rtol=1.0e-5,
+    )
+    np.testing.assert_allclose(
+        y32.grad.numpy(),
+        [5.0e-21, 0.5, 2.0**62, 0.4, 0.2, 2.0**127, 2.0**126],
+        rtol=1.0e-5,
+    )
 
-    y64 = wp.array([1.0e200, 1.0e-200], dtype=wp.float64, device=device, requires_grad=True)
-    x64 = wp.array([1.0e200, 1.0e-200], dtype=wp.float64, device=device, requires_grad=True)
-    o_atan64 = wp.zeros(2, dtype=wp.float64, device=device, requires_grad=True)
-    o_atan2_64 = wp.zeros(2, dtype=wp.float64, device=device, requires_grad=True)
+    u64 = np.float64(2.0**-1074)
+    y64 = wp.array([1.0e200, 1.0e-200, u64, 2.0**-700], dtype=wp.float64, device=device, requires_grad=True)
+    x64 = wp.array([1.0e200, 1.0e-200, 2.0 * u64, 2.0**-700], dtype=wp.float64, device=device, requires_grad=True)
+    o_atan64 = wp.zeros(4, dtype=wp.float64, device=device, requires_grad=True)
+    o_atan2_64 = wp.zeros(4, dtype=wp.float64, device=device, requires_grad=True)
     tape64 = wp.Tape()
     with tape64:
         wp.launch(
-            atan_extreme_adjoints_f64_kernel, dim=2, inputs=[y64, x64], outputs=[o_atan64, o_atan2_64], device=device
+            atan_extreme_adjoints_f64_kernel, dim=4, inputs=[y64, x64], outputs=[o_atan64, o_atan2_64], device=device
         )
     tape64.backward(
         grads={
-            o_atan64: wp.array([1.0e200, 0.0], dtype=wp.float64, device=device),
-            o_atan2_64: wp.array([1.0e200, 1.0e-200], dtype=wp.float64, device=device),
+            o_atan64: wp.array([1.0e200, 0.0, 0.0, 0.0], dtype=wp.float64, device=device),
+            o_atan2_64: wp.array([1.0e200, 1.0e-200, u64, 2.0**324], dtype=wp.float64, device=device),
         }
     )
-    np.testing.assert_allclose(x64.grad.numpy(), [-0.5, -0.5], rtol=1.0e-12)
-    np.testing.assert_allclose(y64.grad.numpy(), [0.5, 0.5], rtol=1.0e-12)
+    np.testing.assert_allclose(x64.grad.numpy(), [-0.5, -0.5, -0.2, -(2.0**1023)], rtol=1.0e-12)
+    np.testing.assert_allclose(y64.grad.numpy(), [0.5, 0.5, 0.4, 2.0**1023], rtol=1.0e-12)
 
 
 devices = get_test_devices()

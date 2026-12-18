@@ -638,7 +638,10 @@ def _make_jet_space(width: int, dtype):
         d = Compute(1.0) + w * w
         if wp.static(needs_atan_scale):
             if d > atan_d_max:
-                return JetScalar(val, Grad((ComputeGrad(x.grad) / w) / w))
+                # Form the scalar reciprocal so reverse-mode through a first-order jet uses
+                # scalar adj_div (ret / w) rather than vector adj_div, which squares w.
+                inv_w = Compute(1.0) / w
+                return JetScalar(val, Grad((ComputeGrad(x.grad) * inv_w) * inv_w))
         return _lift1_wide(val, Compute(1.0) / d, x)
 
     @wp.func
@@ -672,9 +675,11 @@ def _make_jet_space(width: int, dtype):
             ax = wp.abs(wx)
             ay = wp.abs(wy)
             if ax >= ay and ay < ax * atan_mixed_thresh:
-                return JetScalar(val, Grad(gy / wx - (wy * (gx / wx)) / wx))
+                inv_wx = Compute(1.0) / wx
+                return JetScalar(val, Grad(gy * inv_wx - (wy * (gx * inv_wx)) * inv_wx))
             if ay > ax and ax < ay * atan_mixed_thresh:
-                return JetScalar(val, Grad((wx * (gy / wy)) / wy - gx / wy))
+                inv_wy = Compute(1.0) / wy
+                return JetScalar(val, Grad((wx * (gy * inv_wy)) * inv_wy - gx * inv_wy))
             s1 = atan_s1_large
             s2 = Compute(atan2_scale_large(scale_type(wp.max(ax, ay))))
             xs = (wx * s1) * s2
@@ -715,8 +720,10 @@ def _make_jet_space(width: int, dtype):
 
         if d >= atan_d_min and d <= atan_d_max:
             # Keep the unscaled order in the normal range so equal terms cancel identically
-            # even when CUDA fuses one product into the subtraction.
-            grad = (wx * ComputeGrad(y.grad) - wy * ComputeGrad(x.grad)) / d
+            # even when CUDA fuses one product into the subtraction. Multiply by scalar 1 / d
+            # so reverse-mode through a first-order jet does not square d in vector adj_div.
+            inv_d = Compute(1.0) / d
+            grad = (wx * ComputeGrad(y.grad) - wy * ComputeGrad(x.grad)) * inv_d
             return JetScalar(val, Grad(grad))
 
         return _jet_atan2_extreme(val, wx, wy, d, y, x)
@@ -3616,6 +3623,24 @@ def _make_jet_space2(width: int, dtype):
         return Jet2Scalar(value, fu * u.grad + fv * v.grad, hess)
 
     @wp.func
+    def _atan2_cross(g_theta: ComputeGrad, g_rho: ComputeGrad) -> ComputeHess:
+        # Guard 0 * inf -> 0 when one factor is zero and the orthogonal component overflows
+        # (for example, constant-angle paths with tiny inputs where g_theta == 0 and g_rho == inf),
+        # while still propagating NaN inputs.
+        if wp.isfinite(g_theta) and wp.isfinite(g_rho):
+            return wp.outer(g_theta, g_rho)
+        res = ComputeHess()
+        for i in range(wp.static(width)):
+            ai = g_theta[i]
+            for j in range(wp.static(width)):
+                bj = g_rho[j]
+                if (ai == Compute(0.0) and not wp.isnan(bj)) or (bj == Compute(0.0) and not wp.isnan(ai)):
+                    res[i, j] = Compute(0.0)
+                else:
+                    res[i, j] = ai * bj
+        return res
+
+    @wp.func
     def _jet_atan2_extreme(
         val: dtype, wx: Compute, wy: Compute, d: Compute, y: Jet2Scalar, x: Jet2Scalar
     ) -> Jet2Scalar:
@@ -3674,7 +3699,7 @@ def _make_jet_space2(width: int, dtype):
             else:
                 h_lin = ((xs * hy - ys * hx) * s1) * inv_d
 
-        cross = wp.outer(g_theta, g_rho)
+        cross = _atan2_cross(g_theta, g_rho)
         hess = h_lin - (cross + wp.transpose(cross))
         return Jet2Scalar(val, Grad(g_theta), Hess(hess))
 
@@ -3706,7 +3731,7 @@ def _make_jet_space2(width: int, dtype):
             gy = ComputeGrad(y.grad)
             g_theta = (wx * gy - wy * gx) / d
             g_rho = (wx * gx + wy * gy) / d
-            cross = wp.outer(g_theta, g_rho)
+            cross = _atan2_cross(g_theta, g_rho)
             hess = (wx * ComputeHess(y.hess) - wy * ComputeHess(x.hess)) / d - (cross + wp.transpose(cross))
             return Jet2Scalar(val, Grad(g_theta), Hess(hess))
 
