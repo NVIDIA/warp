@@ -8,6 +8,9 @@
 #if WP_ENABLE_CUDA
 
 #include <atomic>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include <cudaTypedefs.h>
@@ -338,12 +341,14 @@ struct timing_result_t {
 };
 
 struct CudaTimingState {
+    uint64_t id;
     int flags;
     std::vector<CudaTimingRange> ranges;
     CudaTimingState* parent;
 
-    CudaTimingState(int flags, CudaTimingState* parent)
-        : flags(flags)
+    CudaTimingState(uint64_t id, int flags, CudaTimingState* parent)
+        : id(id)
+        , flags(flags)
         , parent(parent)
     {
     }
@@ -358,10 +363,9 @@ constexpr int WP_TIMING_GRAPH = 16;  // graph launch
 
 #define begin_cuda_range(_flag, _stream, _context, _name) \
     CudaTimingRange _timing_range; \
-    bool _timing_enabled; \
-    if ((g_cuda_timing_state->flags & _flag) && !wp_cuda_stream_is_capturing(_stream)) { \
+    uint64_t _timing_scope = (g_cuda_timing_flags.load(std::memory_order_relaxed) & _flag) ? get_cuda_timing_scope(_flag) : 0; \
+    if (_timing_scope && !wp_cuda_stream_is_capturing(_stream)) { \
         ContextGuard guard(_context, true); \
-        _timing_enabled = true; \
         _timing_range.context = _context ? _context : get_current_context(); \
         _timing_range.name = _name; \
         _timing_range.flag = _flag; \
@@ -369,16 +373,18 @@ constexpr int WP_TIMING_GRAPH = 16;  // graph launch
         check_cu(cuEventCreate_f(&_timing_range.end, CU_EVENT_DEFAULT)); \
         check_cu(cuEventRecord_f(_timing_range.start, static_cast<CUstream>(_stream))); \
     } else { \
-        _timing_enabled = false; \
+        _timing_scope = 0; \
     }
 
 #define end_cuda_range(_flag, _stream) \
-    if (_timing_enabled) { \
+    if (_timing_scope) { \
         check_cu(cuEventRecord_f(_timing_range.end, static_cast<CUstream>(_stream))); \
-        g_cuda_timing_state->ranges.push_back(_timing_range); \
+        record_cuda_timing_range(_timing_scope, _timing_range); \
     }
 
-extern CudaTimingState* g_cuda_timing_state;
+extern std::atomic<int> g_cuda_timing_flags;
+uint64_t get_cuda_timing_scope(int flag);
+void record_cuda_timing_range(uint64_t scope, const CudaTimingRange& range);
 
 // Information used for freeing allocations.
 struct FreeInfo {
@@ -393,17 +399,39 @@ struct CaptureInfo {
     uint64_t id = 0;  // unique capture id from CUDA
     bool external = false;  // whether this is an external capture
     std::atomic<bool> conditional_alloc_failed { false };
+    std::mutex free_node_mutex;  // serializes free-node insertion against capture finalization
     cudaStreamCaptureMode mode = cudaStreamCaptureModeThreadLocal;  // mode used to open the capture (for pause/resume)
+    std::thread::id owner_thread {};  // thread that started the capture (for thread-local release deferral)
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)
 };
 
+struct CachedEvent {
+    CUevent handle = NULL;
+    // Set when explicitly retired by unregister or a registration race so static
+    // destruction of g_streams at process exit never calls into an unloaded driver.
+    std::atomic<bool> destroy_on_release { false };
+
+    explicit CachedEvent(CUevent event)
+        : handle(event)
+    {
+    }
+    ~CachedEvent()
+    {
+        if (destroy_on_release.load(std::memory_order_acquire) && handle)
+            check_cu(cuEventDestroy_f(handle));
+    }
+
+    CachedEvent(const CachedEvent&) = delete;
+    CachedEvent& operator=(const CachedEvent&) = delete;
+};
+
 struct StreamInfo {
-    CUevent cached_event = NULL;  // event used for stream synchronization (cached to avoid creating temporary events)
+    // Event used for stream synchronization (ref-counted so concurrent stream switches stay valid).
+    std::shared_ptr<CachedEvent> cached_event;
     CaptureInfo* capture = NULL;  // capture info (only if started on this stream)
 };
 
 CaptureInfo* get_capture_info(CUstream stream);
-StreamInfo* get_stream_info(CUstream stream);
 
 // Find the registered capture that owns the given capture id, either directly
 // (top-level capture) or as the parent of a child graph capture currently being

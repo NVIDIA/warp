@@ -3,14 +3,17 @@
 
 import concurrent.futures
 import contextlib
+import ctypes
 import io
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import warnings
+import weakref
 from functools import cache, partial
 from typing import Any
 from unittest import mock
@@ -18,6 +21,7 @@ from unittest import mock
 import numpy as np
 
 import warp as wp
+from warp.tests.interop.jax_ffi_utils import cuda_stream_callback
 from warp.tests.unittest_utils import *
 
 # Prevent JAX from preallocating GPU memory before any module-level version checks import it.
@@ -1285,7 +1289,40 @@ def test_ffi_jax_callable_cache_stage_argnames(test, device):
         test.assertIsNot(ordered, permuted)
 
 
-@unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_clear_staged_cache(test, device):
+    """Clearing per-stream staging releases the buffers and refreshes setup-time inputs."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    buffers = []
+
+    def copy_inputs(a: wp.array[float], b: wp.array[float], c: wp.array[float], d: wp.array[float]):
+        buffers.append(weakref.ref(b))
+        cache_key_staging_func(a, b, c, d)
+
+    for mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
+        with test.subTest(mode=mode):
+            buffers.clear()
+            callback = wp.jax_callable(copy_inputs, num_outputs=2, stage_in_argnames=["a"], graph_mode=mode)
+            run = jax.jit(callback)
+            values = jax.device_put(np.arange(8, dtype=np.float32), jax_device)
+            np.testing.assert_array_equal(run(values, values + 1)[1], values + 1)
+            wp.clear_jax_callable_graph_cache(callback)
+            np.testing.assert_array_equal(run(values, values + 2)[1], values + 1)
+            test.assertEqual(len(buffers), 1)
+
+            current = next((other for other in jax_cuda_candidate_devices if other != device), device)
+            with wp.ScopedDevice(current):
+                wp.clear_jax_callable_graph_cache(callback, include_staged=True)
+                test.assertEqual(wp.get_cuda_device(), current)
+            test.assertIsNone(buffers[0]())
+            np.testing.assert_array_equal(run(values, values + 3)[1], values + 3)
+            test.assertEqual(len(buffers), 2)
+            wp.clear_jax_callable_graph_cache(include_staged=True)
+            test.assertIsNone(buffers[1]())
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
 def test_ffi_jax_callable_graph_cache(test, device):
     """Test FFI callable graph-cache limits."""
     jax = _import_jax()
@@ -1364,6 +1401,212 @@ def test_ffi_jax_callable_graph_cache(test, device):
 
     finally:
         wp.config.enable_graph_capture_module_load_by_default = old_force_module_load
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_staged_setup_retry(test, device):
+    """Retry on the same stream with fresh inputs and the original staging buffers."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    captures = []
+
+    def copy_inputs(a: wp.array[float], b: wp.array[float], c: wp.array[float], d: wp.array[float]):
+        captures.append((a.ptr, b.ptr, c.ptr, d.ptr))
+        cache_key_staging_func(a, b, c, d)
+
+    values = np.arange(8, dtype=np.float32)
+
+    def inputs(offset):
+        return jax.device_put(values + offset, jax_device), jax.device_put(values + 10 * offset, jax_device)
+
+    for mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
+        with test.subTest(graph_mode=mode):
+            captures.clear()
+            callback = wp.jax_callable(
+                copy_inputs,
+                num_outputs=2,
+                stage_in_argnames=["a"],
+                graph_mode=mode,
+                vmap_method="broadcast_all",
+            )
+            run = jax.jit(callback)
+            with (
+                mock.patch.object(wp._src.context.runtime.core, "wp_cuda_graph_create_exec", return_value=False),
+                contextlib.redirect_stdout(io.StringIO()),
+                test.assertRaisesRegex(Exception, "Graph creation error"),
+            ):
+                jax.block_until_ready(run(*inputs(1)))
+
+            # Batching the jitted call preserves the call ID and changes the buffer shapes.
+            batched = jax.device_put(np.stack([values, values + 1]), jax_device)
+            dynamic, initial = jax.vmap(run)(batched, batched + 10)
+            np.testing.assert_array_equal(dynamic, batched)
+            np.testing.assert_array_equal(initial, batched + 10)
+
+            for offset in (2, 3):
+                dynamic, initial = run(*inputs(offset))
+                np.testing.assert_array_equal(dynamic, values + offset)
+                np.testing.assert_array_equal(initial, values + 20)
+            test.assertEqual(len(captures), 3)
+            test.assertEqual(captures[0], captures[2])
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_selective_staged_inputs(test, device):
+    jax = _import_jax()
+    jnp = _import_jax_numpy()
+    jax_device = wp.device_to_jax(device)
+    for mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
+        with test.subTest(graph_mode=mode):
+            callback = wp.jax_callable(cache_key_staging_func, num_outputs=2, stage_in_argnames=["a"], graph_mode=mode)
+            run = jax.jit(callback)
+            values = np.arange(8, dtype=np.float32)
+            for offset in (0, 10):
+                a = jax.device_put(values + offset, jax_device)
+                b = jax.device_put(values + 100 + offset, jax_device)
+                dynamic, initial = run(a, b)
+                np.testing.assert_array_equal(dynamic, values + offset)
+                np.testing.assert_array_equal(initial, values + 100)
+
+            # An FFI error aborts execution before the XLA stream can run an end-capture hook.
+            # Report an active capture without leaving that stream in capture mode on error.
+            with (
+                mock.patch.object(wp._src.context.runtime.core, "wp_cuda_stream_is_capturing", return_value=1),
+                test.assertRaisesRegex(Exception, "not supported during an active CUDA stream capture"),
+            ):
+                jax.block_until_ready(run(a, b))
+
+    # An un-staged in_out argument must only enqueue one initial copy (avoiding overlapping
+    # destinations in cuMemcpyBatchAsync).
+    in_out_cb = wp.jax_callable(
+        in_out_func,
+        num_outputs=2,
+        in_out_argnames=["b"],
+        stage_in_argnames=["a"],
+        stage_out_argnames=["c"],
+        graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX,
+    )
+    run_in_out = jax.jit(in_out_cb)
+    core = wp._src.context.runtime.core
+    batch_counts = []
+    orig_memcpy_batch = core.wp_memcpy_batch
+
+    def _record_memcpy_batch(context, dsts, srcs, sizes, count, stream):
+        batch_counts.append(count)
+        return orig_memcpy_batch(context, dsts, srcs, sizes, count, stream)
+
+    values = np.arange(8, dtype=np.float32)
+    with mock.patch.object(core, "wp_memcpy_batch", side_effect=_record_memcpy_batch):
+        a = jax.device_put(values + 1.0, jax_device)
+        b = jax.device_put(values + 10.0, jax_device)
+        _, out_c = run_in_out(a, b)
+        np.testing.assert_array_equal(out_c, (values + 1.0) * 2.0)
+    # Initial copy (1 for un-staged b), input copy (1 for a), output copy (1 for c).
+    test.assertEqual(batch_counts, [1, 1, 1])
+
+    # A failed first capture in WARP_STAGED_EX must not leave desc.stream unregistered on retry.
+    fail_once = True
+
+    def flaky_double(a: wp.array[float], b: wp.array[float]):
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            raise RuntimeError("injected capture failure")
+        double_func(a, b)
+
+    flaky_cb = wp.jax_callable(flaky_double, graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX)
+    run_flaky = jax.jit(lambda x, flaky_cb=flaky_cb: flaky_cb(x)[0])
+    sample = jax.device_put(values + 2.0, jax_device)
+    with contextlib.redirect_stdout(io.StringIO()), test.assertRaisesRegex(Exception, "injected capture failure"):
+        run_flaky(sample).block_until_ready()
+    np.testing.assert_array_equal(np.asarray(run_flaky(sample)), (values + 2.0) * 2.0)
+    sample2 = jax.device_put(values + 5.0, jax_device)
+    np.testing.assert_array_equal(np.asarray(run_flaky(sample2)), (values + 5.0) * 2.0)
+
+    # An intervening external CUDA capture must run under ScopedCapture(external=True) and
+    # preserve the cached WARP_STAGED_EX capture for subsequent replays.
+    try:
+        cuda_driver = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        cuda_driver = None
+    if cuda_driver is not None:
+        cuda_driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        cuda_driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        cuda_driver.cuGraphInstantiateWithFlags.argtypes = [
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_void_p,
+            ctypes.c_ulonglong,
+        ]
+        cuda_driver.cuGraphLaunch.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cuda_driver.cuGraphExecDestroy.argtypes = [ctypes.c_void_p]
+        cuda_driver.cuGraphDestroy.argtypes = [ctypes.c_void_p]
+
+        ext_active = False
+        ext_stream = None
+        ext_graph = ctypes.c_void_p()
+        ext_graph_exec = ctypes.c_void_p()
+        capture_count = 0
+
+        def counted_double(a: wp.array[float], b: wp.array[float]):
+            nonlocal capture_count
+            capture_count += 1
+            double_func(a, b)
+
+        def _begin_ext(cuda_stream):
+            nonlocal ext_stream
+            if ext_active:
+                with wp.ScopedDevice(device):
+                    ext_stream = ctypes.c_void_p(cuda_stream)
+                    # CU_STREAM_CAPTURE_MODE_RELAXED = 2 so cleanup can end an aborted capture from the test thread
+                    test.assertEqual(cuda_driver.cuStreamBeginCapture_v2(ext_stream, 2), 0)
+
+        def _end_ext(cuda_stream):
+            if ext_active:
+                with wp.ScopedDevice(device):
+                    stream_ptr = ctypes.c_void_p(cuda_stream)
+                    test.assertEqual(cuda_driver.cuStreamEndCapture(stream_ptr, ctypes.byref(ext_graph)), 0)
+                    test.assertEqual(
+                        cuda_driver.cuGraphInstantiateWithFlags(ctypes.byref(ext_graph_exec), ext_graph, 0), 0
+                    )
+                    test.assertEqual(cuda_driver.cuGraphLaunch(ext_graph_exec, stream_ptr), 0)
+
+        shape_spec = jax.ShapeDtypeStruct((8,), jnp.float32)
+        begin_call = cuda_stream_callback(_begin_ext, shape_spec)
+        end_call = cuda_stream_callback(_end_ext, shape_spec)
+        ext_cb = wp.jax_callable(counted_double, graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX)
+        run_ext = jax.jit(lambda x: end_call(ext_cb(begin_call(x))[0]))
+
+        try:
+            with jax.default_device(jax_device):
+                out0 = run_ext(jax.device_put(values + 1.0, jax_device))
+                np.testing.assert_array_equal(np.asarray(out0), (values + 1.0) * 2.0)
+                test.assertEqual(capture_count, 1)
+
+                ext_active = True
+                out1 = run_ext(jax.device_put(values + 20.0, jax_device))
+                np.testing.assert_array_equal(np.asarray(out1), (values + 20.0) * 2.0)
+                test.assertEqual(capture_count, 2)
+
+                ext_active = False
+                out2 = run_ext(jax.device_put(values + 40.0, jax_device))
+                np.testing.assert_array_equal(np.asarray(out2), (values + 40.0) * 2.0)
+                test.assertEqual(capture_count, 2)
+        finally:
+            with wp.ScopedDevice(device):
+                try:
+                    if ext_stream is not None and wp._src.context.runtime.core.wp_cuda_stream_is_capturing(
+                        ext_stream.value
+                    ):
+                        aborted_graph = ctypes.c_void_p()
+                        cuda_driver.cuStreamEndCapture(ext_stream, ctypes.byref(aborted_graph))
+                        if aborted_graph:
+                            cuda_driver.cuGraphDestroy(aborted_graph)
+                    wp.synchronize_device(device)
+                finally:
+                    if ext_graph_exec:
+                        cuda_driver.cuGraphExecDestroy(ext_graph_exec)
+                    if ext_graph:
+                        cuda_driver.cuGraphDestroy(ext_graph)
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
@@ -3111,6 +3354,466 @@ class TestJax(unittest.TestCase):
         _run_jax_distributed_device_lookup(self, [env, env])
 
     @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+    def test_warp_graph_replay_releases_callback_lock_and_evicts_per_device(self):
+        """WARP mode must cache per device and release all locks before launch and eviction."""
+        ffi = wp._src.jax.ffi
+
+        def dummy_func(a: wp.array[float], b: wp.array[float]):
+            pass
+
+        cb = ffi.FfiCallable(
+            dummy_func,
+            num_outputs=1,
+            graph_mode=wp.JaxCallableGraphMode.WARP,
+            vmap_method=None,
+            output_dims=None,
+            in_out_argnames=None,
+            stage_in_argnames=None,
+            stage_out_argnames=None,
+            graph_cache_max=1,
+            module_preload_mode=wp.JaxModulePreloadMode.NONE,
+        )
+        call_desc = ffi.FfiCallDesc({})
+
+        def make_buffers(in_ptr, out_ptr, size=4):
+            def buffer(ptr):
+                return mock.Mock(contents=mock.Mock(data=ptr, dims=[size], rank=1))
+
+            return [buffer(in_ptr)], [buffer(out_ptr)]
+
+        destroyed = []
+        created_graphs = []
+        next_exec = 100
+
+        class FakeGraph:
+            def __init__(self, graph_id, device):
+                self.graph = graph_id
+                self.graph_exec = None
+                self.device = device
+
+            def __del__(self):
+                # Destruction must never run while holding the global FFI lock or cache lock.
+                destroyed.append((self.graph, ffi._FFI_CALLBACK_LOCK.locked(), cb._captures_lock.locked()))
+
+        class FakeScopedCapture:
+            def __init__(self, device):
+                self._device = device
+                self.graph = None
+
+            def __enter__(self):
+                assert ffi._FFI_CALLBACK_LOCK.locked()
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                graph_id = len(created_graphs) + 1
+                self.graph = FakeGraph(graph_id, self._device)
+                created_graphs.append(graph_id)
+
+        class FakeStream:
+            def __init__(self, device, cuda_stream=None):
+                self.device = device
+                self.cuda_stream = cuda_stream
+
+        fake_devices = {0: mock.Mock(context=0xD0), 1: mock.Mock(context=0xD1)}
+        current_device = threading.local()
+
+        def fake_get_cuda_device(ordinal):
+            dev = fake_devices[ordinal]
+            current_device.dev = dev
+            return dev
+
+        create_exec_locks = []
+        launch_locks = []
+        launch_hook = None
+
+        def fake_create_exec(context, stream, graph, exec_out_ptr):
+            nonlocal next_exec
+            create_exec_locks.append((ffi._FFI_CALLBACK_LOCK.locked(), cb._captures_lock.locked()))
+            next_exec += 1
+            ctypes.cast(exec_out_ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value = next_exec
+            return True
+
+        def fake_launch(graph_exec, stream):
+            launch_locks.append((graph_exec, stream, ffi._FFI_CALLBACK_LOCK.locked(), cb._captures_lock.locked()))
+            if launch_hook is not None:
+                launch_hook(graph_exec, stream)
+            return True
+
+        fake_core = mock.Mock(
+            wp_cuda_graph_create_exec=fake_create_exec,
+            wp_cuda_graph_launch=fake_launch,
+        )
+        fake_runtime = mock.Mock(core=fake_core, get_error_string=lambda: "mock error")
+
+        with (
+            mock.patch.object(wp._src.context, "runtime", fake_runtime),
+            mock.patch.object(ffi, "get_device_ordinal_from_callframe", side_effect=lambda frame: frame.ordinal),
+            mock.patch.object(ffi, "_load_ffi_module"),
+            mock.patch.object(wp, "get_module", return_value=mock.Mock()),
+            mock.patch.object(wp, "get_cuda_device", side_effect=fake_get_cuda_device),
+            mock.patch.object(wp, "Stream", FakeStream),
+            mock.patch.object(wp, "ScopedStream", side_effect=lambda *a, **kw: contextlib.nullcontext()),
+            mock.patch.object(wp, "ScopedCapture", side_effect=lambda: FakeScopedCapture(current_device.dev)),
+            mock.patch.object(cb, "_build_arg_list", return_value=[None, None]),
+        ):
+            # Capture one graph per device; graph_cache_max=1 is per device.
+            cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x1000, 0x2000), 0xA0)
+            cb._run_warp_captured(mock.Mock(ordinal=1), 0, call_desc, *make_buffers(0x1000, 0x2000), 0xB0)
+            self.assertEqual(cb.graph_cache_size, 2)
+            self.assertEqual(len(destroyed), 0)
+
+            # A cache miss on device 0 evicts device 0's old graph outside all locks,
+            # leaving device 1's cached graph untouched.
+            cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x3000, 0x4000), 0xA0)
+            self.assertEqual(cb.graph_cache_size, 2)
+            self.assertEqual(len(cb.captures[0]), 1)
+            self.assertEqual(len(cb.captures[1]), 1)
+            self.assertEqual(destroyed, [(1, False, False)])
+
+            # Concurrent eviction while a cache-hit launch is in flight must keep the graph alive
+            # until launch completes, and a blocked launch on device 0 must not block device 1.
+            in_launch = threading.Event()
+            release_launch = threading.Event()
+            peer_done = threading.Event()
+
+            def blocking_launch(graph_exec, stream):
+                if stream == 0xA0:
+                    in_launch.set()
+                    self.assertTrue(release_launch.wait(timeout=5.0))
+
+            launch_hook = blocking_launch
+            errors = []
+
+            def run_hit():
+                try:
+                    cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x3000, 0x4000), 0xA0)
+                except Exception as exc:
+                    errors.append(exc)
+
+            hit_thread = threading.Thread(target=run_hit)
+            hit_thread.start()
+            self.assertTrue(in_launch.wait(timeout=5.0))
+
+            # Evict everything while device 0's cache hit is still inside wp_cuda_graph_launch.
+            destroyed_before_clear = len(destroyed)
+            wp.clear_jax_callable_graph_cache(cb)
+            # Device 1's graph (id=2) is destroyed immediately outside locks, while device 0's
+            # in-flight graph (id=3) stays alive via the launching thread's strong reference.
+            destroyed_ids_mid_launch = [gid for gid, _, _ in destroyed[destroyed_before_clear:]]
+            self.assertEqual(destroyed_ids_mid_launch, [2])
+
+            # Device 1 can still acquire _FFI_CALLBACK_LOCK for a cache miss while device 0 is blocked.
+            def run_peer():
+                try:
+                    cb._run_warp_captured(mock.Mock(ordinal=1), 0, call_desc, *make_buffers(0x5000, 0x6000), 0xB0)
+                    peer_done.set()
+                except Exception as exc:
+                    errors.append(exc)
+
+            peer_thread = threading.Thread(target=run_peer)
+            peer_thread.start()
+            self.assertTrue(peer_done.wait(timeout=5.0))
+            peer_thread.join(timeout=5.0)
+
+            release_launch.set()
+            hit_thread.join(timeout=5.0)
+            launch_hook = None
+            self.assertEqual(errors, [])
+
+            # Now device 0's evicted graph (id=3) has been destroyed outside all locks.
+            self.assertIn((3, False, False), destroyed)
+
+            # Clearing the cache while a cache-miss launch is in flight must not defer
+            # destruction of previously cached graphs into the miss thread's _captures_lock.
+            wp.clear_jax_callable_graph_cache(cb)
+            cb.graph_cache_max = 4
+            cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x6100, 0x6200), 0xA0)
+            pre_miss_graph_id = created_graphs[-1]
+            in_miss_launch = threading.Event()
+            release_miss_launch = threading.Event()
+
+            def blocking_miss_launch(graph_exec, stream):
+                if stream == 0xA0:
+                    in_miss_launch.set()
+                    self.assertTrue(release_miss_launch.wait(timeout=5.0))
+
+            launch_hook = blocking_miss_launch
+            miss_errors = []
+
+            def run_miss():
+                try:
+                    cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x6300, 0x6400), 0xA0)
+                except Exception as exc:
+                    miss_errors.append(exc)
+
+            miss_thread = threading.Thread(target=run_miss)
+            miss_thread.start()
+            self.assertTrue(in_miss_launch.wait(timeout=5.0))
+            destroyed_before_miss_clear = len(destroyed)
+            wp.clear_jax_callable_graph_cache(cb)
+            self.assertEqual(destroyed[destroyed_before_miss_clear:], [(pre_miss_graph_id, False, False)])
+            release_miss_launch.set()
+            miss_thread.join(timeout=5.0)
+            launch_hook = None
+            self.assertEqual(miss_errors, [])
+            wp.clear_jax_callable_graph_cache(cb)
+
+            # Distinct streams on the same device must not share a cudaGraphExec_t.
+            cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x7000, 0x8000), 0xA0)
+            cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x7000, 0x8000), 0xA1)
+            self.assertEqual(len(cb.captures[0]), 2)
+
+            # A batched call can reuse the same pointers with a different launch size.
+            cb._run_warp_captured(mock.Mock(ordinal=0), 0, call_desc, *make_buffers(0x7000, 0x8000, size=8), 0xA1)
+            self.assertEqual(len(cb.captures[0]), 3)
+
+            # Lowering graph_cache_max trims per-device caches outside locks.
+            cb.graph_cache_max = 1
+            self.assertEqual(len(cb.captures[0]), 1)
+            wp.clear_jax_callable_graph_cache(cb)
+
+        self.assertTrue(create_exec_locks)
+        self.assertTrue(all(not cb_locked and not cap_locked for cb_locked, cap_locked in create_exec_locks))
+        self.assertTrue(launch_locks)
+        self.assertTrue(all(not cb_locked and not cap_locked for _, _, cb_locked, cap_locked in launch_locks))
+        self.assertTrue(all(not cb_locked and not cap_locked for _, cb_locked, cap_locked in destroyed))
+
+    @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+    def test_staged_internal_replay_releases_callback_lock(self):
+        """WARP_STAGED must release _FFI_CALLBACK_LOCK before copies, updates, and graph launches."""
+        ffi = wp._src.jax.ffi
+
+        def dummy_func(a: wp.array[float], b: wp.array[float], c: wp.array[float]):
+            pass
+
+        cb = ffi.FfiCallable(
+            dummy_func,
+            num_outputs=1,
+            graph_mode=wp.JaxCallableGraphMode.WARP_STAGED,
+            vmap_method=None,
+            output_dims=None,
+            in_out_argnames=None,
+            stage_in_argnames=["a"],
+            stage_out_argnames=None,
+            graph_cache_max=None,
+            module_preload_mode=wp.JaxModulePreloadMode.NONE,
+        )
+        call_desc = ffi.FfiCallDesc({})
+
+        def make_buffers(a_ptr, b_ptr, c_ptr):
+            def buffer(ptr):
+                return mock.Mock(contents=mock.Mock(data=ptr, dims=[4], rank=1))
+
+            return [buffer(a_ptr), buffer(b_ptr)], [buffer(c_ptr)]
+
+        active_context = threading.local()
+
+        class FakeContextGuard:
+            def __init__(self, context):
+                self._context = context
+
+            def __enter__(self):
+                stack = getattr(active_context, "stack", None)
+                if stack is None:
+                    stack = []
+                    active_context.stack = stack
+                stack.append(getattr(active_context, "ctx", None))
+                active_context.ctx = self._context
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                active_context.ctx = active_context.stack.pop()
+
+        fake_devices = {
+            0: mock.Mock(context=0xD0, context_guard=FakeContextGuard(0xD0)),
+            1: mock.Mock(context=0xD1, context_guard=FakeContextGuard(0xD1)),
+        }
+        current_device = threading.local()
+
+        def fake_get_cuda_device(ordinal):
+            dev = fake_devices[ordinal]
+            current_device.dev = dev
+            return dev
+
+        class FakeGraph:
+            def __init__(self, graph_id, device):
+                self.graph = graph_id
+                self.graph_exec = None
+                self.device = device
+
+        class FakeScopedCapture:
+            def __init__(self, device):
+                self._device = device
+                self.graph = None
+
+            def __enter__(self):
+                assert ffi._FFI_CALLBACK_LOCK.locked()
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                self.graph = FakeGraph(1, self._device)
+
+        class FakeStream:
+            def __init__(self, device, cuda_stream=None):
+                self.device = device
+                self.cuda_stream = cuda_stream
+
+        def fake_prepare_staging(args, desc):
+            static_dst = mock.Mock(ptr=0xC000)
+            desc.input_memcpy_count = 1
+            desc.input_memcpy_indices = [0]
+            desc.input_memcpy_srcs = (ctypes.c_void_p * 1)(0x1000)
+            desc.input_memcpy_dsts = (ctypes.c_void_p * 1)(0xA000)
+            desc.input_memcpy_sizes = (ctypes.c_size_t * 1)(16)
+            desc.input_memcpy_kinds = (ctypes.c_int * 1)(1)
+            desc.output_memcpy_count = 1
+            desc.output_memcpy_indices = [0]
+            desc.output_memcpy_srcs = (ctypes.c_void_p * 1)(0xB000)
+            desc.output_memcpy_dsts = (ctypes.c_void_p * 1)(0x2000)
+            desc.output_memcpy_sizes = (ctypes.c_size_t * 1)(16)
+            desc.output_memcpy_kinds = (ctypes.c_int * 1)(1)
+            return [(static_dst, mock.Mock(ptr=0x1500, size=4, dtype=wp.float32))]
+
+        lock_states = []
+        fail_first_initial_copy = True
+        fail_first_launch = True
+        in_update = threading.Event()
+        release_update = threading.Event()
+        block_device0_update = False
+
+        def fake_memcpy_batch(context, dsts, srcs, sizes, count, stream):
+            nonlocal fail_first_initial_copy
+            lock_states.append(("memcpy_batch", ffi._FFI_CALLBACK_LOCK.locked()))
+            if fail_first_initial_copy:
+                fail_first_initial_copy = False
+                return False
+            return True
+
+        def fake_insert_memcpy_batch(context, stream, dsts, srcs, sizes, kinds, count, nodes_ret):
+            assert ffi._FFI_CALLBACK_LOCK.locked()
+            for i in range(count):
+                nodes_ret[i] = 0x500 + i
+            return True
+
+        def fake_create_exec(context, stream, graph, exec_out_ptr):
+            nonlocal fail_first_launch
+            lock_states.append(("create_exec", ffi._FFI_CALLBACK_LOCK.locked()))
+            if fail_first_launch:
+                fail_first_launch = False
+                return False
+            ctypes.cast(exec_out_ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value = 0x900
+            return True
+
+        update_contexts = []
+
+        def fake_update_memcpy_batch(graph_exec, nodes, dsts, srcs, sizes, kinds, count):
+            lock_states.append(("update_memcpy_batch", ffi._FFI_CALLBACK_LOCK.locked()))
+            update_contexts.append(getattr(active_context, "ctx", None))
+            if block_device0_update and srcs[0] == 0x3000:
+                in_update.set()
+                self.assertTrue(release_update.wait(timeout=5.0))
+            return True
+
+        def fake_graph_launch(graph_exec, stream):
+            lock_states.append(("graph_launch", ffi._FFI_CALLBACK_LOCK.locked()))
+            return True
+
+        fake_core = mock.Mock(
+            wp_memcpy_batch=fake_memcpy_batch,
+            wp_cuda_graph_insert_memcpy_batch=fake_insert_memcpy_batch,
+            wp_cuda_graph_update_memcpy_batch=fake_update_memcpy_batch,
+            wp_cuda_graph_launch=fake_graph_launch,
+            wp_cuda_graph_create_exec=fake_create_exec,
+        )
+        fake_runtime = mock.Mock(core=fake_core, get_error_string=lambda: "mock error")
+
+        with (
+            mock.patch.object(wp._src.context, "runtime", fake_runtime),
+            mock.patch.object(ffi, "get_device_ordinal_from_callframe", side_effect=lambda frame: frame.ordinal),
+            mock.patch.object(ffi, "_load_ffi_module"),
+            mock.patch.object(wp, "get_module", return_value=mock.Mock()),
+            mock.patch.object(wp, "get_cuda_device", side_effect=fake_get_cuda_device),
+            mock.patch.object(wp, "Stream", FakeStream),
+            mock.patch.object(wp, "ScopedStream", side_effect=lambda *a, **kw: contextlib.nullcontext()),
+            mock.patch.object(wp, "ScopedCapture", side_effect=lambda: FakeScopedCapture(current_device.dev)),
+            mock.patch.object(cb, "_build_arg_list", return_value=[None, None, None]),
+            mock.patch.object(cb, "_prepare_staging", side_effect=fake_prepare_staging),
+        ):
+            frame = mock.Mock(ordinal=0)
+            buffers = make_buffers(0x1000, 0x1500, 0x2000)
+            with self.assertRaisesRegex(RuntimeError, "Failed to initialize staging buffers"):
+                cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+            desc = next(iter(call_desc.staged_streams.values()))
+            self.assertIsNone(desc.capture)
+
+            with self.assertRaisesRegex(RuntimeError, "Graph creation error"):
+                cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+            self.assertIsNone(desc.capture)
+
+            cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+            self.assertIsNotNone(desc.capture)
+            cb._run_staged_internal(frame, call_desc, *buffers, 0xA0)
+
+            # Blocking device 0 during replay must not block device 1 from capturing and launching.
+            block_device0_update = True
+            errors = []
+            peer_done = threading.Event()
+
+            def run_dev0_replay():
+                try:
+                    cb._run_staged_internal(
+                        mock.Mock(ordinal=0), call_desc, *make_buffers(0x3000, 0x1500, 0x4000), 0xA0
+                    )
+                    self.assertIsNone(getattr(active_context, "ctx", None))
+                except Exception as exc:
+                    errors.append(exc)
+
+            dev0_thread = threading.Thread(target=run_dev0_replay)
+            dev0_thread.start()
+            self.assertTrue(in_update.wait(timeout=5.0))
+
+            def run_dev1_capture():
+                try:
+                    cb._run_staged_internal(
+                        mock.Mock(ordinal=1), call_desc, *make_buffers(0x5000, 0x5500, 0x6000), 0xB0
+                    )
+                    peer_done.set()
+                except Exception as exc:
+                    errors.append(exc)
+
+            dev1_thread = threading.Thread(target=run_dev1_capture)
+            dev1_thread.start()
+            self.assertTrue(peer_done.wait(timeout=5.0))
+            dev1_thread.join(timeout=5.0)
+
+            release_update.set()
+            dev0_thread.join(timeout=5.0)
+            self.assertEqual(errors, [])
+
+        self.assertTrue(lock_states)
+        self.assertTrue(all(not locked for _, locked in lock_states), lock_states)
+        self.assertEqual(update_contexts, [0xD0, 0xD0])
+        self.assertIsNone(getattr(active_context, "ctx", None))
+
+    @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+    def test_staged_external_collective(self):
+        if len(pmap_warp_devices) < 2 or not all(
+            device.is_cuda and device in jax_candidate_devices for device in pmap_warp_devices[:2]
+        ):
+            self.skipTest("Requires two selected JAX CUDA devices")
+        for device in pmap_warp_devices[:2]:
+            _check_jax_device(self, device)
+        # CUDA reads its queue size before the first launch in the process.
+        result = subprocess.run(
+            [sys.executable, "-m", "warp.tests.interop.aux_test_jax_staged_collective"],
+            env={**os.environ, "CUDA_SCALE_LAUNCH_QUEUES": "0.25x"},
+            capture_output=True,
+            text=True,
+            timeout=240,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
     def test_device_lookup_jax_distributed_cuda(self):
         """Look up JAX GPUs in a two-process ``jax.distributed`` program with one GPU per process."""
         if wp.get_cuda_device_count() < 2:
@@ -3341,7 +4044,10 @@ else:
     if jax_cuda_candidate_devices and jax.__version_info__ >= (0, 5, 0):
         cuda_only_jax_tests = (
             test_ffi_jax_callable_graph_cache,
+            test_ffi_jax_callable_clear_staged_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
+            test_ffi_jax_callable_selective_staged_inputs,
+            test_ffi_jax_callable_staged_setup_retry,
             test_ffi_jax_cuda_requires_cuda_support,
         )
         for test_func in cuda_only_jax_tests:
