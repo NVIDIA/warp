@@ -1444,23 +1444,29 @@ element methods, and <a class="reference internal" href="warp_sparse.html#module
 <h2>Graph Management<a class="headerlink" href="#graph-management" title="Link to this heading">#</a></h2>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.CaptureMode.html#warp.CaptureMode" title="warp.CaptureMode"><code class="xref py py-obj docutils literal notranslate"><span class="pre">CaptureMode</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.CaptureDependency.html#warp.CaptureDependency" title="warp.CaptureDependency"><code class="xref py py-obj docutils literal notranslate"><span class="pre">CaptureDependency</span></code></a></p></td>
+<td><p>A handle to a dependency of the next captured operation.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.CaptureMode.html#warp.CaptureMode" title="warp.CaptureMode"><code class="xref py py-obj docutils literal notranslate"><span class="pre">CaptureMode</span></code></a></p></td>
 <td><p>CUDA stream capture mode; mirrors <code class="docutils literal notranslate"><span class="pre">cudaStreamCaptureMode</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.Graph.html#warp.Graph" title="warp.Graph"><code class="xref py py-obj docutils literal notranslate"><span class="pre">Graph</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.Graph.html#warp.Graph" title="warp.Graph"><code class="xref py py-obj docutils literal notranslate"><span class="pre">Graph</span></code></a></p></td>
 <td><p>A handle to a captured graph of Warp operations.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.ScopedCapture.html#warp.ScopedCapture" title="warp.ScopedCapture"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ScopedCapture</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.ScopedCapture.html#warp.ScopedCapture" title="warp.ScopedCapture"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ScopedCapture</span></code></a></p></td>
 <td><p>Context manager to capture a sequence of operations into a graph.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.capture_begin.html#warp.capture_begin" title="warp.capture_begin"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_begin</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.capture_begin.html#warp.capture_begin" title="warp.capture_begin"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_begin</span></code></a></p></td>
 <td><p>Begin capture of a graph.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.capture_debug_dot_print.html#warp.capture_debug_dot_print" title="warp.capture_debug_dot_print"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_debug_dot_print</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.capture_debug_dot_print.html#warp.capture_debug_dot_print" title="warp.capture_debug_dot_print"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_debug_dot_print</span></code></a></p></td>
 <td><p>Export a CUDA graph to a DOT file for visualization.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.capture_end.html#warp.capture_end" title="warp.capture_end"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_end</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.capture_end.html#warp.capture_end" title="warp.capture_end"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_end</span></code></a></p></td>
 <td><p>End the capture of a graph.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.capture_get_dependencies.html#warp.capture_get_dependencies" title="warp.capture_get_dependencies"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_get_dependencies</span></code></a></p></td>
+<td><p>Return the nodes the next operation captured on a stream will depend on.</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.capture_if.html#warp.capture_if" title="warp.capture_if"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_if</span></code></a></p></td>
 <td><p>Create a dynamic branch based on a condition.</p></td>
@@ -1477,10 +1483,13 @@ element methods, and <a class="reference internal" href="warp_sparse.html#module
 <tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_save</span></code></a></p></td>
 <td><p>Serialize a captured graph to a <code class="docutils literal notranslate"><span class="pre">.wrp</span></code> file for later replay.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.capture_while.html#warp.capture_while" title="warp.capture_while"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_while</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.capture_set_dependencies.html#warp.capture_set_dependencies" title="warp.capture_set_dependencies"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_set_dependencies</span></code></a></p></td>
+<td><p>Replace the nodes the next operation captured on a stream will depend on.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.capture_while.html#warp.capture_while" title="warp.capture_while"><code class="xref py py-obj docutils literal notranslate"><span class="pre">capture_while</span></code></a></p></td>
 <td><p>Create a dynamic loop based on a condition.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="_generated/warp.is_conditional_graph_supported.html#warp.is_conditional_graph_supported" title="warp.is_conditional_graph_supported"><code class="xref py py-obj docutils literal notranslate"><span class="pre">is_conditional_graph_supported</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="_generated/warp.is_conditional_graph_supported.html#warp.is_conditional_graph_supported" title="warp.is_conditional_graph_supported"><code class="xref py py-obj docutils literal notranslate"><span class="pre">is_conditional_graph_supported</span></code></a></p></td>
 <td><p>Check whether conditional graph nodes are supported.</p></td>
 </tr>
 </tbody>

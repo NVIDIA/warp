@@ -64,7 +64,7 @@
     <link rel="index" title="Index" href="../../genindex.html" />
     <link rel="search" title="Search" href="../../search.html" />
     <link rel="next" title="warp.is_conditional_graph_supported" href="warp.is_conditional_graph_supported.html" />
-    <link rel="prev" title="warp.capture_save" href="warp.capture_save.html" />
+    <link rel="prev" title="warp.capture_set_dependencies" href="warp.capture_set_dependencies.html" />
 
 
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -514,10 +514,12 @@
 <h1>warp.capture_while<a class="headerlink" href="#warp-capture-while" title="Link to this heading">#</a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="warp.capture_while">
-<span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">capture_while</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">condition</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">while_body</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stream</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/context.py#L14531-L14727"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.capture_while" title="Link to this definition">#</a></dt>
+<span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">capture_while</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">condition</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">while_body</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stream</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/context.py#L14714-L14912"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.capture_while" title="Link to this definition">#</a></dt>
 <dd><p>Create a dynamic loop based on a condition.</p>
 <p>The condition value is retrieved from the first element of the <code class="docutils literal notranslate"><span class="pre">condition</span></code> array.</p>
-<p>The <code class="docutils literal notranslate"><span class="pre">while_body</span></code> callback is responsible for updating the condition value so the loop can terminate.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">while_body</span></code> callback is responsible for updating the condition value so the loop can terminate.
+During a CUDA graph capture the condition is read once everything the body recorded has completed, including
+branches that the body recorded with <a class="reference internal" href="warp.capture_set_dependencies.html#warp.capture_set_dependencies" title="warp.capture_set_dependencies"><code class="xref py py-func docutils literal notranslate"><span class="pre">capture_set_dependencies()</span></code></a> and did not join.</p>
 <p>This function is particularly useful during graph capture, but can be used without graph capture as well.
 CUDA 12.4+ is required for CUDA graph conditional nodes. A <a class="reference internal" href="warp.Graph.html#warp.Graph" title="warp.Graph"><code class="xref py py-class docutils literal notranslate"><span class="pre">Graph</span></code></a> loop body must be a finished
 capture on the same device as <code class="docutils literal notranslate"><span class="pre">condition</span></code> and must not itself contain <a class="reference internal" href="warp.capture_if.html#warp.capture_if" title="warp.capture_if"><code class="xref py py-func docutils literal notranslate"><span class="pre">capture_if()</span></code></a> or
@@ -550,12 +552,12 @@ CPU graph that records a <a class="reference internal" href="warp.Graph.html#war
                   
 <div class="prev-next-area">
     <a class="left-prev"
-       href="warp.capture_save.html"
+       href="warp.capture_set_dependencies.html"
        title="previous page">
       <i class="fa-solid fa-angle-left"></i>
       <div class="prev-next-info">
         <p class="prev-next-subtitle">previous</p>
-        <p class="prev-next-title">warp.capture_save</p>
+        <p class="prev-next-title">warp.capture_set_dependencies</p>
       </div>
     </a>
     <a class="right-next"

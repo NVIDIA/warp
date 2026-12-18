@@ -1895,6 +1895,34 @@ condition value as a counter:
 .. note::
     :func:`wp.capture_if <warp.capture_if>` and :func:`wp.capture_while <warp.capture_while>` will work even without graph capture on any device. If there is no active capture, the condition will be evaluated on the CPU and the correct branch will be executed immediately. This makes it possible to write code that works similarly with and without graph capture.
 
+CUDA graph captures can use :func:`wp.capture_get_dependencies <warp.capture_get_dependencies>` and
+:func:`wp.capture_set_dependencies <warp.capture_set_dependencies>` to record independent branches on one stream.
+This is useful when a captured step contains work on separate data, such as independent solvers or environments:
+on a single stream the graph would run them one after the other, while branches let the driver run them
+concurrently. Operations recorded from the same dependency set may run concurrently, so the caller must set
+dependencies to preserve any required ordering. Join branches before recording an operation that reads all their
+results:
+
+.. code:: python
+
+    with wp.ScopedCapture() as capture:
+        fork = wp.capture_get_dependencies()
+        tails = []
+        for array in arrays:
+            wp.capture_set_dependencies(fork)
+            wp.launch(work, dim=n, inputs=[array])
+            tails.extend(wp.capture_get_dependencies())
+        wp.capture_set_dependencies(tails)
+        wp.launch(combine, dim=n, inputs=arrays)
+
+The dependency handles are immutable :class:`wp.CaptureDependency <warp.CaptureDependency>` objects, which can be compared and
+hashed. They are valid only during the capture that returned them, and a handle of another capture is rejected.
+For CUDA interoperability, the read-only ``dependency.cuda_node`` property gives the CUDA graph node pointer as an
+integer, or ``None`` when there is no CUDA node. Pass the handle itself to ``wp.capture_set_dependencies()``.
+
+A capture started with ``apic=True`` refuses :func:`wp.capture_set_dependencies <warp.capture_set_dependencies>`:
+a saved graph does not keep dependency sets.
+
 
 .. _cpu_graphs:
 

@@ -1,0 +1,18 @@
+﻿warp.CaptureDependency
+======================
+
+.. currentmodule:: warp
+
+.. autoclass:: CaptureDependency
+   
+   
+   
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+   
+      ~CaptureDependency.cuda_node
+   
+   

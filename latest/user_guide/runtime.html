@@ -2387,6 +2387,30 @@ is loaded.</p>
 <p class="admonition-title">Note</p>
 <p><a class="reference internal" href="../api_reference/_generated/warp.capture_if.html#warp.capture_if" title="warp.capture_if"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_if</span></code></a> and <a class="reference internal" href="../api_reference/_generated/warp.capture_while.html#warp.capture_while" title="warp.capture_while"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_while</span></code></a> will work even without graph capture on any device. If there is no active capture, the condition will be evaluated on the CPU and the correct branch will be executed immediately. This makes it possible to write code that works similarly with and without graph capture.</p>
 </div>
+<p>CUDA graph captures can use <a class="reference internal" href="../api_reference/_generated/warp.capture_get_dependencies.html#warp.capture_get_dependencies" title="warp.capture_get_dependencies"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_get_dependencies</span></code></a> and
+<a class="reference internal" href="../api_reference/_generated/warp.capture_set_dependencies.html#warp.capture_set_dependencies" title="warp.capture_set_dependencies"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_set_dependencies</span></code></a> to record independent branches on one stream.
+This is useful when a captured step contains work on separate data, such as independent solvers or environments:
+on a single stream the graph would run them one after the other, while branches let the driver run them
+concurrently. Operations recorded from the same dependency set may run concurrently, so the caller must set
+dependencies to preserve any required ordering. Join branches before recording an operation that reads all their
+results:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">with</span> <span class="n">wp</span><span class="o">.</span><span class="n">ScopedCapture</span><span class="p">()</span> <span class="k">as</span> <span class="n">capture</span><span class="p">:</span>
+    <span class="n">fork</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">capture_get_dependencies</span><span class="p">()</span>
+    <span class="n">tails</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">array</span> <span class="ow">in</span> <span class="n">arrays</span><span class="p">:</span>
+        <span class="n">wp</span><span class="o">.</span><span class="n">capture_set_dependencies</span><span class="p">(</span><span class="n">fork</span><span class="p">)</span>
+        <span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">work</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">array</span><span class="p">])</span>
+        <span class="n">tails</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">capture_get_dependencies</span><span class="p">())</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">capture_set_dependencies</span><span class="p">(</span><span class="n">tails</span><span class="p">)</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">combine</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="n">arrays</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>The dependency handles are immutable <a class="reference internal" href="../api_reference/_generated/warp.CaptureDependency.html#warp.CaptureDependency" title="warp.CaptureDependency"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.CaptureDependency</span></code></a> objects, which can be compared and
+hashed. They are valid only during the capture that returned them, and a handle of another capture is rejected.
+For CUDA interoperability, the read-only <code class="docutils literal notranslate"><span class="pre">dependency.cuda_node</span></code> property gives the CUDA graph node pointer as an
+integer, or <code class="docutils literal notranslate"><span class="pre">None</span></code> when there is no CUDA node. Pass the handle itself to <code class="docutils literal notranslate"><span class="pre">wp.capture_set_dependencies()</span></code>.</p>
+<p>A capture started with <code class="docutils literal notranslate"><span class="pre">apic=True</span></code> refuses <a class="reference internal" href="../api_reference/_generated/warp.capture_set_dependencies.html#warp.capture_set_dependencies" title="warp.capture_set_dependencies"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_set_dependencies</span></code></a>:
+a saved graph does not keep dependency sets.</p>
 </section>
 <section id="cpu-graphs">
 <span id="id8"></span><h3>CPU Graphs<a class="headerlink" href="#cpu-graphs" title="Link to this heading">#</a></h3>

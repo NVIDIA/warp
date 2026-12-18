@@ -1,0 +1,6 @@
+﻿warp.capture\_set\_dependencies
+===============================
+
+.. currentmodule:: warp
+
+.. autofunction:: capture_set_dependencies

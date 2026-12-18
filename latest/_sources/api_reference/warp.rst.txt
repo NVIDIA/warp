@@ -428,17 +428,20 @@ Graph Management
    :nosignatures:
    :toctree: _generated
 
+   CaptureDependency
    CaptureMode
    Graph
    ScopedCapture
    capture_begin
    capture_debug_dot_print
    capture_end
+   capture_get_dependencies
    capture_if
    capture_launch
    capture_load
    capture_load_from_bytes
    capture_save
+   capture_set_dependencies
    capture_while
    is_conditional_graph_supported
 
