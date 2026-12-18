@@ -738,6 +738,9 @@ def test_aliasing_rejected(test, device):
     broadcast = wp.array(ptr=x.ptr, shape=(4, 3), strides=(4, 0), dtype=float, device=device)
     with test.assertRaisesRegex(ValueError, "zero stride"):
         ls.States(broadcast)
+    # A zero stride over a dimension of size 1 repeats nothing.
+    singleton = wp.array(ptr=x.ptr, shape=(4, 1), strides=(4, 0), dtype=float, device=device)
+    test.assertEqual(ls.States(singleton).num_problems, 4)
     problem = ls.Problem()
     problem.add_factor(slot_to_target, ls.States(x), x.reshape((1, 4))[:, 0])
     with test.assertRaisesRegex(ValueError, "shares memory with the"):

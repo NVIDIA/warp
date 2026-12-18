@@ -195,6 +195,9 @@ class LevenbergMarquardt {
     if (m.finite() && accept && m.new_cost < options.cost_tolerance) {
       s.termination = kCostTolerance;
     } else if (m.finite() && m.step_norm_squared < options.state_tolerance) {
+      // Also on rejected steps: at a minimum on an active bound, or where float32 can no longer
+      // lower the cost, every step is rejected while λ grows and the step shrinks to nothing.
+      // That is convergence, not a failure.
       s.termination = kStateTolerance;
     } else if (accept && m.predicted_reduction < options.relative_reduction_tolerance * m.cost) {
       // Only a taken step's model says the solve has converged; a rejected step's model was wrong.
