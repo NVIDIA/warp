@@ -1326,16 +1326,29 @@ def _plain_parameter_count(signature: inspect.Signature) -> int | None:
     return None
 
 
+def _func_plain_parameter_count(func) -> int | None:
+    signature = func.signature
+    count = func.__dict__.get("_plain_parameter_count")
+    if count is None or count[0] is not signature:
+        count = func._plain_parameter_count = (signature, _plain_parameter_count(signature))
+    return count[1]
+
+
+def _bind(func, args, kwargs) -> inspect.BoundArguments:
+    """Return ``func.signature.bind(*args, **kwargs)``, skipping its cost for plain positional calls."""
+    if not kwargs and len(args) == _func_plain_parameter_count(func):
+        return inspect.BoundArguments(func.signature, dict(zip(func.signature.parameters, args, strict=True)))
+    return func.signature.bind(*args, **kwargs)
+
+
 def func_match_args(func, arg_types, kwarg_types, allow_erasure=False):
     signature = func.signature
     if type(arg_types) is tuple and kwarg_types == {} and func.defaults == {}:
         # binding positional arguments to such parameters succeeds exactly when the counts are equal,
         # so skip Signature.bind(), which is costly on this hot path
-        count = func.__dict__.get("_plain_parameter_count")
-        if count is None or count[0] is not signature:
-            count = func._plain_parameter_count = (signature, _plain_parameter_count(signature))
-        if count[1] is not None:
-            return len(arg_types) == count[1] and _match_bound_arg_types(func, arg_types, allow_erasure)
+        count = _func_plain_parameter_count(func)
+        if count is not None:
+            return len(arg_types) == count and _match_bound_arg_types(func, arg_types, allow_erasure)
 
     try:
         # Try to bind the given arguments to the function's signature.
@@ -1383,14 +1396,13 @@ def _match_bound_arg_types(func, bound_arg_types, allow_erasure):
         param_type = strip_reference(func_arg_type)
 
         # Handle array polymorphism (e.g., passing a fixed array to a function taking an array).
-        func_concrete = concrete_array_type(param_type)
-        bound_concrete = concrete_array_type(bound_arg_type_stripped)
-        if (
-            is_array(param_type)
-            and (issubclass(func_concrete, bound_concrete) or issubclass(bound_concrete, func_concrete))
-            and types_equal_generic(param_type.dtype, bound_arg_type_stripped.dtype, match_generic=True)
-        ):
-            continue
+        if is_array(param_type):
+            func_concrete = concrete_array_type(param_type)
+            bound_concrete = concrete_array_type(bound_arg_type_stripped)
+            if (
+                issubclass(func_concrete, bound_concrete) or issubclass(bound_concrete, func_concrete)
+            ) and types_equal_generic(param_type.dtype, bound_arg_type_stripped.dtype, match_generic=True):
+                continue
 
         # check arg type matches input variable type
         if not types_equal_generic(param_type, bound_arg_type_stripped):
@@ -1864,6 +1876,10 @@ def specialize_callable_func(func, callable_arg_values):
 
 
 def get_arg_type(arg: Var | Any) -> type:
+    if type(arg) is Var and isinstance(arg.type, type):
+        # the common case, which the checks below would return unchanged
+        return arg.type
+
     arg = strip_reference(arg)
 
     if isinstance(arg, Var):
@@ -3078,9 +3094,9 @@ class Adjoint:
 
         # Bind the positional and keyword arguments to the function's signature
         # in order to process them as Python does it.
-        bound_args: inspect.BoundArguments = func.signature.bind(*args, **kwargs)
+        bound_args = _bind(func, args, kwargs)
         if arg_nodes is not None or kwarg_nodes is not None:
-            bound_arg_nodes = func.signature.bind(*(arg_nodes or ()), **(kwarg_nodes or {})).arguments
+            bound_arg_nodes = _bind(func, arg_nodes or (), kwarg_nodes or {}).arguments
         else:
             bound_arg_nodes = {}
 

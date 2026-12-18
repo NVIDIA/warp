@@ -3886,7 +3886,10 @@ def types_equal_generic(a, b, match_generic=True):
     if match_generic:
         a_is_seq = True
         a_is_tuple = True
-        if is_tuple(a):
+        if isinstance(a, type) and a is not tuple:
+            # no class is a sequence, which saves the checks below on this hot path
+            a_is_tuple = a_is_seq = False
+        elif is_tuple(a):
             a = a.types
         elif get_origin(a) is tuple:
             a = get_args(a)
@@ -3899,7 +3902,9 @@ def types_equal_generic(a, b, match_generic=True):
 
         b_is_seq = True
         b_is_tuple = True
-        if is_tuple(b):
+        if isinstance(b, type) and b is not tuple:
+            b_is_tuple = b_is_seq = False
+        elif is_tuple(b):
             b = b.types
         elif get_origin(b) is tuple:
             b = get_args(b)
@@ -3956,6 +3961,10 @@ def types_equal_generic(a, b, match_generic=True):
                 return False
 
         return True
+
+    if isinstance(a, type):
+        # none of the instance kinds below
+        return scalars_equal_generic(a, b, match_generic=match_generic)
 
     if is_array(a):
         return concrete_array_type(a) is concrete_array_type(b) and types_equal_generic(
@@ -4152,7 +4161,8 @@ def is_reference(t) -> builtins.bool:
 
 
 def strip_reference(arg: Any) -> Any:
-    if isinstance(arg, str):
+    # classes are neither references nor sequences, and the sequence check is slow
+    if isinstance(arg, (type, str)):
         return arg
 
     if is_reference(arg):
