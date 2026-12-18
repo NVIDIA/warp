@@ -453,9 +453,12 @@ from warp._src.utils import ScopedCapture as ScopedCapture
 
 from warp._src.context import is_conditional_graph_supported as is_conditional_graph_supported
 
+from warp._src.context import CaptureDependency as CaptureDependency
 from warp._src.context import Graph as Graph
 from warp._src.context import capture_begin as capture_begin
 from warp._src.context import capture_end as capture_end
+from warp._src.context import capture_get_dependencies as capture_get_dependencies
+from warp._src.context import capture_set_dependencies as capture_set_dependencies
 from warp._src.context import capture_launch as capture_launch
 from warp._src.context import capture_save as capture_save
 from warp._src.context import capture_load as capture_load

@@ -8,6 +8,7 @@
 #if WP_ENABLE_CUDA
 
 #include <atomic>
+#include <unordered_map>
 #include <vector>
 
 #include <cudaTypedefs.h>
@@ -387,6 +388,13 @@ struct FreeInfo {
     bool is_async = false;
 };
 
+#if CUDA_VERSION >= 12040
+struct CaptureFrontier {
+    std::vector<cudaGraphNode_t> nodes;
+    std::vector<cudaGraphEdgeData> edges;
+};
+#endif
+
 struct CaptureInfo {
     CUstream stream = NULL;  // the main stream where capture begins and ends
     CUcontext context = NULL;  // context where capture was started
@@ -395,6 +403,10 @@ struct CaptureInfo {
     std::atomic<bool> conditional_alloc_failed { false };
     cudaStreamCaptureMode mode = cudaStreamCaptureModeThreadLocal;  // mode used to open the capture (for pause/resume)
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)
+#if CUDA_VERSION >= 12040
+    // The parent and its conditional bodies take turns capturing on the same stream.
+    std::unordered_map<cudaGraph_t, CaptureFrontier> paused_frontiers;
+#endif
 };
 
 struct StreamInfo {

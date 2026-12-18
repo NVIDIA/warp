@@ -6779,6 +6779,58 @@ See :ref:`devices` for the available aliases and how to change the default devic
 """
 
 
+class CaptureDependency:
+    """A handle to a dependency of the next captured operation.
+
+    Handles are returned by :func:`wp.capture_get_dependencies` and passed back to
+    :func:`wp.capture_set_dependencies`; there is no other way to obtain one. A handle is valid only during the
+    capture that issued it: :func:`wp.capture_set_dependencies` rejects a handle of another capture, including the
+    capture of the body of :func:`wp.capture_if` or :func:`wp.capture_while`, which records into a graph of its
+    own.
+
+    Handles are immutable. They can be compared and hashed: two handles are equal when they name the same
+    dependency of the same capture.
+    """
+
+    __slots__ = ("_capture_id", "_node")
+
+    def __new__(cls, *args, **kwargs):
+        raise TypeError("CaptureDependency handles are returned by wp.capture_get_dependencies()")
+
+    @classmethod
+    def _create(cls, capture_id: int, node: int) -> CaptureDependency:
+        """Create the handle of ``node`` (a ``cudaGraphNode_t``) in the capture ``capture_id``."""
+        handle = object.__new__(cls)
+        object.__setattr__(handle, "_capture_id", int(capture_id))
+        object.__setattr__(handle, "_node", int(node))
+        return handle
+
+    @property
+    def cuda_node(self) -> int | None:
+        """The CUDA graph node pointer as an integer, or ``None`` if this dependency has no CUDA node.
+
+        The pointer is borrowed from the graph. Use it only during the capture that issued this handle.
+        """
+        return self._node
+
+    def __setattr__(self, name, value):
+        raise AttributeError("CaptureDependency is immutable")
+
+    def __delattr__(self, name):
+        raise AttributeError("CaptureDependency is immutable")
+
+    def __eq__(self, other):
+        if not isinstance(other, CaptureDependency):
+            return NotImplemented
+        return self._capture_id == other._capture_id and self._node == other._node
+
+    def __hash__(self):
+        return hash((self._capture_id, self._node))
+
+    def __repr__(self):
+        return "<CaptureDependency>"
+
+
 class Graph:
     """A handle to a captured graph of Warp operations.
 
@@ -8552,6 +8604,20 @@ class Runtime:
             self.core.wp_cuda_thread_exchange_capture_mode.restype = ctypes.c_int
             self.core.wp_cuda_stream_get_capture_id.argtypes = [ctypes.c_void_p]
             self.core.wp_cuda_stream_get_capture_id.restype = ctypes.c_uint64
+            self.core.wp_cuda_stream_get_capture_dependencies.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            self.core.wp_cuda_stream_get_capture_dependencies.restype = ctypes.c_bool
+            self.core.wp_cuda_stream_set_capture_dependencies.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_size_t,
+            ]
+            self.core.wp_cuda_stream_set_capture_dependencies.restype = ctypes.c_bool
             self.core.wp_cuda_stream_get_priority.argtypes = [ctypes.c_void_p]
             self.core.wp_cuda_stream_get_priority.restype = ctypes.c_int
 
@@ -14081,12 +14147,128 @@ def is_conditional_graph_supported() -> bool:
     )
 
 
+def capture_get_dependencies(device: DeviceLike = None, stream: Stream | None = None) -> tuple[CaptureDependency, ...]:
+    """Return the nodes the next operation captured on a stream will depend on.
+
+    During CUDA graph capture, operations depend on the stream's current dependency set and then replace it with
+    themselves. Together with :func:`capture_set_dependencies`, this lets one stream capture independent branches:
+
+    .. code-block:: python
+
+        with wp.ScopedCapture() as capture:
+            fork = wp.capture_get_dependencies()
+            tails = []
+            for a in arrays:
+                wp.capture_set_dependencies(fork)
+                wp.launch(work, dim=n, inputs=[a])
+                tails += wp.capture_get_dependencies()
+            # join branches before work that reads all of them
+            wp.capture_set_dependencies(tails)
+            wp.launch(combine, dim=n, inputs=arrays)
+
+    The returned :class:`CaptureDependency` handles are valid only during this active capture. The caller owns the
+    ordering between branches; unordered operations may run concurrently.
+
+    Args:
+        device: The CUDA device whose current stream is queried, if ``stream`` is ``None``.
+        stream: The capturing CUDA stream. If ``None``, use the current stream of ``device``.
+
+    Returns:
+        The capture dependency node handles, in CUDA's order.
+
+    Raises:
+        RuntimeError: If the stream is not capturing.
+        RuntimeError: If ``stream`` is omitted and ``device`` is not a CUDA device.
+    """
+    if runtime is None:
+        init()
+
+    if stream is None:
+        device = runtime.get_device(device)
+        if not device.is_cuda:
+            raise RuntimeError("Must be a CUDA device")
+        stream = device.stream
+
+    count = ctypes.c_size_t()
+    query = runtime.core.wp_cuda_stream_get_capture_dependencies
+    if not query(stream.device.context, stream.cuda_stream, None, ctypes.byref(count)):
+        raise RuntimeError(runtime.get_error_string())
+    nodes = (ctypes.c_void_p * count.value)()
+    if count.value and not query(stream.device.context, stream.cuda_stream, nodes, ctypes.byref(count)):
+        raise RuntimeError(runtime.get_error_string())
+    capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
+    return tuple(CaptureDependency._create(capture_id, node) for node in nodes[: count.value])
+
+
+def capture_set_dependencies(
+    dependencies: Sequence[CaptureDependency], device: DeviceLike = None, stream: Stream | None = None
+) -> None:
+    """Replace the nodes the next operation captured on a stream will depend on.
+
+    ``dependencies`` must be :class:`CaptureDependency` handles returned by :func:`capture_get_dependencies` during the
+    active capture. A handle from another capture is rejected. Later operations depend only on these nodes, so
+    operations from the same dependency set form independent branches. An empty sequence makes the next operation a
+    root, and a node listed several times counts once. A graph launch completes when all branches complete, whether
+    or not they were joined.
+
+    A capture started with ``apic=True`` refuses this call: a saved graph does not keep dependency sets, so the
+    graph loaded from it would order work that the live graph left independent.
+
+    Args:
+        dependencies: Handles from this capture. An empty sequence makes the next operation a root.
+        device: The CUDA device whose current stream is updated, if ``stream`` is ``None``.
+        stream: The capturing CUDA stream. If ``None``, use the current stream of ``device``.
+
+    Raises:
+        TypeError: If ``dependencies`` contains anything but :class:`CaptureDependency` handles.
+        RuntimeError: If the stream is not capturing or a node belongs to another capture.
+        RuntimeError: If the capture was started with ``apic=True``.
+        RuntimeError: If ``stream`` is omitted and ``device`` is not a CUDA device.
+    """
+    if runtime is None:
+        init()
+
+    if stream is None:
+        device = runtime.get_device(device)
+        if not device.is_cuda:
+            raise RuntimeError("Must be a CUDA device")
+        stream = device.stream
+
+    if _get_apic_capture_for_device(stream.device, stream) is not None:
+        raise RuntimeError(
+            "capture_set_dependencies() is not supported in a capture started with apic=True: "
+            "a saved graph does not keep dependency sets"
+        )
+
+    dependencies = tuple(dependencies)
+    for node in dependencies:
+        if not isinstance(node, CaptureDependency):
+            raise TypeError(
+                "capture_set_dependencies() expects CaptureDependency handles returned by capture_get_dependencies(), "
+                f"got {type(node).__name__}"
+            )
+    if dependencies:
+        # zero when the stream is not capturing, which the native call reports
+        capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
+        if capture_id and any(node._capture_id != capture_id for node in dependencies):
+            raise RuntimeError(
+                "capture_set_dependencies() was given a node of another capture; "
+                "use handles returned by capture_get_dependencies() during the capture that is active on the stream"
+            )
+    array = (ctypes.c_void_p * len(dependencies))(*(node._node for node in dependencies))
+    if not runtime.core.wp_cuda_stream_set_capture_dependencies(
+        stream.device.context, stream.cuda_stream, array, len(dependencies)
+    ):
+        raise RuntimeError(runtime.get_error_string())
+
+
 def capture_pause(
     device: DeviceLike = None,
     stream: Stream | None = None,
     *,
     _suspend_apic_recording: bool = True,
 ) -> Graph:
+    """Suspend capture, preserving the CUDA stream's dependencies for the matching resume."""
     # ---- CPU APIC capture path ----
     # A CPU APIC capture has no CUDA stream to pause; suspend byte-stream
     # recording instead so host operations performed while paused (e.g. creating
@@ -14142,6 +14324,7 @@ def capture_resume(
     *,
     _resume_apic_recording: bool = True,
 ):
+    """Resume a paused capture, or enter a new conditional body using its existing leaf nodes."""
     # ---- CPU APIC capture path ---- (mirror of capture_pause)
     if graph is not None and graph.device.is_cpu and graph._apic_capture is not None:
         # After capture_end() the graph keeps _apic_capture for replay, so guard
@@ -14534,6 +14717,8 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
     The condition value is retrieved from the first element of the ``condition`` array.
 
     The ``while_body`` callback is responsible for updating the condition value so the loop can terminate.
+    During a CUDA graph capture the condition is read once everything the body recorded has completed, including
+    branches that the body recorded with :func:`capture_set_dependencies` and did not join.
 
     This function is particularly useful during graph capture, but can be used without graph capture as well.
     CUDA 12.4+ is required for CUDA graph conditional nodes. A :class:`Graph` loop body must be a finished
