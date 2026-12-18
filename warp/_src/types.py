@@ -9517,12 +9517,19 @@ class HashGrid:
 generic_types = (Any, Scalar, Float, Int)
 
 
+def _tile_shape_is_generic(shape):
+    return shape is Any or shape is tuple or get_origin(shape) is tuple
+
+
 def type_is_generic(t):
     if t in generic_types:
         return True
 
     if is_array(t):
         return type_is_generic(t.dtype)
+
+    if is_tile(t):
+        return type_is_generic(t.dtype) or _tile_shape_is_generic(t.shape)
 
     if get_origin(t) is tuple:
         return True
@@ -9598,6 +9605,13 @@ def type_matches_template(arg_type, template_type):
         if not type_matches_template(arg_type.dtype, template_type.dtype):
             return False
         if arg_type.ndim != template_type.ndim:
+            return False
+    elif is_tile(template_type):
+        if not is_tile(arg_type):
+            return False
+        if not type_matches_template(arg_type.dtype, template_type.dtype):
+            return False
+        if not _tile_shape_is_generic(template_type.shape) and tuple(arg_type.shape) != tuple(template_type.shape):
             return False
     elif template_type == Float:
         return arg_type in float_types
@@ -9813,13 +9827,14 @@ def get_type_code(arg_type) -> str:
     elif isinstance(arg_type, warp._src.codegen.Struct):
         return arg_type.native_name
     elif isinstance(arg_type, tile):
-        shape_string = "?" if arg_type.shape is Any else "".join(str(num) for num in arg_type.shape)
+        shape_string = "?" if _tile_shape_is_generic(arg_type.shape) else "x".join(str(num) for num in arg_type.shape)
         storage = "s" if arg_type.storage == "shared" else "r"
         dtype_code = "?" if arg_type.dtype is Any else get_type_code(arg_type.dtype)
         return f"t{storage}{shape_string}{dtype_code}"
     elif isinstance(arg_type, tile_stack):
-        dtype_code = get_type_code(arg_type.dtype)
-        return f"ts{arg_type.capacity}{dtype_code}"
+        capacity_code = "?" if arg_type.capacity is Any else str(arg_type.capacity)
+        dtype_code = "?" if arg_type.dtype is Any else get_type_code(arg_type.dtype)
+        return f"tstk{capacity_code}{dtype_code}"
     elif arg_type == Scalar:
         # generic scalar type
         return "s?"
