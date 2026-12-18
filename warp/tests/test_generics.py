@@ -684,6 +684,33 @@ def test_annotations_kernel():
     wp.expect_eq(mat_scalar_annotation_func(mf64), wp.float64(10))
 
 
+mat_1x11f = wp.types.matrix(shape=(1, 11), dtype=float)
+mat_11x1f = wp.types.matrix(shape=(11, 1), dtype=float)
+
+
+@wp.func
+def generic_matrix_corner(m: Any):
+    return m[0, 0]
+
+
+@wp.func
+def overloaded_matrix_corner(m: mat_1x11f):
+    return m[0, 0]
+
+
+@wp.func
+def overloaded_matrix_corner(m: mat_11x1f):
+    return m[0, 0] * 10.0
+
+
+@wp.kernel
+def test_matrix_shape_type_code_collision_kernel():
+    a = mat_1x11f(1.0)
+    b = mat_11x1f(2.0)
+    wp.expect_eq(generic_matrix_corner(a) + generic_matrix_corner(b) + generic_matrix_corner(a), 4.0)
+    wp.expect_eq(overloaded_matrix_corner(a) + overloaded_matrix_corner(b), 21.0)
+
+
 class TestGenerics(unittest.TestCase):
     pass
 
@@ -782,6 +809,13 @@ add_kernel_test(
 add_function_test(TestGenerics, "test_type_operator_misspell", test_type_operator_misspell, devices=devices)
 add_function_test(TestGenerics, "test_type_attribute_error", test_type_attribute_error, devices=devices)
 add_kernel_test(TestGenerics, name="test_annotations_kernel", kernel=test_annotations_kernel, dim=1, devices=devices)
+add_kernel_test(
+    TestGenerics,
+    name="test_matrix_shape_type_code_collision",
+    kernel=test_matrix_shape_type_code_collision_kernel,
+    dim=1,
+    devices=devices,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
