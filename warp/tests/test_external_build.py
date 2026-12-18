@@ -21,38 +21,28 @@ from warp._src import logger as _logger_module
 from warp.tests.unittest_utils import add_function_test, get_test_devices
 
 
-class NativeColor(ctypes.Structure):
-    _fields_ = [("r", ctypes.c_float), ("g", ctypes.c_float), ("b", ctypes.c_float)]
+@wp.experimental.build.native_type(native_name="warp_test::Color", initializer="aggregate")
+class NativeColor:
+    r: wp.float32
+    g: wp.float32
+    b: wp.float32
 
 
-class NativePixel(ctypes.Structure):
-    _fields_ = [("color", NativeColor), ("index", ctypes.c_int32)]
+@wp.experimental.build.native_type(native_name="warp_test::Pixel", initializer="aggregate")
+class NativePixel:
+    color: NativeColor
+    index: wp.int32
 
 
-class NativeImage(ctypes.Structure):
-    _fields_ = [("handle", ctypes.c_uint64)]
+@wp.experimental.build.native_type(native_name="warp_test::Image")
+class NativeImage:
+    _handle: wp.handle
 
 
-wp.experimental.build.add_native_type(
-    NativeColor,
-    native_name="warp_test::Color",
-    fields={"r": wp.float32, "g": wp.float32, "b": wp.float32},
-    initializer="aggregate",
-)
-wp.experimental.build.add_native_type(
-    NativePixel,
-    native_name="warp_test::Pixel",
-    fields={"color": NativeColor, "index": wp.int32},
-    initializer="aggregate",
-)
-wp.experimental.build.add_native_type(NativeImage, native_name="warp_test::Image")
-wp.experimental.build.add_builtin(
-    "_test_native_scale",
-    {"value": NativeColor, "scale": wp.float32},
-    NativeColor,
-    native_name="warp_test::scale",
-    is_global=True,
-)
+@wp.experimental.build.native_func(native_name="warp_test::scale", is_global=True)
+def _test_native_scale(value: NativeColor, scale: wp.float32) -> NativeColor: ...
+
+
 wp.experimental.build.add_builtin(
     "_test_native_image_handle",
     {"image": NativeImage},
@@ -1185,7 +1175,7 @@ def test_native_value_types(test, device):
     opaque_numpy = images.numpy()
     test.assertEqual(opaque_numpy.dtype, np.dtype(f"V{ctypes.sizeof(NativeImage)}"))
     opaque_roundtrip = wp.array(opaque_numpy, dtype=NativeImage, device=device)
-    test.assertEqual([value.handle for value in opaque_roundtrip.list()], [11, 29])
+    test.assertEqual([value._handle for value in opaque_roundtrip.list()], [11, 29])
 
     structured_opaque_data = np.zeros(2, dtype=[("handle", np.uint64)])
     with test.assertRaisesRegex(RuntimeError, "Invalid source data type for native array"):
@@ -1400,7 +1390,10 @@ class TestExternalBuild(unittest.TestCase):
         self.assertIs(warp.experimental.build.add_builtin, external_build.add_builtin)
         self.assertIs(warp.experimental.build.add_native_type, external_build.add_native_type)
         self.assertIs(warp.experimental.build.native_func, external_build.native_func)
-        self.assertEqual(warp.experimental.build.__all__, ["add_builtin", "add_native_type", "native_func"])
+        self.assertIs(warp.experimental.build.native_type, external_build.native_type)
+        self.assertEqual(
+            warp.experimental.build.__all__, ["add_builtin", "add_native_type", "native_func", "native_type"]
+        )
 
     def test_deprecated_build_experimental_attribute(self):
         saved_verbose = wp.config.verbose_warnings
@@ -2133,6 +2126,79 @@ class TestExternalBuild(unittest.TestCase):
                 initializer="aggregate",
             )
 
+    def test_inferred_native_fields_match_explicit_registration(self):
+        """Infer scalar storage without conflating half floats or nested schemas."""
+        storage = [
+            ("flag", ctypes.c_bool, wp.bool),
+            ("i8", ctypes.c_int8, wp.int8),
+            ("u8", ctypes.c_uint8, wp.uint8),
+            ("i16", ctypes.c_int16, wp.int16),
+            ("u16", ctypes.c_uint16, wp.uint16),
+            ("i32", ctypes.c_int32, wp.int32),
+            ("u32", ctypes.c_uint32, wp.uint32),
+            ("i64", ctypes.c_int64, wp.int64),
+            ("u64", ctypes.c_uint64, wp.uint64),
+            ("f32", ctypes.c_float, wp.float32),
+            ("f64", ctypes.c_double, wp.float64),
+            ("color", NativeColor, NativeColor),
+            ("long_alias", ctypes.c_long, wp.int64 if ctypes.sizeof(ctypes.c_long) == 8 else wp.int32),
+        ]
+
+        class InferredValue(ctypes.Structure):
+            _fields_ = [(name, ctype) for name, ctype, _ in storage]
+
+        wp.build_experimental.add_native_type(
+            InferredValue, native_name="warp_test::InferredValue", fields="auto", initializer="aggregate"
+        )
+        # Explicit and inferred schemas have identical registration and cache identity.
+        self.assertIs(
+            wp.build_experimental.add_native_type(
+                InferredValue,
+                native_name="warp_test::InferredValue",
+                fields={name: dtype for name, _, dtype in storage},
+                initializer="aggregate",
+            ),
+            InferredValue,
+        )
+        self.assertEqual(InferredValue._wp_native_type_.fields, tuple((name, dtype) for name, _, dtype in storage))
+
+    def test_inferred_native_fields_reject_ambiguous_storage(self):
+        """Require an explicit contract for pointers, arrays, and unknown layouts."""
+
+        class Unregistered(ctypes.Structure):
+            _fields_ = [("value", ctypes.c_float)]
+
+        for storage in (
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_float * 3,
+            ctypes.c_char,
+            Unregistered,
+        ):
+            with self.subTest(storage=storage):
+
+                class Unsupported(ctypes.Structure):
+                    _fields_ = [("value", storage)]
+
+                with self.assertRaisesRegex(TypeError, "Cannot infer Warp type.*'value'.*explicit fields"):
+                    wp.build_experimental.add_native_type(
+                        Unsupported, native_name="warp_test::UnsupportedInference", fields="auto"
+                    )
+                self.assertFalse(hasattr(Unsupported, "_wp_native_type_"))
+
+        class BitField(ctypes.Structure):
+            _fields_ = [("value", ctypes.c_uint32, 2)]
+
+        class Inherited(Unregistered):
+            _fields_ = (("other", ctypes.c_float),)
+
+        for ctype, message in ((BitField, "Bit-field"), (Inherited, "inherited ctypes fields")):
+            with self.subTest(ctype=ctype), self.assertRaisesRegex(TypeError, message):
+                wp.build_experimental.add_native_type(ctype, native_name="warp_test::InvalidInference", fields="auto")
+
+        with self.assertRaisesRegex(TypeError, "fields must be a mapping, 'auto', or None"):
+            wp.build_experimental.add_native_type(Unregistered, native_name="warp_test::InvalidInference", fields="all")
+
     def test_padded_native_type_numpy_roundtrip(self):
         """Verify padded native arrays round-trip through Warp's NumPy output."""
 
@@ -2154,6 +2220,28 @@ class TestExternalBuild(unittest.TestCase):
         value = restored.list()[0]
 
         self.assertEqual((value.tag, value.value), (7, 13))
+
+    def test_native_type_layout_only_pointer(self):
+        @wp.experimental.build.native_type(native_name="warp_test::NativePointerLayout")
+        class Descriptor:
+            tag: wp.uint8
+            _data: ctypes.c_void_p
+
+        class ReferenceLayout(ctypes.Structure):
+            _fields_ = [("tag", ctypes.c_uint8), ("data", ctypes.c_void_p)]
+
+        self.assertEqual(ctypes.sizeof(Descriptor), ctypes.sizeof(ReferenceLayout))
+        self.assertEqual(ctypes.alignment(Descriptor), ctypes.alignment(ReferenceLayout))
+        self.assertEqual(Descriptor._data.offset, ReferenceLayout.data.offset)
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def read_pointer(descriptors: wp.array[Descriptor], out: wp.array[wp.uint64]):
+            out[0] = descriptors[0]._data
+
+        data = wp.array([Descriptor(7, None)], dtype=Descriptor, device="cpu")
+        out = wp.zeros(1, dtype=wp.uint64, device="cpu")
+        with self.assertRaisesRegex(wp.WarpCodegenAttributeError, "_data"):
+            wp.launch(read_pointer, dim=1, inputs=[data], outputs=[out], device="cpu")
 
     def test_add_native_type_equivalent_redefinition(self):
         """Match an equivalent reloaded class to its registered native type."""

@@ -479,15 +479,68 @@ discarding earlier settings:
 External Native Value Types
 ---------------------------
 
-External C++ value types can be used directly as kernel annotations, built-in
-arguments and return values, Warp struct fields, and array dtypes. Define the
-host ABI with :class:`ctypes.Structure` and register the same class:
+Use :func:`warp.experimental.build.native_type` to pass a C++ struct to a Warp
+kernel. For example, suppose your renderer defines a ``Color`` type. Here we
+include its C++ definition directly so you can run the example as a Python
+script.
+
+.. testcode:: native_values
+
+    import warp as wp
+    from warp.experimental.build import native_type
+
+    header = """
+    namespace render {
+    struct Color { float r, g, b; };
+    }
+    """
+
+Set ``native_name`` to the C++ type's full name, including its namespace,
+and declare the fields in the same order and with matching types.
+
+.. testcode:: native_values
+
+    @native_type(native_name="render::Color", initializer="aggregate")
+    class Color:
+        r: wp.float32
+        g: wp.float32
+        b: wp.float32
+
+You can now pass a ``Color`` to a kernel, read its fields, and store a new
+color in an array. Here the kernel halves each color channel:
+
+.. testcode:: native_values
+
+    @wp.kernel
+    def dim_color(color: Color, out: wp.array[Color]):
+        out[0] = Color(color.r * 0.5, color.g * 0.5, color.b * 0.5)
+
+    options = wp.ModuleBuildOptions(extra_cpu_preamble=header, extra_cuda_preamble=header)
+    wp.set_module_options({"extra_build_options": options}, module=dim_color.module)
+
+    out = wp.empty(1, dtype=Color)
+    wp.launch(dim_color, dim=1, inputs=[Color(1.0, 0.5, 0.0)], outputs=[out])
+    print(out.list()[0].r)
+
+.. testoutput:: native_values
+
+    0.5
+
+Use ``initializer="aggregate"`` to construct a value from all its fields
+**inside a kernel**, as in ``Color(r, g, b)`` above. This requires exposing
+every field. You can omit it if the kernel only reads the argument or makes a
+copy with ``Color(color)``.
+
+Using an Existing ctypes Class
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If your library already uses ``ctypes`` to represent C++ types in Python,
+you can reuse those classes without rewriting them with ``@native_type``.
+For example, your library might already define ``Color`` like this:
 
 .. code:: python
 
     import ctypes
-    import warp as wp
-    import warp.experimental.build
 
     class Color(ctypes.Structure):
         _fields_ = [
@@ -496,47 +549,93 @@ host ABI with :class:`ctypes.Structure` and register the same class:
             ("b", ctypes.c_float),
         ]
 
-    wp.experimental.build.add_native_type(
-        Color,
-        native_name="render::Color",
-        fields={"r": wp.float32, "g": wp.float32, "b": wp.float32},
-        initializer="aggregate",
-    )
-
-The exact C++ definition must be made visible using the module preamble and
-include-directory options above. Warp emits compile-time checks for standard
-layout, trivial copyability, size, and alignment. CPU and CUDA compilation
-also check each exposed member's C++ type. CPU compilation checks every exposed
-field offset, while CUDA compilation checks each field size. Setting
-``initializer="aggregate"`` opts into ordered field construction such as
-``Color(r, g, b)`` inside kernels. In this mode, ``fields`` must contain every
-ctypes field in declaration order. Without it, only default construction is
-available.
-
-Pass ``fields=None`` (the default) for an opaque type. Opaque values can cross
-kernel and registered built-in boundaries and can be stored in arrays, but
-their members and captured constants are not exposed. Warp does not manage
-resources referenced by opaque values; the external package remains
-responsible for their ownership and lifetime.
-
-Native value types do not automatically gain arithmetic or differentiation.
-Register operations explicitly with :func:`warp.experimental.build.add_builtin`,
-and leave ``requires_grad`` disabled on Warp arrays containing native value types.
-
-A native value can provide context to a Warp function. For example, this helper
-uses a native ``Color`` without differentiating the color itself:
+In place of the decorated ``Color`` declaration above, register the existing
+class with :func:`warp.experimental.build.add_native_type`:
 
 .. code:: python
 
-    @wp.func
-    def scale_with_context(color: Color, value: float):
-        """Scale a differentiable value using a C++ Color."""
-        return color.r * value
+    from warp.experimental.build import add_native_type
 
-Warp computes the derivative with respect to ``value``; ``color.r`` has no
-gradient. This also works with Warp arrays of ``Color`` values and native value
-fields inside Warp structs. Ordinary floating-point fields in those Warp structs remain
-differentiable.
+    add_native_type(
+        Color,
+        native_name="render::Color",
+        fields="auto",
+        initializer="aggregate",
+    )
+
+With ``fields="auto"``, Warp reads the field names and types from ``_fields_``.
+The same ``dim_color`` kernel can now read ``color.r``, ``color.g``, and
+``color.b`` without any changes.
+
+Passing a Buffer to a C++ Function
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Suppose a C++ function reads a buffer and adds a bias to each value. Extend
+the C++ definition from the color example with a view and a function that
+reads from it:
+
+.. testcode:: native_values
+
+    header += """
+    namespace render {
+    struct FieldView { const float* data; float bias; };
+
+    CUDA_CALLABLE inline float read(FieldView view, int i) {
+        return view.data[i] + view.bias;
+    }
+    }
+    """
+
+Use ``ctypes.c_void_p`` for the pointer. The leading underscore in ``_data``
+keeps the pointer in the struct but hides it from Warp kernels. The kernel
+can change ``bias`` and call the C++ function to read the buffer.
+
+.. testcode:: native_values
+
+    import ctypes
+    from warp.experimental.build import native_func
+
+    @native_type(native_name="render::FieldView")
+    class FieldView:
+        _data: ctypes.c_void_p
+        bias: wp.float32
+
+    @native_func(native_name="render::read")
+    def read(view: FieldView, i: wp.int32) -> wp.float32: ...
+
+    @wp.kernel(enable_backward=False)
+    def sample(view: FieldView, out: wp.array[float]):
+        i = wp.tid()
+        local = FieldView(view)
+        local.bias += 2.0
+        out[i] = read(local, i)
+
+    options = wp.ModuleBuildOptions(extra_cpu_preamble=header, extra_cuda_preamble=header)
+    wp.set_module_options({"extra_build_options": options}, module=sample.module)
+
+    data = wp.array([2.0, 5.0], dtype=float)
+    view = FieldView(data.ptr, 1.0)
+    result = wp.empty(2, dtype=float)
+    wp.launch(sample, dim=2, inputs=[view], outputs=[result])
+    print(result.numpy())
+
+.. testoutput:: native_values
+
+    [5. 8.]
+
+Each thread adds ``2.0`` to its own copy of ``bias``. The original ``view.bias``
+stays at ``1.0``. Both views point to the same buffer, so keep ``data`` alive
+until the kernel finishes and launch on the device that owns the buffer.
+
+Use standard-layout, trivially copyable C++ types that support copy assignment.
+If a library object manages its own resources, keep it in C++ and pass a small
+view like ``FieldView`` to the kernel.
+
+Warp treats native values as constants during differentiation. Leave
+``requires_grad`` disabled on arrays of native values.
+
+With ``from __future__ import annotations``, define or import the types used in
+``@native_type`` and ``@native_func`` annotations at module scope.
 
 External Function Signatures
 ----------------------------
@@ -790,42 +889,49 @@ Limits when differentiating native value types
 Complete Addon Example
 ----------------------
 
-An addon should register its types and built-ins when imported, then expose a
-small helper that applies its build inputs to the module containing the user's
-kernels. For example, ``my_addon.py`` can contain:
+Suppose your addon provides a color and a function that scales it. Put
+both C++ definitions in ``include/my_addon.h``:
+
+.. code:: cpp
+
+    #pragma once
+
+    namespace my_addon {
+    struct Color { float r, g, b; };
+
+    CUDA_CALLABLE inline Color scale_color(Color color, float factor) {
+        return {color.r * factor, color.g * factor, color.b * factor};
+    }
+    }
+
+In ``my_addon.py``, use :func:`warp.experimental.build.native_type` to
+declare the fields and :func:`warp.experimental.build.native_func` to
+declare the function signature. Warp uses the Python function's name,
+module, annotations, and docstring. The implementation lives in the C++ header.
 
 .. code:: python
 
-    import ctypes
     from pathlib import Path
 
     import warp as wp
-    import warp.experimental.build
+    from warp.experimental.build import native_func, native_type
+
+    @native_type(native_name="my_addon::Color", initializer="aggregate")
+    class Color:
+        r: wp.float32
+        g: wp.float32
+        b: wp.float32
+
+    @native_func(native_name="my_addon::scale_color")
+    def scale_color(color: Color, factor: wp.float32) -> Color: ...
+
+In the same file, provide a helper that tells Warp where to find the header
+when compiling the user's kernels:
+
+.. code:: python
 
     include_dir = Path(__file__).parent / "include"
     header = include_dir / "my_addon.h"
-
-
-    class Color(ctypes.Structure):
-        _fields_ = [
-            ("r", ctypes.c_float),
-            ("g", ctypes.c_float),
-            ("b", ctypes.c_float),
-        ]
-
-
-    wp.experimental.build.add_native_type(
-        Color,
-        native_name="my_addon::Color",
-        fields={"r": wp.float32, "g": wp.float32, "b": wp.float32},
-        initializer="aggregate",
-    )
-    scale_color = wp.experimental.build.add_builtin(
-        "scale_color",
-        {"value": Color, "factor": wp.float32},
-        Color,
-        native_name="my_addon::scale_color",
-    )
 
     _build_options = wp.ModuleBuildOptions(
         extra_cuda_include_dirs=[include_dir],
@@ -871,41 +977,17 @@ configure each kernel module before its first launch or AOT compilation:
         use_ptx=True,
     )
 
-Function overloads are grouped by the Python module that calls ``add_builtin``.
-Another addon can register its own ``scale_color`` with the same input types.
-The assignment makes the returned handle available as ``my_addon.scale_color``.
-To register on behalf of an addon from a shared helper, forward the addon's
-``__name__`` as ``module=``. The argument also accepts a Python module object.
+To add an overload, repeat the decorated function name in the same Python
+module with different parameter types. Another addon can define its own
+``scale_color`` without affecting ``my_addon.scale_color``.
 
-For handwritten bindings, :func:`warp.experimental.build.native_func` uses
-the stub's name, module, annotations, and docstring to register the same
-kind of function. The stub body is ignored. Repeating the name in the same
-module with different parameter types adds an overload.
+Use ``is_global=True`` to extend a shared Warp operation, such as ``add`` for
+a custom type, or to keep existing ``wp.<name>`` calls working.
 
-.. code-block:: python
-
-    from warp.experimental.build import native_func
-
-    @native_func(native_name="my_addon::scale_color")
-    def scale_color(color: Color, factor: wp.float32) -> Color: ...
-
-Kernels call the decorated function as ``my_addon.scale_color(...)``, just
-as they would with the handle returned by ``add_builtin()``.
-
-The owning Python module, C++ ``native_name``, and consuming kernel module are
-independent. Ownership does not change the C++ symbol or apply build options.
-Two addons still cannot register incompatible layouts for the same C++ type.
-
-Use ``is_global=True`` for an overload of a shared Warp operation, such as
-``add`` for a custom type. Pass it on existing registrations that kernels
-access as ``wp.<name>``. For addon functions, export the returned handle and
-call it through the addon module instead.
-
-Register addon operations before declaring kernels that call them.
-
-Registrations are process-global and equivalent registrations are idempotent.
-Recreating a ctypes class on module reload does not make instances of the old
-and new Python classes interchangeable.
+For generated bindings, use ``add_native_type()`` and ``add_builtin()``
+directly. If a shared helper calls ``add_builtin()``, pass the addon's module
+object or dotted name as ``module=`` and assign the returned function to a
+name in the addon.
 
 Ahead-of-Time C++/CUDA Workflows
 --------------------------------

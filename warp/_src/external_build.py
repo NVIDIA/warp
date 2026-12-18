@@ -12,8 +12,10 @@ from collections.abc import Callable as _Callable
 from collections.abc import Mapping as _Mapping
 from dataclasses import dataclass as _dataclass
 from types import ModuleType as _ModuleType
+from typing import Literal as _Literal
 from typing import get_type_hints as _get_type_hints
 
+from warp._src import types as _types
 from warp._src.context import Function as _Function
 from warp._src.context import add_builtin as _add_builtin
 from warp._src.context import builtin_functions as _builtin_functions
@@ -25,10 +27,15 @@ from warp._src.types import type_repr as _type_repr
 from warp._src.types import type_size_in_bytes as _type_size_in_bytes
 from warp._src.types import type_to_warp as _type_to_warp
 
-__all__ = ["add_builtin", "add_native_type", "native_func"]
+__all__ = ["add_builtin", "add_native_type", "native_func", "native_type"]
 
 _NATIVE_NAME_RE = _re.compile(r"^(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*$")
 _native_types_by_name = {}
+# ctypes has no distinct half-precision float representation: c_uint16 must
+# infer uint16, while float16 and bfloat16 require an explicit field mapping.
+_CTYPES_SCALAR_TYPES = {
+    dtype._type_: dtype for dtype in (*_types.int_types, _types.float32, _types.float64, _types.bool)
+}
 
 
 @_dataclass(frozen=True)
@@ -301,11 +308,67 @@ def native_func(
     return register
 
 
+def native_type(*, native_name: str, initializer: str | None = None) -> _Callable[[type], type[_ctypes.Structure]]:
+    """Declare the host layout and Warp fields of an external C++ value type.
+
+    Annotate fields in C++ declaration order on a plain Python class. Warp
+    scalar and composite types and previously registered native types are
+    supported. Fields starting with an underscore occupy storage but are
+    hidden from kernels. These fields also accept ctypes storage types, such
+    as ``ctypes.c_void_p`` for a pointer.
+
+    Args:
+        native_name: Exact qualified C++ type name.
+        initializer: Kernel construction policy. See
+            :func:`warp.experimental.build.add_native_type` for supported modes.
+
+    Returns:
+        A decorator that produces a registered :class:`ctypes.Structure` subclass.
+    """
+
+    def register(cls: type) -> type[_ctypes.Structure]:
+        if type(cls) is not type or cls.__bases__ != (object,) or "__slots__" in vars(cls):
+            raise TypeError("@native_type requires a plain class without base classes or slots")
+
+        storage = []
+        exposed = {}
+        for name, annotation in _get_type_hints(cls).items():
+            if name in vars(cls):
+                raise TypeError(f"Native field {cls.__qualname__}.{name} cannot have a class value")
+            dtype = _type_to_warp(annotation)
+            if dtype in _types.scalar_and_bool_types or dtype is _types.handle:
+                ctype = dtype._type_
+            elif _types.is_native_type(dtype) or _types.type_is_composite(dtype):
+                ctype = dtype
+            elif name.startswith("_"):
+                # ctypes validates raw storage types when creating the layout.
+                ctype = annotation
+            else:
+                raise TypeError(f"Native field {cls.__qualname__}.{name} requires a Warp value type")
+            storage.append((name, ctype))
+            if not name.startswith("_"):
+                exposed[name] = dtype
+
+        ctype = type(
+            cls.__name__,
+            (cls, _ctypes.Structure),
+            {
+                "__module__": cls.__module__,
+                "__qualname__": cls.__qualname__,
+                "__doc__": cls.__doc__,
+                "_fields_": storage,
+            },
+        )
+        return add_native_type(ctype, native_name=native_name, fields=exposed or None, initializer=initializer)
+
+    return register
+
+
 def add_native_type(
     ctype: type[_ctypes.Structure],
     *,
     native_name: str,
-    fields: _Mapping[str, type] | None = None,
+    fields: _Mapping[str, type] | _Literal["auto"] | None = None,
     initializer: str | None = None,
 ) -> type[_ctypes.Structure]:
     """Register an external C++ value type for use in Warp kernels.
@@ -316,17 +379,26 @@ def add_native_type(
     alignment, and field layout as the C++ type. Warp verifies the size and
     alignment during compilation. CPU compilation also verifies exposed field
     offsets; CUDA compilation verifies exposed field sizes. The C++ type must
-    be standard-layout and trivially copyable.
+    be standard-layout and trivially copyable. Equivalent registrations for the
+    same C++ name share one native type identity, even when their Python classes
+    differ. Warp accepts these classes interchangeably at native argument and
+    array boundaries; ctypes construction in Python still follows ctypes rules.
 
     Args:
         ctype: Host ABI description and Python value class.
         native_name: Exact qualified C++ type name.
         fields: Ordered mapping of public C++ data members to Warp types.
-            Omit this for an opaque value type.
+            Set to ``"auto"`` to infer every ctypes field in declaration order:
+            booleans, integers, floats, doubles, and previously registered native
+            types are supported. Pointers, fixed-size arrays, unregistered nested
+            structures, and inherited ctypes layouts require an explicit mapping
+            or a flat descriptor. Omit this for an opaque value type.
         initializer: Set to ``"aggregate"`` to allow construction from all
             fields in kernels. In this mode, ``fields`` must list every ctypes
-            field in declaration order. Default construction is always
-            allowed.
+            field in declaration order. Default construction and explicit
+            value copies are independent of this policy. Value copies in
+            kernels require C++ copy assignment. The caller owns any resources
+            referenced by pointer fields and must keep them alive while kernels use them.
 
     Returns:
         ``ctype``, which is used directly as the Warp annotation and array
@@ -336,8 +408,9 @@ def add_native_type(
         raise TypeError(f"ctype must be a ctypes.Structure subclass, got {ctype!r}")
     if not isinstance(native_name, str) or not _NATIVE_NAME_RE.fullmatch(native_name):
         raise ValueError(f"native_name must be a qualified C++ identifier, got {native_name!r}")
-    if fields is not None and not isinstance(fields, _Mapping):
-        raise TypeError(f"fields must be a mapping or None, got {type(fields).__name__}")
+    infer_fields = isinstance(fields, str) and fields == "auto"
+    if fields is not None and not infer_fields and not isinstance(fields, _Mapping):
+        raise TypeError(f"fields must be a mapping, 'auto', or None, got {fields!r}")
     if initializer not in (None, "aggregate"):
         raise ValueError("initializer must be None or 'aggregate'")
     if initializer == "aggregate" and fields is None:
@@ -348,6 +421,21 @@ def add_native_type(
         if len(field) != 2:
             raise TypeError("Bit-field ctypes layouts are not supported for native value types")
         declared_fields[field[0]] = field[1]
+
+    if infer_fields:
+        if any("_fields_" in base.__dict__ for base in ctype.__mro__[1:]):
+            raise TypeError("fields='auto' does not support inherited ctypes fields; use a flat ctypes.Structure")
+        fields = {}
+        for name, storage_type in declared_fields.items():
+            dtype = _CTYPES_SCALAR_TYPES.get(storage_type)
+            if dtype is None and storage_type in _native_value_types:
+                dtype = storage_type
+            if dtype is None:
+                raise TypeError(
+                    f"Cannot infer Warp type for native field {name!r} from {storage_type.__name__}; "
+                    "use an explicit fields mapping or fields=None for an opaque type"
+                )
+            fields[name] = dtype
 
     canonical_fields = None
     field_offsets = ()
@@ -415,6 +503,7 @@ def add_native_type(
             raise RuntimeError(
                 f"Native C++ type name {native_name!r} is already registered with a different definition"
             )
+        info = named_type._wp_native_type_
 
     # Field metadata deliberately follows the same small protocol as Warp
     # structs, allowing existing attribute code generation to stay generic.

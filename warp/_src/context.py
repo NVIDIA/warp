@@ -3659,6 +3659,9 @@ class ModuleBuilder:
         elif isinstance(var_type, warp._src.codegen.Struct):
             for var in var_type.vars.values():
                 self._collect_native_types(var.type)
+        elif isinstance(var_type, warp._src.types.tuple_t):
+            for field_type in var_type.types:
+                self._collect_native_types(field_type)
 
     @staticmethod
     def _kernel_has_invalid_return_annotation(kernel):
@@ -11462,6 +11465,9 @@ def pack_arg(kernel, arg_type, arg_name, value, device, adjoint=False):
                 return arg_type(value)
             except Exception as e:
                 raise ValueError(f"Failed to convert argument for param {arg_name} to {type_str(arg_type)}") from e
+
+    elif warp._src.types.is_native_type(arg_type):
+        return warp._src.types.native_value_to_ctype(value, arg_type)
 
     elif issubclass(arg_type, ctypes.Structure):
         # ctypes Structure types (like texture1d_t, texture2d_t, texture3d_t)

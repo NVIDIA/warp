@@ -501,6 +501,23 @@ def _aggregate_vars(var_type):
     return var_type.vars
 
 
+def _constant_field(owner, name, dtype):
+    """Recover the declared Warp scalar type when reading a captured field."""
+    value = getattr(owner, name)
+    if dtype is warp._src.types.handle:
+        dtype = uint64
+    if dtype in warp._src.types.scalar_and_bool_types:
+        value = getattr(value, "value", value)
+        # Native ctypes fields store half floats as bits. Warp struct accessors already decode them.
+        if isinstance(owner, ctypes.Structure):
+            if dtype is float16:
+                value = half_bits_to_float(value)
+            elif dtype is bfloat16:
+                value = bfloat16_bits_to_float(value)
+        return dtype(value)
+    return value
+
+
 def _make_struct_field_constructor(field: str, var_type: type):
     if isinstance(var_type, Struct):
         return lambda ctype: var_type.instance_type(ctype=getattr(ctype, field))
@@ -664,9 +681,7 @@ def _make_struct_field_setter(cls, field: str, var_type: type):
     def set_native_value(inst, value):
         if value is None:
             value = var_type()
-        if not isinstance(value, var_type):
-            raise TypeError(f"Struct field '{field}' expects {var_type.__name__}, got {type(value).__name__}")
-        setattr(inst._ctype, field, value)
+        setattr(inst._ctype, field, warp._src.types.native_value_to_ctype(value, var_type))
 
     def set_vector_value(inst, value):
         # vector/matrix type, e.g. vec3
@@ -4295,6 +4310,8 @@ class Adjoint:
             return True
         if is_array(var_type):
             return Adjoint.type_contains_native_value(var_type.dtype)
+        if isinstance(var_type, tuple_t):
+            return any(Adjoint.type_contains_native_value(t) for t in var_type.types)
         return False
 
     def emit_Attribute(adj, node, aggregate=None, *, as_target=False):
@@ -4304,27 +4321,29 @@ class Adjoint:
         if aggregate is None:
             aggregate = adj.eval(node.value)
 
+        if isinstance(aggregate, Var):
+            dtype = strip_reference(aggregate.type)
+            if (
+                warp._src.types.is_native_type(dtype)
+                and node.attr not in _aggregate_vars(dtype)
+                and any(name == node.attr for name, *_ in getattr(dtype, "_fields_", ()))
+            ):
+                raise WarpCodegenAttributeError(f"Native field '{dtype.__name__}.{node.attr}' is not exposed to Warp")
+
         try:
             if isinstance(aggregate, Var) and aggregate.constant is not None:
                 # this case may occur when the attribute is a constant, e.g.: `IntEnum.A.value`
-                if warp._src.types.is_native_type(type(aggregate.constant)):
+                owner = aggregate.constant
+                if isinstance(owner, StructInstance) or warp._src.types.is_native_type(type(owner)):
+                    field = _aggregate_vars(aggregate.type).get(node.attr)
                     try:
-                        return adj.add_constant(getattr(aggregate.constant, node.attr))
+                        return adj.add_constant(
+                            _constant_field(owner, node.attr, field.type if field is not None else None)
+                        )
                     except AttributeError as e:
                         raise WarpCodegenAttributeError(
-                            f"Native type '{type(aggregate.constant).__name__}' has no field '{node.attr}'"
+                            f"Type '{type(owner).__name__}' has no field '{node.attr}'"
                         ) from e
-
-                if isinstance(aggregate.constant, StructInstance):
-                    # read the field at compile time, keeping its declared type
-                    field_type = _aggregate_vars(aggregate.type)[node.attr].type
-                    value = getattr(aggregate.constant, node.attr)
-                    if field_type is warp._src.types.handle:
-                        field_type = warp._src.types.uint64
-                    if field_type in warp._src.types.scalar_and_bool_types:
-                        # unwrap Warp scalars first so that e.g. wp.float64(inf) is not wrapped twice
-                        value = field_type(getattr(value, "value", value))
-                    return adj.add_constant(value)
 
                 # vector, quaternion, and transform constants use the regular component access below
                 if not isinstance(aggregate.constant, ctypes.Array):
@@ -5016,16 +5035,25 @@ class Adjoint:
         return result
 
     def emit_native_type_constructor(adj, native_type, node):
-        """Emit default or explicitly enabled aggregate construction."""
+        """Emit native default, copy, or explicitly enabled aggregate construction."""
         info = native_type._wp_native_type_
         if not node.args and not node.keywords:
             output = adj.add_var(native_type)
             adj.add_forward(f"{output.emit()} = {info.native_name}();")
             return output
 
+        source = None
+        if len(node.args) == 1 and not node.keywords:
+            source = adj.resolve_arg(node.args[0])
+            if types_equal(strip_reference(source.type), native_type):
+                output = adj.add_var(native_type)
+                source_expr = f"*({source.emit()})" if is_reference(source.type) else source.emit()
+                adj.add_forward(f"{output.emit()} = {source_expr};")
+                return output
+
         if info.initializer != "aggregate":
             raise WarpCodegenError(
-                f"Native type '{info.native_name}' only supports default construction; "
+                f"Native type '{info.native_name}' only supports default or copy construction; "
                 "register it with initializer='aggregate' to expose field construction"
             )
 
@@ -5036,7 +5064,7 @@ class Adjoint:
                 f"Native type '{info.native_name}' expects {len(fields)} constructor arguments, got {len(node.args)}"
             )
         for name, arg_node in zip(fields, node.args, strict=False):
-            values[name] = adj.resolve_arg(arg_node)
+            values[name] = source if source is not None else adj.resolve_arg(arg_node)
         for keyword in node.keywords:
             if keyword.arg is None:
                 raise WarpCodegenError("Native type constructors do not support **kwargs")
@@ -6447,10 +6475,11 @@ class Adjoint:
             reverse_operation = f"atomic_{operation}"
 
         adj.add_forward(forward_statement, replay=f"// {forward_statement}")
-        adj.add_reverse(
-            f"wp::adj_array_{reverse_operation}_slot({array_expression}, {adj.array_slot_adjoint(array_root)}, "
-            f"{rhs.emit_adj()}, {slot_accessor}, {index_expressions});"
-        )
+        if not adj.type_contains_native_value(slot.type):
+            adj.add_reverse(
+                f"wp::adj_array_{reverse_operation}_slot({array_expression}, {adj.array_slot_adjoint(array_root)}, "
+                f"{rhs.emit_adj()}, {slot_accessor}, {index_expressions});"
+            )
         adj._mark_array_write(array_root)
         return True
 
@@ -6683,7 +6712,8 @@ class Adjoint:
 
             adj.add_forward(f"{aggregate.emit()}.{attr_var.label} = {rhs.emit()};")
 
-            adj.add_reverse(f"{aggregate.emit_adj()}.{attr_var.label} = {{}};")
+            if not adj.type_contains_native_value(attr_var.type):
+                adj.add_reverse(f"{aggregate.emit_adj()}.{attr_var.label} = {{}};")
             if adj.is_differentiable_value_type(attr_var.type):
                 adj.add_reverse(f"{rhs.emit_adj()} += {aggregate.emit_adj()}.{attr_var.label};")
 
@@ -8441,7 +8471,7 @@ def constant_str(value):
                 f"Captured constants of opaque native type '{info.native_name}' are not supported; "
                 "pass the value as a kernel argument"
             )
-        arg_str = ", ".join(constant_str(getattr(value, name)) for name, _ in info.fields)
+        arg_str = ", ".join(constant_str(_constant_field(value, name, dtype)) for name, dtype in info.fields)
         return f"{info.native_name}{{{arg_str}}}"
 
     elif issubclass(value_type, StructInstance):

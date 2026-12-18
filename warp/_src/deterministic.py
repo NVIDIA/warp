@@ -1828,7 +1828,7 @@ def _add_deterministic_array_store(adj, target, indices, rhs):
     replay_store_call = f"{store_func.namespace}{func_name}({store_args});"
     adj.add_forward(guarded_store_call, replay=replay_store_call)
 
-    if store_func.is_differentiable:
+    if store_func.is_differentiable and not adj.type_contains_native_value(rhs.type):
         adj_args = tuple(strip_reference(x) for x in func_args)
         arg_str = adj.format_reverse_call_args(
             fwd_args,
