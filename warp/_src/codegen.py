@@ -3722,6 +3722,14 @@ class Adjoint:
                 f"Cannot compute gradient of '{func.key}': native value outputs do not have a gradient seed."
             )
 
+        for typ in return_types:
+            if warp._src.jet.is_jet_type(strip_reference(typ)):
+                raise WarpCodegenError(
+                    f"Cannot compute gradient of '{func.key}': it returns the jet type '{strip_reference(typ).cls.__name__}', "
+                    "and wp.grad() would seed only the jet's value field. Return a scalar such as the jet's "
+                    "value or one of its grad components, and take wp.grad() of that."
+                )
+
         if not adj.supports_native_adjoint(func, bound_arg_types.values(), return_types):
             raise WarpCodegenError(
                 f"Cannot compute gradient of '{func.key}': native context requires a Warp function body "
