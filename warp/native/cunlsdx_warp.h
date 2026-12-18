@@ -329,7 +329,9 @@ __device__ void solve_one(
         run(minimizer, problem, args, index, start_mode, iteration_budget);
     } else {
         static_assert(BlockDim == WP_TILE_BLOCK_DIM, "cunlsdx_minimize: launch with the minimizer's block_dim");
-        // One scratch slice per problem of the block (one for Block execution).
+        // One scratch slice per problem of the block (one for Block execution), at tile index x
+        // ScratchBytes: every tile of the block must use this layout, which the Python side
+        // enforces per module (_native._check_tile_layout).
         constexpr int kProblems = BlockDim / TileDim;
         char* shared = static_cast<char*>(tile_shared_storage_t::alloc(kProblems * ScratchBytes));
         void* scratch = shared + (static_cast<int>(threadIdx.x) / TileDim) * ScratchBytes;

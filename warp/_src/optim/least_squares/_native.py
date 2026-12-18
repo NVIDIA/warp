@@ -19,6 +19,7 @@ from __future__ import annotations
 import ctypes
 import enum
 import typing
+import weakref
 from dataclasses import dataclass
 
 import warp as wp
@@ -366,9 +367,32 @@ def _cholesky_ltos(config: NativeConfig, options, builder) -> tuple:
     return tuple(symbols), ltos
 
 
+# Module builder -> the (tile_dim, scratch bytes) of the tiled minimizers its kernels call.
+_TILE_LAYOUTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _check_tile_layout(config: NativeConfig, builder) -> None:
+    """The tiles of a block find their scratch slices at tile index x scratch bytes, so tiles that
+    run minimizers with different slice layouts would overwrite each other's scratch. Warp sizes
+    shared memory per kernel and cannot tell which tiles take which branch, so a module may call
+    tiled minimizers of one layout only."""
+    if builder is None or config.problems_per_block == 1:
+        return
+    layout = (config.tile_dim, config.scratch_bytes())
+    first = _TILE_LAYOUTS.setdefault(builder, layout)
+    if layout != first:
+        raise ValueError(
+            "minimize: the tiles of one block need one scratch layout, but this module calls tiled minimizers "
+            f"with different layouts (got tile_dim={layout[0]} with {layout[1]} scratch bytes per problem, "
+            f"expected tile_dim={first[0]} with {first[1]} bytes, as in an earlier call). Fix: call each "
+            'minimizer from kernels of its own module, e.g. @wp.kernel(module="unique").'
+        )
+
+
 def _dispatch(input_types, return_type, output_list, bound_args, options, builder):
     args = bound_args["args"]
     config = _CONFIGS[args.type]
+    _check_tile_layout(config, builder)
     cusolver = config.linear_solver == "cusolverdx" and options.get("output_arch") is not None
     if cusolver:
         solvers, ltos = _cholesky_ltos(config, options, builder)

@@ -155,7 +155,9 @@ class _Minimizer:
         function for the user's own kernels (launched with ``wp.launch_tiled`` and
         :attr:`block_dim`; every thread of the problem's block or tile calls it). Warp compiles a
         module for one block size: kernels for minimizers with different :attr:`block_dim` belong
-        in different modules (e.g. ``@wp.kernel(module="unique")``)."""
+        in different modules (e.g. ``@wp.kernel(module="unique")``). With ``execution="tile"``,
+        the tiles of a block share its shared memory by one layout, so a module may call tiled
+        minimizers with one ``tile_dim`` and scratch size only (an error says so when it is built)."""
         self.source = namespace["__source__"]
         """The generated Warp source (for reading and debugging)."""
         self._solve_kernel = namespace["solve"]

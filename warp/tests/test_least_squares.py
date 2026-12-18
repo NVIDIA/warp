@@ -331,6 +331,21 @@ def test_tile_execution(test, device):
     np.testing.assert_allclose(params.numpy(), truth, atol=1e-3)
     test.assertTrue(np.all(iterations.numpy() > 0))
 
+    # Tiles of one block that run minimizers with different scratch layouts would overwrite each
+    # other's scratch, so building such a module fails.
+    small = ls.GaussNewton(problem, execution="tile", tile_dim=4, block_dim=64)
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def mixed_tiles(fine: lm.Args, coarse: small.Args):
+        block, lane = wp.tid()
+        if lane < 32:
+            lm.minimize(fine, block, 100, int(ls.Start.FRESH))
+        else:
+            small.minimize(coarse, block, 100, int(ls.Start.FRESH))
+
+    with test.assertRaisesRegex(Exception, "one scratch layout"):
+        wp.launch_tiled(mixed_tiles, dim=[1], inputs=[lm.args, small.args], block_dim=64, device=device)
+
 
 @wp.func
 def rank_deficient_residual(x: wp.vec4, t: float, y: float) -> float:
