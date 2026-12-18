@@ -676,9 +676,8 @@ inline CUDA_CALLABLE void adj_svd3(
             Type s_diff = sigma[i] - sigma[j];
             Type s_scale = Type(0.5) * abs(sigma[i]) + Type(0.5) * abs(sigma[j]);
 
-            Type c_skew = abs(half_s_sum) > Type(epsilon) * s_scale
-                ? Type(0.5) * (half_a_u - half_a_v) / half_s_sum
-                : Type(0);
+            Type c_skew
+                = abs(half_s_sum) > Type(epsilon) * s_scale ? Type(0.5) * (half_a_u - half_a_v) / half_s_sum : Type(0);
             Type c_sym = abs(s_diff) > Type(2) * Type(epsilon) * s_scale ? -(half_a_u + half_a_v) / s_diff : Type(0);
 
             adj_P.data[i][j] = c_skew + c_sym;
