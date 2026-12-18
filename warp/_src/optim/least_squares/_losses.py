@@ -26,18 +26,20 @@ def loss_huber(s: float, a: float) -> wp.vec2:
     r = wp.sqrt(s)
     if r <= a:
         return wp.vec2(s, 1.0)
-    return wp.vec2(a * (2.0 * r - a), wp.sqrt(a / r))
+    return wp.vec2(a * (2.0 * r - a), wp.sqrt(a) / wp.sqrt(r))  # a / r alone may underflow
 
 
 @wp.func
 def loss_cauchy(s: float, a: float) -> wp.vec2:
-    u = wp.sqrt(s) / a
-    if u < 1.0e-3:  # rho = s (1 - u²/2 + ...): s to float32 precision
+    r = wp.sqrt(s)
+    log_u = wp.log(r) - wp.log(a)  # log u, finite even where u = r / a overflows
+    if log_u < -6.9:  # u < 1e-3: rho = s (1 - u²/2 + ...) is s to float32 precision
         return wp.vec2(s, 1.0)
-    if u < 1.0e18:  # rho = s log(1 + u²) / u²
+    if log_u < 41.4:  # u < 1e18: rho = s log(1 + u²) / u²
+        u = r / a
         t = u * u
         return wp.vec2(s * (wp.log(1.0 + t) / t), 1.0 / wp.sqrt(1.0 + t))
-    return wp.vec2(2.0 * a * (a * wp.log(u)), 1.0 / u)  # log(1 + u²) = 2 log u
+    return wp.vec2(2.0 * a * (a * log_u), a / r)  # log(1 + u²) = 2 log u
 
 
 @wp.func
@@ -46,7 +48,7 @@ def loss_soft_l1(s: float, a: float) -> wp.vec2:
     r = wp.sqrt(s)
     root = _hypot1(r / a)
     if wp.isinf(root):
-        return wp.vec2(2.0 * r * a, 0.0)  # rho -> 2|r|a for |r| >> a
+        return wp.vec2(2.0 * r * a, wp.sqrt(a) / wp.sqrt(r))  # |r| >> a: rho -> 2|r|a
     return wp.vec2(2.0 * (s / (root + 1.0)), 1.0 / wp.sqrt(root))
 
 

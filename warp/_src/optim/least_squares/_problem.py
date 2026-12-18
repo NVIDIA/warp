@@ -126,6 +126,11 @@ class States:
 
     def __init__(self, array, manifold: Manifold | None = None, *, lower=None, upper=None):
         _check_array(array, "States.__init__")
+        if 0 in array.strides:
+            raise ValueError(
+                f"States.__init__: the array repeats elements (a zero stride, got strides {array.strides}), so "
+                "several unknowns would share memory. Fix: pass an array with distinct elements, e.g. a copy."
+            )
         if manifold is None:
             manifold = default_manifold(array.dtype)
         self.array = array

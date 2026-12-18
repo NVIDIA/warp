@@ -172,6 +172,7 @@ def build_layout(problem: Problem, kind: Kind) -> Layout:
         for bound, which in ((g.states.lower, "lo"), (g.states.upper, "hi")):
             if isinstance(bound, wp.array):
                 layout.arrays[f"{which}{g.name}"] = bound
+    _check_no_aliasing(layout)
     # One Shape block per state group and per term, in layout order (the order of their states,
     # instances and residuals in the generated functions).
     layout.sizes = Sizes(
@@ -273,6 +274,23 @@ def _overlap(a: wp.array, b: wp.array) -> bool:
     a0, a1 = _extent(a)
     b0, b1 = _extent(b)
     return a0 < b1 and b0 < a1
+
+
+def _check_no_aliasing(layout: Layout) -> None:
+    """No input may share memory with the states: the minimizer writes the states back while other
+    problems of the same launch still read their inputs."""
+    states = {g.name for g in layout.groups}
+    for name, array in layout.arrays.items():
+        if name in states:
+            continue
+        for g in layout.groups:
+            if _overlap(array, g.states.array):
+                raise ValueError(
+                    f"Problem: an input array (Args field {name!r}, shape {array.shape}) shares memory with the "
+                    f"{wp_types.type_repr(g.states.array.dtype)} states of shape {g.states.array.shape}, which the "
+                    "minimizer writes back during the solve. Fix: pass a copy of the input (array.clone()), or "
+                    "read it as a state."
+                )
 
 
 def _check_device(array: wp.array, layout: Layout, where: str) -> None:

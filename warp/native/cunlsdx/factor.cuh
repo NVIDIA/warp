@@ -59,7 +59,7 @@ struct Huber {
     if (r <= a) {
       return {s, 1.f};
     }
-    return {a * (2.f * r - a), sqrtf(a / r)};
+    return {a * (2.f * r - a), sqrtf(a) / sqrtf(r)};  // √(a/r): a/r alone may underflow
   }
 };
 
@@ -67,15 +67,17 @@ struct Huber {
 struct Cauchy {
   float a;
   __host__ __device__ Weight operator()(float s) const {
-    const float u = sqrtf(s) / a;
-    if (u < 1e-3f) {  // ρ = s (1 - u²/2 + ...): s to float32 precision
+    const float r = sqrtf(s);
+    const float log_u = logf(r) - logf(a);  // log u, finite even where u = r / a overflows
+    if (log_u < -6.9f) {  // u < 1e-3: ρ = s (1 - u²/2 + ...) is s to float32 precision
       return {s, 1.f};
     }
-    if (u < 1e18f) {  // ρ = s · log(1 + u²) / u²
+    if (log_u < 41.4f) {  // u < 1e18: ρ = s · log(1 + u²) / u²
+      const float u = r / a;
       const float t = u * u;
       return {s * (log1pf(t) / t), 1.f / sqrtf(1.f + t)};
     }
-    return {2.f * a * (a * logf(u)), 1.f / u};  // log(1 + u²) = 2 log u; s finite: a² is small
+    return {2.f * a * (a * log_u), a / r};  // log(1 + u²) = 2 log u; s finite: a² is small
   }
 };
 
@@ -87,7 +89,7 @@ struct SoftL1 {
     const float r = sqrtf(s);
     const float root = hypotf(1.f, r / a);  // √(1 + u²) without overflow
     if (isinf(root)) {
-      return {2.f * r * a, 0.f};  // ρ → 2|r|a for |r| ≫ a
+      return {2.f * r * a, sqrtf(a) / sqrtf(r)};  // |r| ≫ a: ρ → 2|r|a, √ρ' → √(a/|r|)
     }
     return {2.f * (s / (root + 1.f)), 1.f / sqrtf(root)};
   }

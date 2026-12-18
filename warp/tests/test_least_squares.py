@@ -547,46 +547,63 @@ def test_numeric_jacobian_mixed_tangents(test, device):
 
 
 @wp.kernel(module="unique")  # its own block size: other kernels of this file call minimize()
-def evaluate_losses(s: wp.array(dtype=float), a: wp.array(dtype=float), out: wp.array(dtype=wp.vec4)):
+def evaluate_losses(
+    s: wp.array(dtype=float), a: wp.array(dtype=float), rho: wp.array(dtype=wp.vec4), scale: wp.array(dtype=wp.vec4)
+):
     i = wp.tid()
-    out[i] = wp.vec4(
-        ls_losses.loss_huber(s[i], a[i])[0],
-        ls_losses.loss_cauchy(s[i], a[i])[0],
-        ls_losses.loss_soft_l1(s[i], a[i])[0],
-        ls_losses.loss_arctan(s[i], a[i])[0],
-    )
+    huber = ls_losses.loss_huber(s[i], a[i])
+    cauchy = ls_losses.loss_cauchy(s[i], a[i])
+    soft_l1 = ls_losses.loss_soft_l1(s[i], a[i])
+    arctan = ls_losses.loss_arctan(s[i], a[i])
+    rho[i] = wp.vec4(huber[0], cauchy[0], soft_l1[0], arctan[0])
+    scale[i] = wp.vec4(huber[1], cauchy[1], soft_l1[1], arctan[1])
 
 
 def test_losses_over_float_range(test, device):
-    """The losses match their closed forms and stay finite at the extremes.
+    """The losses and their weights match the closed forms and stay finite at the extremes.
 
-    The extremes are small residuals and huge or tiny scales, where a naive form cancels or
-    overflows.
+    The extremes are small residuals and huge or tiny scales, where a naive form cancels,
+    overflows or underflows.
     """
-    s = np.array([1e-8, 0.3, 12.0, 500.0, 1e30, 2.0**126, 2.0**64], dtype=np.float32)
-    a = np.array([1.0, 2.0, 2.0, 2.0, 1e-5, 2.0**64, 2.0**-32], dtype=np.float32)
-    out = wp.zeros(len(s), dtype=wp.vec4, device=device)
+    s = np.array([1e-8, 0.3, 12.0, 500.0, 1e30, 2.0**126, 2.0**64, 2.0**126, 2.0**126], dtype=np.float32)
+    a = np.array([1.0, 2.0, 2.0, 2.0, 1e-5, 2.0**64, 2.0**-32, 2.0**-90, 2.0**-66], dtype=np.float32)
+    rho = wp.zeros(len(s), dtype=wp.vec4, device=device)
+    scale = wp.zeros(len(s), dtype=wp.vec4, device=device)
     wp.launch(
         evaluate_losses,
         dim=len(s),
-        inputs=[wp.array(s, dtype=float, device=device), wp.array(a, dtype=float, device=device), out],
+        inputs=[wp.array(s, dtype=float, device=device), wp.array(a, dtype=float, device=device), rho, scale],
         device=device,
     )
-    rho = out.numpy().astype(np.float64)
     s64, a64 = s.astype(np.float64), a.astype(np.float64)
     r = np.sqrt(s64)
-    t = s64 / a64**2
-    expected = np.stack(
-        [
-            np.where(r <= a64, s64, a64 * (2.0 * r - a64)),
-            a64**2 * np.log1p(t),
-            2.0 * s64 / (np.sqrt(1.0 + t) + 1.0),
-            a64 * np.arctan(s64 / a64),
-        ],
-        axis=1,
-    )
-    test.assertTrue(np.all(np.isfinite(rho)))
-    np.testing.assert_allclose(rho, expected, rtol=2e-5)
+    t = (r / a64) ** 2  # s / a², in float64 (no overflow there)
+    with np.errstate(over="ignore"):
+        expected_rho = np.stack(
+            [
+                np.where(r <= a64, s64, a64 * (2.0 * r - a64)),
+                a64**2 * np.log1p(t),
+                2.0 * s64 / (np.sqrt(1.0 + t) + 1.0),
+                a64 * np.arctan(s64 / a64),
+            ],
+            axis=1,
+        )
+        expected_scale = np.stack(
+            [
+                np.where(r <= a64, 1.0, np.sqrt(a64 / r)),
+                1.0 / np.sqrt(1.0 + t),
+                1.0 / np.sqrt(np.sqrt(1.0 + t)),
+                1.0 / np.sqrt(1.0 + (s64 / a64) ** 2),
+            ],
+            axis=1,
+        )
+    # The exact values rounded to float32 (one Cauchy cost is ~1e-52: 0 in float32).
+    expected_rho = expected_rho.astype(np.float32).astype(np.float64)
+    expected_scale = expected_scale.astype(np.float32).astype(np.float64)
+    got_rho, got_scale = rho.numpy().astype(np.float64), scale.numpy().astype(np.float64)
+    test.assertTrue(np.all(np.isfinite(got_rho)) and np.all(np.isfinite(got_scale)))
+    np.testing.assert_allclose(got_rho, expected_rho, rtol=2e-5, atol=1e-37)
+    np.testing.assert_allclose(got_scale, expected_scale, rtol=2e-5, atol=1e-37)
 
 
 @wp.func
@@ -715,6 +732,18 @@ def test_index_and_overlap_checks(test, device):
     test.assertFalse(ls_layout._overlap(forward, view(1016, (4,), (4,))))
 
 
+def test_aliasing_rejected(test, device):
+    """States must not repeat elements, and inputs must not share memory with the states."""
+    x = wp.zeros(4, dtype=float, device=device)
+    broadcast = wp.array(ptr=x.ptr, shape=(4, 3), strides=(4, 0), dtype=float, device=device)
+    with test.assertRaisesRegex(ValueError, "zero stride"):
+        ls.States(broadcast)
+    problem = ls.Problem()
+    problem.add_factor(slot_to_target, ls.States(x), x.reshape((1, 4))[:, 0])
+    with test.assertRaisesRegex(ValueError, "shares memory with the"):
+        ls.LevenbergMarquardt(problem, **block_solver())
+
+
 def test_overlapping_states_rejected(test, device):
     """Two States over overlapping views would be solved as independent unknowns."""
     x = wp.zeros((4, 4), dtype=float, device=device)
@@ -775,6 +804,7 @@ for name in [
     "test_out_of_range_indices_switch_instances_off",
     "test_overlapping_states_rejected",
     "test_index_and_overlap_checks",
+    "test_aliasing_rejected",
 ]:
     add_function_test(TestLeastSquares, name, globals()[name], devices=devices)
 
