@@ -1324,6 +1324,115 @@ def test_scratch_allocation_failure_aborts_capture(test, device):
         test.assertEqual(volume.get_active_stats()[0], 2)
 
 
+def test_large_fill_staging_failure_aborts_capture(test, device):
+    """Failed large-fill staging aborts both top-level and conditional captures without eager execution."""
+    _require_limited_native_pool(test, device)
+    if run_test_in_subprocess(test, timeout=120):
+        return
+
+    large_type = wp.types.vector(length=1024, dtype=wp.float32)  # 4096 bytes > inline fill limit
+    fill_val = large_type(7.0)
+
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        wp.load_module(device=device)
+        dst = wp.zeros(2, dtype=large_type)
+        grid = wp.zeros((2, 4), dtype=large_type)
+        view = grid[:, ::2]
+        test.assertFalse(view.is_contiguous)
+        marker = wp.zeros(1, dtype=wp.int32)
+        condition = wp.ones(1, dtype=wp.int32)
+
+        def record_top_level_contiguous():
+            dst.fill_(fill_val)
+            test.assertTrue(device.is_capturing)
+            marker.fill_(42)
+
+        def record_top_level_strided():
+            view.fill_(fill_val)
+            test.assertTrue(device.is_capturing)
+            marker.fill_(42)
+
+        cases = [
+            ("top_level_contiguous", "graph backing allocation failed", dst, record_top_level_contiguous),
+            ("top_level_strided", "graph backing allocation failed", grid, record_top_level_strided),
+        ]
+
+        if wp.is_conditional_graph_supported():
+
+            def record_conditional_if():
+                def body():
+                    dst.fill_(fill_val)
+                    marker.fill_(42)
+
+                wp.capture_if(condition, on_true=body)
+                test.assertTrue(device.is_capturing)
+                marker.fill_(42)
+
+            def record_conditional_while():
+                def body():
+                    view.fill_(fill_val)
+                    marker.fill_(42)
+                    wp.launch(decrement_condition_kernel, dim=1, inputs=[condition])
+
+                wp.capture_while(condition, body)
+                test.assertTrue(device.is_capturing)
+                marker.fill_(42)
+
+            cases.extend(
+                [
+                    ("conditional_if", "conditional graph allocation failed", dst, record_conditional_if),
+                    ("conditional_while", "conditional graph allocation failed", grid, record_conditional_while),
+                ]
+            )
+
+        for name, expected_error, target, record in cases:
+            dst.zero_()
+            grid.zero_()
+            marker.zero_()
+            condition.assign([1])
+            with test.subTest(case=name), _limited_native_pool(test, device, 32 << 20):
+                filler = wp.empty(32 << 20, dtype=wp.uint8)
+                try:
+                    with suppress_native_error_output():
+                        with test.assertRaisesRegex(RuntimeError, expected_error):
+                            with wp.ScopedCapture(force_module_load=False) as capture:
+                                record()
+                    test.assertIsNone(capture.graph)
+                    test.assertFalse(device.is_capturing)
+                finally:
+                    del filler
+            np.testing.assert_array_equal(marker.numpy(), [0])
+            np.testing.assert_array_equal(target.numpy(), np.zeros_like(target.numpy()))
+
+        # A fresh capture must succeed once pool memory is available again.
+        dst.zero_()
+        grid.zero_()
+        marker.zero_()
+        with wp.ScopedCapture(force_module_load=False) as recovery:
+            dst.fill_(fill_val)
+            view.fill_(fill_val)
+            marker.fill_(42)
+        wp.capture_launch(recovery.graph)
+        np.testing.assert_array_equal(dst.numpy(), np.full((2, 1024), 7.0, dtype=np.float32))
+        np.testing.assert_array_equal(view.numpy(), np.full((2, 2, 1024), 7.0, dtype=np.float32))
+        np.testing.assert_array_equal(marker.numpy(), [42])
+
+        if wp.is_conditional_graph_supported():
+            dst.zero_()
+            marker.zero_()
+            condition.assign([1])
+
+            def cond_body():
+                dst.fill_(fill_val)
+                marker.fill_(42)
+
+            with wp.ScopedCapture(force_module_load=False) as cond_recovery:
+                wp.capture_if(condition, on_true=cond_body)
+            wp.capture_launch(cond_recovery.graph)
+            np.testing.assert_array_equal(dst.numpy(), np.full((2, 1024), 7.0, dtype=np.float32))
+            np.testing.assert_array_equal(marker.numpy(), [42])
+
+
 @unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
 def test_error_alloc_if_subgraph(test, device):
     with wp.ScopedDevice(device):
@@ -1490,6 +1599,13 @@ add_function_test(
     "test_scratch_allocation_failure_aborts_capture",
     test_scratch_allocation_failure_aborts_capture,
     devices=cuda_devices_with_mempool,
+)
+add_function_test(
+    TestConditionalCaptures,
+    "test_large_fill_staging_failure_aborts_capture",
+    test_large_fill_staging_failure_aborts_capture,
+    devices=cuda_devices_with_mempool,
+    check_output=False,
 )
 
 

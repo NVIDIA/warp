@@ -484,6 +484,8 @@ static bool capturable_tmp_alloc(void* context, const void* data, size_t size, v
         if (!devptr) {
             if (capture_info->id != capture_id)
                 capture_info->conditional_alloc_failed = true;
+            else
+                capture_info->backing_alloc_failed = true;
             fprintf(
                 stderr, "Warp error: Failed to allocate %llu bytes on device 'cuda:%d' (in function %s)\n",
                 (unsigned long long)size, device_ordinal, __FUNCTION__
@@ -3753,6 +3755,7 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
     // get capture info
     bool external = capture->external;
     const bool conditional_alloc_failed = capture->conditional_alloc_failed;
+    const bool backing_alloc_failed = capture->backing_alloc_failed;
     uint64_t capture_id = capture->id;
     std::vector<FreeInfo> tmp_allocs = capture->tmp_allocs;
 
@@ -3813,9 +3816,12 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
             run_deferred_actions();
     };
 
-    if (conditional_alloc_failed) {
+    if (conditional_alloc_failed || backing_alloc_failed) {
         clean_up();
-        wp::set_error_string("Warp error: conditional graph allocation failed during capture");
+        wp::set_error_string(
+            conditional_alloc_failed ? "Warp error: conditional graph allocation failed during capture"
+                                     : "Warp error: graph backing allocation failed during capture"
+        );
         return false;
     }
 
