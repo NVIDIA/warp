@@ -16,3 +16,4 @@ API
    add_builtin
    add_native_type
    native_func
+   native_type
