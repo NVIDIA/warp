@@ -565,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
             "native/bvh_cubql.cpp",
             "native/scan.cpp",
             "native/apic.cpp",
+            "native/apic_dot.cpp",
             "native/alloc_tracker.cpp",
             "native/cpu_block_runtime.cpp",
             "native/cpu_fiber.cpp",

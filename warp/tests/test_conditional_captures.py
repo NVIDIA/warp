@@ -3,6 +3,7 @@
 
 import ctypes
 import os
+import re
 import sys
 import tempfile
 import time
@@ -1855,7 +1856,257 @@ cuda_devices_with_mempool = get_cuda_test_devices_with_mempool()
 
 
 class TestConditionalCaptures(unittest.TestCase):
-    pass
+    def test_graph_debug_dot_print_cpu_conditionals(self):
+        """Export CPU ``capture_if()`` and ``capture_while()`` bodies as numbered DOT subgraphs."""
+        with wp.ScopedDevice("cpu"):
+            array = wp.array([1.0, 2.0, 3.0, 4.0], dtype=wp.float32)
+            cond = wp.array([1], dtype=wp.int32)
+
+            def launch_while_body(array):
+                launch_multiply_by_two_until_limit(array, cond, 100.0)
+                wp.capture_if(cond, on_true=launch_multiply_by_eleven, array=array)
+
+            wp.load_module()
+            with wp.ScopedCapture(force_module_load=False) as capture:
+                launch_multiply_by_two(array)
+                wp.capture_if(cond, on_true=launch_multiply_by_three, on_false=launch_multiply_by_five, array=array)
+                wp.capture_if(cond, on_false=launch_multiply_by_seven, array=array)
+                wp.capture_while(cond, while_body=launch_while_body, array=array)
+
+        # A launch is labelled by its kernel's name in the module the graph retains.
+        (module_exec,) = capture.graph.module_execs
+        two_name = module_exec.get_kernel_mangled_name(multiply_by_two_kernel)
+        three_name = module_exec.get_kernel_mangled_name(multiply_by_three_kernel)
+        five_name = module_exec.get_kernel_mangled_name(multiply_by_five_kernel)
+        seven_name = module_exec.get_kernel_mangled_name(multiply_by_seven_kernel)
+        two_limited_name = module_exec.get_kernel_mangled_name(multiply_by_two_kernel_limited)
+        eleven_name = module_exec.get_kernel_mangled_name(multiply_by_eleven_kernel)
+
+        dot = export_debug_dot(capture.graph, verbose=False)
+
+        expected = (
+            "digraph dot {\n"
+            "subgraph cluster_1 {\n"
+            'label="graph_1" graph[style="dashed"];\n'
+            f'"graph_1_node_0"[style="bold" shape="octagon" label="0\\n{two_name}"];\n'
+            '"graph_1_node_1"[style="bold" shape="record" label="{CONDITIONAL | {ID | 1} '
+            '| {Conditional Type | IF} | {True | graph_2} | {False | graph_3}}"];\n'
+            '"graph_1_node_2"[style="bold" shape="record" label="{CONDITIONAL | {ID | 2} '
+            '| {Conditional Type | IF} | {False | graph_4}}"];\n'
+            '"graph_1_node_3"[style="bold" shape="record" label="{CONDITIONAL | {ID | 3} '
+            '| {Conditional Type | WHILE} | {True | graph_5}}"];\n'
+            '"graph_1_node_0" -> "graph_1_node_1";\n'
+            '"graph_1_node_1" -> "graph_1_node_2";\n'
+            '"graph_1_node_2" -> "graph_1_node_3";\n'
+            "}\n"
+            "subgraph cluster_2 {\n"
+            'label="graph_2" graph[style="dashed"];\n'
+            f'"graph_2_node_0"[style="bold" shape="octagon" label="0\\n{three_name}"];\n'
+            "}\n"
+            "subgraph cluster_3 {\n"
+            'label="graph_3" graph[style="dashed"];\n'
+            f'"graph_3_node_0"[style="bold" shape="octagon" label="0\\n{five_name}"];\n'
+            "}\n"
+            "subgraph cluster_4 {\n"
+            'label="graph_4" graph[style="dashed"];\n'
+            f'"graph_4_node_0"[style="bold" shape="octagon" label="0\\n{seven_name}"];\n'
+            "}\n"
+            "subgraph cluster_5 {\n"
+            'label="graph_5" graph[style="dashed"];\n'
+            f'"graph_5_node_0"[style="bold" shape="octagon" label="0\\n{two_limited_name}"];\n'
+            '"graph_5_node_1"[style="bold" shape="record" label="{CONDITIONAL | {ID | 1} '
+            '| {Conditional Type | IF} | {True | graph_6}}"];\n'
+            '"graph_5_node_0" -> "graph_5_node_1";\n'
+            "}\n"
+            "subgraph cluster_6 {\n"
+            'label="graph_6" graph[style="dashed"];\n'
+            f'"graph_6_node_0"[style="bold" shape="octagon" label="0\\n{eleven_name}"];\n'
+            "}\n"
+            "}\n"
+        )
+        self.assertEqual(dot, expected)
+
+    def test_graph_debug_dot_print_cpu_conditionals_verbose(self):
+        """Export the condition's region and offset of CPU conditionals in verbose mode."""
+        with wp.ScopedDevice("cpu"):
+            array = wp.array([1.0, 2.0, 3.0, 4.0], dtype=wp.float32)
+            flags = wp.array([1, 1], dtype=wp.int32)
+            loop_cond = wp.array([1], dtype=wp.int32)
+
+            wp.load_module()
+            with wp.ScopedCapture(force_module_load=False) as capture:
+                wp.capture_if(flags[0:1], on_true=launch_multiply_by_three, array=array)
+                wp.capture_if(flags[1:2], on_false=launch_multiply_by_five, array=array)
+                wp.capture_while(
+                    loop_cond, while_body=launch_multiply_by_two_until_limit, array=array, cond=loop_cond, limit=100.0
+                )
+
+        dot = export_debug_dot(capture.graph, verbose=True)
+
+        first = re.search(
+            r'"graph_1_node_0"\[style="bold" shape="record" label="\{CONDITIONAL \| \{ID \| 0\} '
+            r"\| \{Conditional Type \| IF\} \| \{True \| graph_2\} "
+            r'\| \{condition \| region (\d+), offset 0\}\}"\];\n',
+            dot,
+        )
+        self.assertIsNotNone(first)
+        second = re.search(
+            r'"graph_1_node_1"\[style="bold" shape="record" label="\{CONDITIONAL \| \{ID \| 1\} '
+            r"\| \{Conditional Type \| IF\} \| \{False \| graph_3\} "
+            r'\| \{condition \| region (\d+), offset 4\}\}"\];\n',
+            dot,
+        )
+        self.assertIsNotNone(second)
+        loop = re.search(
+            r'"graph_1_node_2"\[style="bold" shape="record" label="\{CONDITIONAL \| \{ID \| 2\} '
+            r"\| \{Conditional Type \| WHILE\} \| \{True \| graph_4\} "
+            r'\| \{condition \| region (\d+), offset 0\}\}"\];\n',
+            dot,
+        )
+        self.assertIsNotNone(loop)
+        # Both flags live in one array, and the loop condition in another.
+        self.assertEqual(second.group(1), first.group(1))
+        self.assertNotEqual(loop.group(1), first.group(1))
+
+    def test_graph_debug_dot_print_cpu_graph_branch(self):
+        """Export each reference to a CPU graph branch as its own DOT subgraph."""
+        with wp.ScopedDevice("cpu"):
+            array = wp.array([1.0, 2.0, 3.0, 4.0], dtype=wp.float32)
+            cond = wp.array([1], dtype=wp.int32)
+
+            wp.load_module()
+            with wp.ScopedCapture(force_module_load=False) as two_capture:
+                launch_multiply_by_two(array)
+            with wp.ScopedCapture(force_module_load=False) as three_capture:
+                launch_multiply_by_three(array)
+
+            # The third branch reuses the first graph's child slot.
+            with wp.ScopedCapture(force_module_load=False) as capture:
+                wp.capture_if(cond, on_true=two_capture.graph)
+                wp.capture_if(cond, on_true=three_capture.graph)
+                wp.capture_if(cond, on_true=two_capture.graph)
+
+        (module_exec,) = two_capture.graph.module_execs
+        two_name = module_exec.get_kernel_mangled_name(multiply_by_two_kernel)
+        three_name = module_exec.get_kernel_mangled_name(multiply_by_three_kernel)
+
+        dot = export_debug_dot(capture.graph, verbose=False)
+
+        expected = (
+            "digraph dot {\n"
+            "subgraph cluster_1 {\n"
+            'label="graph_1" graph[style="dashed"];\n'
+            '"graph_1_node_0"[style="bold" shape="record" label="{CONDITIONAL | {ID | 0} '
+            '| {Conditional Type | IF} | {True | graph_2}}"];\n'
+            '"graph_1_node_1"[style="bold" shape="record" label="{CONDITIONAL | {ID | 1} '
+            '| {Conditional Type | IF} | {True | graph_3}}"];\n'
+            '"graph_1_node_2"[style="bold" shape="record" label="{CONDITIONAL | {ID | 2} '
+            '| {Conditional Type | IF} | {True | graph_4}}"];\n'
+            '"graph_1_node_0" -> "graph_1_node_1";\n'
+            '"graph_1_node_1" -> "graph_1_node_2";\n'
+            "}\n"
+            "subgraph cluster_2 {\n"
+            'label="graph_2" graph[style="dashed"];\n'
+            '"graph_2_node_0"[style="solid" shape="rectangle" label="0\\ngraph_5"];\n'
+            "}\n"
+            "subgraph cluster_3 {\n"
+            'label="graph_3" graph[style="dashed"];\n'
+            '"graph_3_node_0"[style="solid" shape="rectangle" label="0\\ngraph_6"];\n'
+            "}\n"
+            "subgraph cluster_4 {\n"
+            'label="graph_4" graph[style="dashed"];\n'
+            '"graph_4_node_0"[style="solid" shape="rectangle" label="0\\ngraph_7"];\n'
+            "}\n"
+            "subgraph cluster_5 {\n"
+            'label="graph_5" graph[style="dashed"];\n'
+            f'"graph_5_node_0"[style="bold" shape="octagon" label="0\\n{two_name}"];\n'
+            "}\n"
+            "subgraph cluster_6 {\n"
+            'label="graph_6" graph[style="dashed"];\n'
+            f'"graph_6_node_0"[style="bold" shape="octagon" label="0\\n{three_name}"];\n'
+            "}\n"
+            "subgraph cluster_7 {\n"
+            'label="graph_7" graph[style="dashed"];\n'
+            f'"graph_7_node_0"[style="bold" shape="octagon" label="0\\n{two_name}"];\n'
+            "}\n"
+            "}\n"
+        )
+        self.assertEqual(dot, expected)
+
+    def test_graph_debug_dot_print_cpu_nested_graph_branch(self):
+        """Resolve a graph branch's own child graphs against its own table, as replay does.
+
+        Python records child graphs only inside branch bodies, but the native API also lets a
+        capture record one at its top level, so a branch graph can hold child graphs of its own.
+        """
+        runtime = wp._src.context.runtime
+        with wp.ScopedDevice("cpu"):
+            array = wp.array([1.0, 2.0, 3.0, 4.0], dtype=wp.float32)
+            cond = wp.array([1], dtype=wp.int32)
+
+            wp.load_module()
+            with wp.ScopedCapture(force_module_load=False) as three_capture:
+                launch_multiply_by_three(array)
+            with wp.ScopedCapture(force_module_load=False) as five_capture:
+                launch_multiply_by_five(array)
+
+            with wp.ScopedCapture(force_module_load=False) as nested_capture:
+                launch_multiply_by_two(array)
+                self.assertTrue(
+                    runtime.core.wp_apic_record_child_graph(
+                        runtime._apic_capture.apic_state, three_capture.graph.apic_state
+                    ),
+                    runtime.get_error_string(),
+                )
+            nested_capture.graph._apic_child_graphs.append(three_capture.graph)
+
+            # The outer graph's first child is five_capture, and the nested graph's is three_capture.
+            with wp.ScopedCapture(force_module_load=False) as capture:
+                wp.capture_if(cond, on_true=five_capture.graph)
+                wp.capture_if(cond, on_true=nested_capture.graph)
+
+        (module_exec,) = nested_capture.graph.module_execs
+        two_name = module_exec.get_kernel_mangled_name(multiply_by_two_kernel)
+        three_name = module_exec.get_kernel_mangled_name(multiply_by_three_kernel)
+        five_name = module_exec.get_kernel_mangled_name(multiply_by_five_kernel)
+
+        dot = export_debug_dot(capture.graph, verbose=False)
+
+        expected = (
+            "digraph dot {\n"
+            "subgraph cluster_1 {\n"
+            'label="graph_1" graph[style="dashed"];\n'
+            '"graph_1_node_0"[style="bold" shape="record" label="{CONDITIONAL | {ID | 0} '
+            '| {Conditional Type | IF} | {True | graph_2}}"];\n'
+            '"graph_1_node_1"[style="bold" shape="record" label="{CONDITIONAL | {ID | 1} '
+            '| {Conditional Type | IF} | {True | graph_3}}"];\n'
+            '"graph_1_node_0" -> "graph_1_node_1";\n'
+            "}\n"
+            "subgraph cluster_2 {\n"
+            'label="graph_2" graph[style="dashed"];\n'
+            '"graph_2_node_0"[style="solid" shape="rectangle" label="0\\ngraph_4"];\n'
+            "}\n"
+            "subgraph cluster_3 {\n"
+            'label="graph_3" graph[style="dashed"];\n'
+            '"graph_3_node_0"[style="solid" shape="rectangle" label="0\\ngraph_5"];\n'
+            "}\n"
+            "subgraph cluster_4 {\n"
+            'label="graph_4" graph[style="dashed"];\n'
+            f'"graph_4_node_0"[style="bold" shape="octagon" label="0\\n{five_name}"];\n'
+            "}\n"
+            "subgraph cluster_5 {\n"
+            'label="graph_5" graph[style="dashed"];\n'
+            f'"graph_5_node_0"[style="bold" shape="octagon" label="0\\n{two_name}"];\n'
+            '"graph_5_node_1"[style="solid" shape="rectangle" label="1\\ngraph_6"];\n'
+            '"graph_5_node_0" -> "graph_5_node_1";\n'
+            "}\n"
+            "subgraph cluster_6 {\n"
+            'label="graph_6" graph[style="dashed"];\n'
+            f'"graph_6_node_0"[style="bold" shape="octagon" label="0\\n{three_name}"];\n'
+            "}\n"
+            "}\n"
+        )
+        self.assertEqual(dot, expected)
 
 
 # tests with graph capture

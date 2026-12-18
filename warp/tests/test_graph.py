@@ -6,8 +6,10 @@
 import builtins
 import ctypes
 import enum
+import errno
 import gc
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +24,7 @@ from warp._src.utils import check_p2p
 from warp.tests.unittest_utils import (
     add_function_test,
     assert_np_equal,
+    export_debug_dot,
     get_cuda_device_pair_with_mempool_access_support,
     get_cuda_device_pair_with_peer_access_support,
     get_selected_cuda_test_devices,
@@ -78,6 +81,12 @@ def accum_kernel(a: wp.array[float], b: wp.array[float]):
     a[tid] = a[tid] + b[tid]
 
 
+@wp.kernel
+def fill_2d_kernel(out: wp.array2d[float]):
+    i, j = wp.tid()
+    out[i, j] = float(i * 10 + j)
+
+
 graph_module_load_devices = get_test_devices_with_cuda_graph_module_load("all")
 
 
@@ -99,8 +108,244 @@ class TestGraph(unittest.TestCase):
         self.assertEqual(trim.argtypes, [ctypes.c_int])
         self.assertIsNone(trim.restype)
 
-    def test_capture_debug_dot_print_cpu_graph_raises(self):
-        """Reject a CPU graph in ``capture_debug_dot_print()``, which has no CUDA graph to export."""
+    def test_capture_debug_dot_print_cpu_graph(self):
+        """Export a CPU graph's recorded operations as a chain of DOT nodes."""
+        device = wp.get_device("cpu")
+        a = wp.array(np.arange(4, dtype=np.float32), device=device)
+        b = wp.zeros(4, dtype=float, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            wp.launch(scale_kernel, dim=4, inputs=[a, b, 2.0], device=device)
+            b.zero_()
+            wp.copy(b, a)
+            wp.launch(scale_kernel, dim=4, inputs=[a, b, 3.0], device=device)
+
+        # A launch is labelled by its kernel's name in the module the graph retains.
+        (module_exec,) = capture.graph.module_execs
+        scale_name = module_exec.get_kernel_mangled_name(scale_kernel)
+
+        dot = export_debug_dot(capture.graph, verbose=False)
+
+        expected = (
+            "digraph dot {\n"
+            "subgraph cluster_1 {\n"
+            'label="graph_1" graph[style="dashed"];\n'
+            f'"graph_1_node_0"[style="bold" shape="octagon" label="0\\n{scale_name}"];\n'
+            '"graph_1_node_1"[style="solid" shape="invtrapezium" label="1\\nMEMSET\\n(0,16)"];\n'
+            '"graph_1_node_2"[style="solid" shape="trapezium" label="2\\nMEMCPY\\n(HtoH,16)"];\n'
+            f'"graph_1_node_3"[style="bold" shape="octagon" label="3\\n{scale_name}"];\n'
+            '"graph_1_node_0" -> "graph_1_node_1";\n'
+            '"graph_1_node_1" -> "graph_1_node_2";\n'
+            '"graph_1_node_2" -> "graph_1_node_3";\n'
+            "}\n"
+            "}\n"
+        )
+        self.assertEqual(dot, expected)
+
+        # Exporting leaves the graph replayable.
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(b.numpy(), np.arange(4, dtype=np.float32) * 3.0)
+
+    def test_capture_debug_dot_print_cpu_graph_verbose(self):
+        """Export kernel launch details and the memory regions of memory operations in verbose mode."""
+        device = wp.get_device("cpu")
+        a = wp.array(np.arange(4, dtype=np.float32), device=device)
+        b = wp.zeros(4, dtype=float, device=device)
+        c = wp.zeros(4, dtype=float, device=device)
+        m = wp.zeros((2, 3), dtype=float, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            wp.launch(scale_kernel, dim=4, inputs=[a, b, 2.0], device=device)
+            b.zero_()
+            wp.copy(b, a)
+            wp.launch(scale_kernel, dim=(2, 2), inputs=[a, b, 3.0], device=device)
+            wp.launch(fill_2d_kernel, dim=(2, 3), inputs=[m], device=device)
+            c.fill_(1.5)
+            m[:, 1:].fill_(2.0)
+
+        # The module the launches ran, which the graph retains, with its hash and its names for the kernels.
+        (module_exec,) = capture.graph.module_execs
+        module_hash = module_exec.module_hash.hex()
+        scale_name = module_exec.get_kernel_mangled_name(scale_kernel)
+        fill_2d_name = module_exec.get_kernel_mangled_name(fill_2d_kernel)
+
+        dot = export_debug_dot(capture.graph, verbose=True)
+
+        self.assertIn(
+            f'"graph_1_node_0"[style="bold" shape="record" label="{{KERNEL | {{ID | 0 | {scale_name}}} '
+            "| {direction | forward} | {bounds | (4)} | {threads | 4} "
+            f'| {{module | {module_hash}}} | {{params | 3}}}}"];\n',
+            dot,
+        )
+        # A one-index kernel receives one-dimensional bounds; the thread count holds the folded launch.
+        self.assertIn(
+            f'"graph_1_node_3"[style="bold" shape="record" label="{{KERNEL | {{ID | 3 | {scale_name}}} '
+            "| {direction | forward} | {bounds | (2)} | {threads | 4} "
+            f'| {{module | {module_hash}}} | {{params | 3}}}}"];\n',
+            dot,
+        )
+        self.assertIn(
+            f'"graph_1_node_4"[style="bold" shape="record" label="{{KERNEL | {{ID | 4 | {fill_2d_name}}} '
+            "| {direction | forward} | {bounds | (2, 3)} | {threads | 6} "
+            f'| {{module | {module_hash}}} | {{params | 1}}}}"];\n',
+            dot,
+        )
+
+        memset = re.search(
+            r'"graph_1_node_1"\[style="solid" shape="record" label="\{MEMSET '
+            r'\| \{\{ID \| region \| offset \| size \| value\} \| \{1 \| (\d+) \| 0 \| 16 \| 0\}\}\}"\];\n',
+            dot,
+        )
+        self.assertIsNotNone(memset)
+        memcpy = re.search(
+            r'"graph_1_node_2"\[style="solid" shape="record" label="\{MEMCPY '
+            r"\| \{\{ID \| dst region \| dst offset \| src region \| src offset \| size\} "
+            r'\| \{2 \| (\d+) \| 0 \| (\d+) \| 0 \| 16\}\}\}"\];\n',
+            dot,
+        )
+        self.assertIsNotNone(memcpy)
+        # Both write to b, and the copy reads from a.
+        self.assertEqual(memcpy.group(1), memset.group(1))
+        self.assertNotEqual(memcpy.group(2), memcpy.group(1))
+
+        memtile = re.search(
+            r'"graph_1_node_5"\[style="solid" shape="record" label="\{MEMTILE '
+            r"\| \{\{ID \| region \| offset \| count \| element size\} "
+            r'\| \{5 \| (\d+) \| 0 \| 4 \| 4\}\}\}"\];\n',
+            dot,
+        )
+        self.assertIsNotNone(memtile)
+        self.assertNotIn(memtile.group(1), (memset.group(1), memcpy.group(2)))
+
+        # The strided fill starts one element into the row-major (2, 3) array.
+        array_fill = re.search(
+            r'"graph_1_node_6"\[style="solid" shape="record" label="\{ARRAY_FILL '
+            r"\| \{\{ID \| region \| offset \| shape \| element size\} "
+            r'\| \{6 \| (\d+) \| 4 \| \(2, 2\) \| 4\}\}\}"\];\n',
+            dot,
+        )
+        self.assertIsNotNone(array_fill)
+        self.assertNotIn(array_fill.group(1), (memset.group(1), memcpy.group(2), memtile.group(1)))
+
+        # Without verbose, fills show only their operation name.
+        dot = export_debug_dot(capture.graph, verbose=False)
+        self.assertIn('"graph_1_node_5"[style="solid" shape="box" label="5\\nMEMTILE"];\n', dot)
+        self.assertIn('"graph_1_node_6"[style="solid" shape="box" label="6\\nARRAY_FILL"];\n', dot)
+
+    def test_capture_debug_dot_print_cpu_backward(self):
+        """Mark adjoint kernel launches in a CPU graph's DOT export."""
+        device = wp.get_device("cpu")
+        a = wp.array(np.arange(4, dtype=np.float32), device=device)
+        b = wp.zeros(4, dtype=float, device=device)
+        adj_a = wp.zeros(4, dtype=float, device=device)
+        adj_b = wp.ones(4, dtype=float, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            wp.launch(scale_kernel, dim=4, inputs=[a, b, 2.0], device=device)
+            wp.launch(
+                scale_kernel,
+                dim=4,
+                inputs=[a, b, 2.0],
+                adj_inputs=[adj_a, adj_b, 0.0],
+                adjoint=True,
+                device=device,
+            )
+
+        (module_exec,) = capture.graph.module_execs
+        module_hash = module_exec.module_hash.hex()
+        scale_name = module_exec.get_kernel_mangled_name(scale_kernel)
+
+        dot = export_debug_dot(capture.graph, verbose=False)
+        self.assertIn(f'"graph_1_node_0"[style="bold" shape="octagon" label="0\\n{scale_name}"];\n', dot)
+        self.assertIn(f'"graph_1_node_1"[style="bold" shape="octagon" label="1\\n{scale_name} (backward)"];\n', dot)
+
+        dot = export_debug_dot(capture.graph, verbose=True)
+        self.assertIn(
+            f'"graph_1_node_1"[style="bold" shape="record" label="{{KERNEL | {{ID | 1 | {scale_name}}} '
+            "| {direction | backward} | {bounds | (4)} | {threads | 4} "
+            f'| {{module | {module_hash}}} | {{params | 3}}}}"];\n',
+            dot,
+        )
+
+    def test_capture_debug_dot_print_cpu_named_operations(self):
+        """Export an operation without details of its own as a box that holds its name, in both modes."""
+        device = wp.get_device("cpu")
+        values = wp.array(np.arange(4, dtype=np.int32), device=device)
+        sums = wp.zeros(4, dtype=wp.int32, device=device)
+        # A radix sort needs room for twice the sorted count.
+        keys = wp.array(np.array([3, 1, 2, 0, 0, 0, 0, 0], dtype=np.int32), device=device)
+        payload = wp.array(np.arange(8, dtype=np.int32), device=device)
+
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            wp.utils.array_scan(values, sums, inclusive=True)
+            wp.utils.radix_sort_pairs(keys, payload, 4)
+
+        expected = (
+            "digraph dot {\n"
+            "subgraph cluster_1 {\n"
+            'label="graph_1" graph[style="dashed"];\n'
+            '"graph_1_node_0"[style="solid" shape="box" label="0\\nSCAN"];\n'
+            '"graph_1_node_1"[style="solid" shape="box" label="1\\nRADIX_SORT"];\n'
+            '"graph_1_node_0" -> "graph_1_node_1";\n'
+            "}\n"
+            "}\n"
+        )
+        self.assertEqual(export_debug_dot(capture.graph, verbose=False), expected)
+        self.assertEqual(export_debug_dot(capture.graph, verbose=True), expected)
+
+    def test_capture_debug_dot_print_cpu_empty_graph(self):
+        """Export an empty CPU graph as one empty cluster."""
+        device = wp.get_device("cpu")
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            pass
+
+        expected = 'digraph dot {\nsubgraph cluster_1 {\nlabel="graph_1" graph[style="dashed"];\n}\n}\n'
+        self.assertEqual(export_debug_dot(capture.graph, verbose=False), expected)
+        self.assertEqual(export_debug_dot(capture.graph, verbose=True), expected)
+
+    def test_capture_debug_dot_print_cpu_capture_in_progress(self):
+        """Export a paused CPU capture, and reject one that is still recording."""
+        device = wp.get_device("cpu")
+        a = wp.array(np.arange(4, dtype=np.float32), device=device)
+        b = wp.zeros(4, dtype=float, device=device)
+
+        wp.load_module(device=device)
+        wp.capture_begin(device=device, force_module_load=False)
+        try:
+            wp.launch(scale_kernel, dim=4, inputs=[a, b, 2.0], device=device)
+            graph = wp._src.context.capture_pause()
+            try:
+                dot = export_debug_dot(graph, verbose=False)
+            finally:
+                wp._src.context.capture_resume(graph)
+            (module_exec,) = graph.module_execs
+            scale_name = module_exec.get_kernel_mangled_name(scale_kernel)
+            self.assertIn(f'"graph_1_node_0"[style="bold" shape="octagon" label="0\\n{scale_name}"];\n', dot)
+            self.assertNotIn("graph_1_node_1", dot)
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                path = os.path.join(tmpdir, "graph.dot")
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Graph debug dot print error: Warp APIC error: "
+                    r"cannot export a CPU graph that is still being captured$",
+                ):
+                    wp.capture_debug_dot_print(graph, path)
+                self.assertFalse(os.path.exists(path))
+
+            wp.launch(scale_kernel, dim=4, inputs=[b, a, 3.0], device=device)
+        finally:
+            graph = wp.capture_end(device=device)
+
+        dot = export_debug_dot(graph, verbose=False)
+        self.assertIn('"graph_1_node_0" -> "graph_1_node_1";\n', dot)
+        self.assertIn(f'"graph_1_node_1"[style="bold" shape="octagon" label="1\\n{scale_name}"];\n', dot)
+
+    def test_capture_debug_dot_print_cpu_unwritable_path(self):
+        """Raise when a CPU graph's DOT file can't be written."""
         device = wp.get_device("cpu")
         a = wp.array(np.arange(4, dtype=np.float32), device=device)
         b = wp.zeros(4, dtype=float, device=device)
@@ -110,13 +355,84 @@ class TestGraph(unittest.TestCase):
             wp.launch(scale_kernel, dim=4, inputs=[a, b, 2.0], device=device)
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = os.path.join(tmpdir, "graph.dot")
+            path = os.path.join(tmpdir, "missing", "graph.dot")
             with self.assertRaisesRegex(
                 RuntimeError,
-                r"^capture_debug_dot_print\(\) requires a CUDA graph, got a graph on device 'cpu'$",
+                rf"^Graph debug dot print error: Warp APIC error: cannot write DOT file '{re.escape(path)}': "
+                rf"{re.escape(os.strerror(errno.ENOENT))}$",
             ):
                 wp.capture_debug_dot_print(capture.graph, path)
             self.assertFalse(os.path.exists(path))
+
+    def test_capture_debug_dot_print_cpu_non_ascii_path(self):
+        """Export a CPU graph to the path as given when its name holds non-ASCII characters."""
+        device = wp.get_device("cpu")
+        a = wp.array(np.arange(4, dtype=np.float32), device=device)
+        b = wp.zeros(4, dtype=float, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            wp.launch(scale_kernel, dim=4, inputs=[a, b, 2.0], device=device)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Windows's legacy code pages have the first character, and most lack the second.
+            name = "graph_\u00e9_\u56fe.dot"
+            path = os.path.join(tmpdir, name)
+            wp.capture_debug_dot_print(capture.graph, path, verbose=False)
+            self.assertEqual(os.listdir(tmpdir), [name])
+            with open(path) as dot_file:
+                dot = dot_file.read()
+
+        self.assertEqual(dot, export_debug_dot(capture.graph, verbose=False))
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "Requires /dev/full")
+    def test_capture_debug_dot_print_cpu_write_failure(self):
+        """Raise with the reason when writing a CPU graph's DOT file fails, and keep the path."""
+        device = wp.get_device("cpu")
+        a = wp.array(np.arange(4, dtype=np.float32), device=device)
+        b = wp.zeros(4, dtype=float, device=device)
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            wp.launch(scale_kernel, dim=4, inputs=[a, b, 2.0], device=device)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Every write to /dev/full fails with ENOSPC once the data is flushed.
+            path = os.path.join(tmpdir, "graph.dot")
+            os.symlink("/dev/full", path)
+            with self.assertRaisesRegex(
+                RuntimeError,
+                rf"^Graph debug dot print error: Warp APIC error: cannot write DOT file '{re.escape(path)}': "
+                rf"{re.escape(os.strerror(errno.ENOSPC))}$",
+            ):
+                wp.capture_debug_dot_print(capture.graph, path)
+            self.assertTrue(os.path.islink(path))
+
+
+def test_capture_debug_dot_print_null_in_path(test, device):
+    """Reject a path that holds a null character, rather than write to the path before it."""
+    a = wp.array(np.arange(4, dtype=np.float32), device=device)
+    b = wp.zeros(4, dtype=float, device=device)
+
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        wp.copy(b, a)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # C reads a path up to its first null character, so the export would overwrite this file.
+        truncated_path = os.path.join(tmpdir, "graph")
+        with open(truncated_path, "w") as truncated_file:
+            truncated_file.write("unchanged")
+
+        path = f"{truncated_path}\0.dot"
+        with test.assertRaisesRegex(
+            ValueError,
+            rf"^Graph debug dot print error: embedded null character in path {re.escape(repr(path))}$",
+        ):
+            wp.capture_debug_dot_print(capture.graph, path)
+
+        test.assertEqual(os.listdir(tmpdir), ["graph"])
+        with open(truncated_path) as truncated_file:
+            test.assertEqual(truncated_file.read(), "unchanged")
 
 
 def test_cuda_capture_apic_disabled_does_not_retain_caller(test, device):
@@ -1503,6 +1819,12 @@ add_function_test(
     "test_graph_replay_multiple",
     test_graph_replay_multiple,
     devices=devices_with_cuda_graph_module_load,
+)
+add_function_test(
+    TestGraph,
+    "test_capture_debug_dot_print_null_in_path",
+    test_capture_debug_dot_print_null_in_path,
+    devices=devices,
 )
 add_function_test(TestGraph, "test_graph_memcpy", test_graph_memcpy, devices=devices)
 add_function_test(TestGraph, "test_graph_memset", test_graph_memset, devices=devices)

@@ -382,7 +382,7 @@ Use this checklist whenever an operation must participate in CPU graphs or savea
 4. **Record completely.** Resolve every replay-visible pointer to a region and offset. Snapshot inline values whose lifetime ends at capture. Record object identity only if it can be remapped or reject serialization.
 5. **Preserve capture timing.** CPU hooks record and return without executing. CUDA hooks issue the supported operation on the capturing stream and append the equivalent APIC record.
 6. **Validate.** Extend ``apic_validate_operation_stream()`` with exact record, enum, count, variable-payload, overflow, and nested-stream checks.
-7. **Implement CPU replay.** Resolve checked spans and invoke the native CPU operation from the interpreter. Do not return to Python per operation.
+7. **Implement CPU replay.** Resolve checked spans and invoke the native CPU operation from the interpreter. Do not return to Python per operation. Add the operation's name to ``apic_dot_get_op_name()`` in ``apic_dot.cpp``, which labels it in CPU DOT exports.
 8. **Implement CUDA reconstruction.** Reuse the existing Warp-managed rebuild wrapper rather than starting a raw CUDA stream capture: it redirects the context's current stream and routes temporary allocations to graph-memory nodes, both of which CUB-backed helpers require. Reissue the operation while that stream is capturing. If equivalent reconstruction is impossible, reject it in an ``apic=True`` CUDA capture or before save.
 9. **Account for serialization.** Ordinary operation bytes are serialized automatically. Add metadata writer/reader handling, region snapshots, handle registries, or companion files when the operation needs them. For a live-only operation, extend the recursive finalized-stream scan so ``capture_save()`` rejects it, including inside conditional bodies.
 10. **Version the format.** Bump the current format for a serializable record or any changed serialized meaning and decide whether older files remain readable. A live-only operation that is guaranteed not to enter any emitted ``.wrp`` file needs no bump solely for its in-memory record.
@@ -469,6 +469,7 @@ Coverage is organized across:
 - Exported native API: [``warp/native/apic.h``](../warp/native/apic.h)
 - Native recording and loaded-graph state: [``warp/native/apic_internal.h``](../warp/native/apic_internal.h)
 - Shared recording, validation, serialization, CPU replay, and loading: [``warp/native/apic.cpp``](../warp/native/apic.cpp)
+- CPU graph DOT export: [``warp/native/apic_dot.cpp``](../warp/native/apic_dot.cpp)
 - CUDA snapshots, module loading, and graph reconstruction: [``warp/native/apic.cu``](../warp/native/apic.cu)
 - CPU object loading from files or memory: [``warp/native/clang/clang.cpp``](../warp/native/clang/clang.cpp) (``wp_load_obj``, ``wp_load_obj_from_bytes``)
 - Kernel and basic memory hooks: [``warp/native/warp.cpp``](../warp/native/warp.cpp) and [``warp/native/warp.cu``](../warp/native/warp.cu)
@@ -477,6 +478,6 @@ Coverage is organized across:
 
 Native changes must also preserve these build boundaries:
 
-- ``apic.cpp`` is compiled on every platform, including non-CUDA builds, so platform-neutral recording, serialization, loading, validation, and CPU replay belong there.
+- ``apic.cpp`` is compiled on every platform, including non-CUDA builds, so platform-neutral recording, serialization, loading, validation, and CPU replay belong there. ``apic_dot.cpp`` is too, and must stay free of CUDA code.
 - ``apic.cu`` is included at the end of ``warp.cu`` rather than compiled as a standalone translation unit. ``apic_internal.h`` is shared by that nvcc build and the host compiler and must remain valid under both.
 - Types shared across the host/CUDA boundary must retain identical layout and a matching C++ ABI. Preserve or extend layout checks and keep the host and nvcc build flags aligned when changing shared types.

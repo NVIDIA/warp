@@ -10,11 +10,13 @@
 // APICLaunchInfo structs per kernel launch but does NOT maintain its own
 // recording. The C++ byte stream is the single source of truth.
 //
-// Three consumption paths from the byte stream:
+// Four consumption paths from the byte stream:
 // 1. wp_apic_state_save()         -> .wrp file (serialization)
 // 2. wp_apic_cpu_replay_state()   -> executes a live CPU capture
 // 3. wp_apic_cpu_replay_graph() / wp_apic_get_cuda_graph()
 //                                 -> executes a loaded .wrp graph (CPU / CUDA)
+// 4. wp_apic_debug_dot_print_state() / wp_apic_debug_dot_print_graph()
+//                                 -> .dot file of a CPU graph (debug export)
 //
 // This header declares APIC's DLL-exported C API. Public functions use the
 // WP_API export macro and `wp_` name prefix; internal helpers live in
@@ -211,6 +213,18 @@ WP_API bool wp_apic_cpu_replay_state(APICState* state);
 // Replay CPU operations from a loaded graph's byte stream. Returns false
 // without replaying anything while a CPU capture is recording.
 WP_API bool wp_apic_cpu_replay_graph(APICGraph* graph);
+
+// =============================================================================
+// CPU Graph DOT Export (defined in apic_dot.cpp)
+// =============================================================================
+
+// Write the operations of a finished live CPU capture, or of a loaded CPU
+// graph, to a DOT file in the layout of cudaGraphDebugDotPrint(). Bit 0 of
+// flags selects verbose labels. Returns false and sets the error string when
+// an argument is null, the capture is still recording or failed validation,
+// or the file can't be written.
+WP_API bool wp_apic_debug_dot_print_state(APICState* state, const char* path, uint32_t flags);
+WP_API bool wp_apic_debug_dot_print_graph(APICGraph* graph, const char* path, uint32_t flags);
 
 // =============================================================================
 // Serialization: Save to .wrp file

@@ -7384,6 +7384,10 @@ class Runtime:
             self.core.wp_apic_cpu_replay_state.restype = ctypes.c_bool
             self.core.wp_apic_cpu_replay_graph.argtypes = [ctypes.c_void_p]
             self.core.wp_apic_cpu_replay_graph.restype = ctypes.c_bool
+            self.core.wp_apic_debug_dot_print_state.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+            self.core.wp_apic_debug_dot_print_state.restype = ctypes.c_bool
+            self.core.wp_apic_debug_dot_print_graph.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+            self.core.wp_apic_debug_dot_print_graph.restype = ctypes.c_bool
 
             # APIC serialization bindings
             self.core.wp_apic_register_module.argtypes = [
@@ -14094,20 +14098,43 @@ def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Grap
 
 
 def capture_debug_dot_print(graph: Graph, path: str, verbose: bool = True):
-    """Export a CUDA graph to a DOT file for visualization.
+    """Export a graph to a DOT file for visualization.
+
+    For a CUDA graph, the file is CUDA's own export of the graph. For a CPU graph, it lists the
+    operations the capture recorded, in the same layout: each graph is a cluster of nodes in
+    capture order, and the bodies of :func:`~warp.capture_if()` and :func:`~warp.capture_while()`,
+    including :class:`Graph` branches, are clusters of their own.
 
     Args:
-        graph: A CUDA :class:`Graph` as returned by :func:`~warp.capture_end()`,
+        graph: A :class:`Graph` as returned by :func:`~warp.capture_end()`,
           :func:`~warp.capture_load()`, or :func:`~warp.capture_load_from_bytes()`.
         path: Path to save the DOT file.
-        verbose: Whether to include additional debug information in the output.
+        verbose: Whether to include additional debug information in the output. For a CPU
+          graph, this adds each kernel launch's thread count, launch bounds, module hash, and
+          parameter count, and the memory regions that memory operations and conditions use.
+          Operations on the same region use the same allocation. The launch bounds are the
+          extents that ``wp.tid()`` ranges over. Launch dimensions beyond the kernel's thread
+          indices add threads without changing the bounds, so a kernel with one thread index
+          launched with ``dim=(2, 3)`` has bounds ``(2)`` and 6 threads.
 
     Raises:
-        RuntimeError: If ``graph`` was captured on a CPU device, which isn't supported yet,
-          or if the DOT file can't be written.
+        RuntimeError: If the DOT file can't be written, or if a CUDA graph loaded with
+          :func:`~warp.capture_load()` or :func:`~warp.capture_load_from_bytes()` can't be built.
+        ValueError: If ``path`` contains a null character.
     """
-    if not graph.device.is_cuda:
-        raise RuntimeError(f"capture_debug_dot_print() requires a CUDA graph, got a graph on device '{graph.device}'")
+    # Native code reads the path up to its first null character, and would write there.
+    if "\0" in path:
+        raise ValueError(f"Graph debug dot print error: embedded null character in path {path!r}")
+
+    if graph.device.is_cpu:
+        flags = 1 if verbose else 0
+        if graph._native_graph is not None:
+            exported = runtime.core.wp_apic_debug_dot_print_graph(graph._native_graph, path.encode(), flags)
+        else:
+            exported = runtime.core.wp_apic_debug_dot_print_state(graph.apic_state, path.encode(), flags)
+        if not exported:
+            raise RuntimeError(f"Graph debug dot print error: {runtime.get_error_string()}")
+        return
 
     # A loaded graph builds its CUDA graph on first launch; build it now if needed.
     if not graph.graph and graph._native_graph is not None:

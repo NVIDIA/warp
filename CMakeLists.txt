@@ -211,6 +211,7 @@ set(WARP_CPP_SOURCES
     warp/native/bvh_cubql.cpp
     warp/native/scan.cpp
     warp/native/apic.cpp
+    warp/native/apic_dot.cpp
     warp/native/alloc_tracker.cpp
     warp/native/cpu_block_runtime.cpp
     warp/native/cpu_fiber.cpp

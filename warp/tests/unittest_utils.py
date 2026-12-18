@@ -507,6 +507,15 @@ def assert_array_equal(result: wp.array, expect: wp.array):
     np.testing.assert_equal(result.numpy(), expect.numpy())
 
 
+def export_debug_dot(graph: wp.Graph, verbose: bool) -> str:
+    """Return the DOT text that :func:`warp.capture_debug_dot_print` writes for ``graph``."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "graph.dot")
+        wp.capture_debug_dot_print(graph, path, verbose=verbose)
+        with open(path) as dot_file:
+            return dot_file.read()
+
+
 def assert_np_equal(result: np.ndarray, expect: np.ndarray, tol=0.0):
     if tol != 0.0:
         # TODO: Get all tests working without the .flatten()

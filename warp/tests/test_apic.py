@@ -50,6 +50,7 @@ from warp.sparse import (
 )
 from warp.tests.unittest_utils import (
     add_function_test,
+    export_debug_dot,
     get_cuda_test_devices,
     get_test_devices,
     get_test_devices_with_cuda_graph_module_load,
@@ -1372,6 +1373,9 @@ _APIC_OP_ARRAY_FILL = 22
 _APIC_UINT32 = struct.Struct("<I")  # One serialized uint32_t.
 _APIC_OP_KERNEL_LAUNCH = 1
 _APIC_LAUNCH_SHAPE_OFFSET = _APIC_OP_HEADER.size
+# APICLaunchRecord::ndim follows the four uint32 launch extents.
+_APIC_LAUNCH_NDIM_OFFSET = _APIC_LAUNCH_SHAPE_OFFSET + 4 * _APIC_UINT32.size
+_APIC_INT32 = struct.Struct("<i")  # One serialized int32_t.
 
 # Metadata header fields after the format version and producer string: target
 # arch, then the module, kernel, binding, mesh, and pointer-location record counts.
@@ -1483,6 +1487,36 @@ def _replace_first_apic_kernel_shape(path, extent, axis=0):
         offset += operation_size
 
     raise ValueError("Expected at least one APIC kernel launch")
+
+
+def _replace_only_apic_kernel_ndim(path, ndim):
+    """Replace the launch-bounds dimensionality in the only operation, a kernel launch."""
+    operations = _read_apic_section(path, _APIC_SECTION_OPERATIONS)
+    operation_count = _APIC_UINT32.unpack_from(operations)[0]
+    offset = _APIC_UINT32.size
+    operation_type, _ = _APIC_OP_HEADER.unpack_from(operations, offset)
+    if operation_count != 1 or operation_type != _APIC_OP_KERNEL_LAUNCH:
+        raise ValueError("Expected exactly one APIC kernel launch")
+    _APIC_INT32.pack_into(operations, offset + _APIC_LAUNCH_NDIM_OFFSET, ndim)
+    _replace_apic_section(path, _APIC_SECTION_OPERATIONS, operations)
+
+
+def _replace_in_only_apic_kernel_launch(path, old, new):
+    """Replace bytes that occur once in the only operation, a kernel launch, with as many bytes."""
+    if len(new) != len(old):
+        raise ValueError("Replacement must keep the record size")
+    operations = _read_apic_section(path, _APIC_SECTION_OPERATIONS)
+    operation_count = _APIC_UINT32.unpack_from(operations)[0]
+    offset = _APIC_UINT32.size
+    operation_type, operation_size = _APIC_OP_HEADER.unpack_from(operations, offset)
+    if operation_count != 1 or operation_type != _APIC_OP_KERNEL_LAUNCH:
+        raise ValueError("Expected exactly one APIC kernel launch")
+    record = operations[offset : offset + operation_size]
+    if record.count(old) != 1:
+        raise ValueError(f"Expected {old!r} once in the kernel launch record")
+    start = offset + record.find(old)
+    operations[start : start + len(old)] = new
+    _replace_apic_section(path, _APIC_SECTION_OPERATIONS, operations)
 
 
 def _append_apic_memory_record(path, record_and_payload):
@@ -2048,8 +2082,65 @@ def test_load_same_capture_twice(test, device):
     np.testing.assert_allclose(result.numpy(), np.arange(n, dtype=np.float32) * 2.0)
 
 
-def test_capture_debug_dot_print_loaded_cpu_graph_raises(test, device):
-    """Reject a loaded CPU graph in ``capture_debug_dot_print()``, which has no CUDA graph to export."""
+def test_capture_debug_dot_print_loaded_cpu_graph(test, device):
+    """Export a loaded CPU graph exactly as the live graph it was saved from."""
+    n = 16
+    a = wp.array(np.arange(n, dtype=np.float32), device=device)
+    b = wp.zeros(n, dtype=float, device=device)
+    c = wp.zeros(n, dtype=float, device=device)
+    cond = wp.array([1], dtype=wp.int32, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(scale_kernel, dim=n, inputs=[a, b, 2.0], device=device)
+        wp.copy(c, b)
+        wp.capture_if(cond, on_true=lambda: wp.launch(scale_kernel, dim=n, inputs=[c, b, 3.0], device=device))
+
+    # A launch is labelled by its kernel's name in the module the graph retains.
+    scale_name = next(iter(capture.graph.module_execs)).get_kernel_mangled_name(scale_kernel)
+
+    live_dot = export_debug_dot(capture.graph, verbose=False)
+    live_verbose_dot = export_debug_dot(capture.graph, verbose=True)
+    test.assertIn(f'"graph_1_node_0"[style="bold" shape="octagon" label="0\\n{scale_name}"];\n', live_dot)
+    test.assertIn('"graph_1_node_1"[style="solid" shape="trapezium" label="1\\nMEMCPY\\n(HtoH,64)"];\n', live_dot)
+    test.assertIn(
+        '"graph_1_node_2"[style="bold" shape="record" label="{CONDITIONAL | {ID | 2} '
+        '| {Conditional Type | IF} | {True | graph_2}}"];\n',
+        live_dot,
+    )
+    test.assertIn(f'"graph_2_node_0"[style="bold" shape="octagon" label="0\\n{scale_name}"];\n', live_dot)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "loaded_cpu")
+        wp.capture_save(capture.graph, path, inputs={"a": a}, outputs={"b": b})
+        loaded = wp.capture_load(path, device=device)
+
+        with open(path + ".wrp", "rb") as wrp_file:
+            wrp = wrp_file.read()
+        modules_dir = path + "_modules"
+        modules = {}
+        for filename in os.listdir(modules_dir):
+            with open(os.path.join(modules_dir, filename), "rb") as module_file:
+                modules[filename] = module_file.read()
+        loaded_from_bytes = wp.capture_load_from_bytes(wrp, modules, device=device)
+
+    test.assertEqual(export_debug_dot(loaded, verbose=False), live_dot)
+    test.assertEqual(export_debug_dot(loaded, verbose=True), live_verbose_dot)
+    test.assertEqual(export_debug_dot(loaded_from_bytes, verbose=False), live_dot)
+    test.assertEqual(export_debug_dot(loaded_from_bytes, verbose=True), live_verbose_dot)
+
+    # Exporting leaves the loaded graph replayable.
+    wp.capture_launch(loaded)
+    result = wp.zeros(n, dtype=float, device=device)
+    loaded.get_param("b", result)
+    np.testing.assert_array_equal(result.numpy(), np.arange(n, dtype=np.float32) * 6.0)
+
+
+def test_capture_debug_dot_print_loaded_cpu_graph_launch_ndim(test, device):
+    """Export a loaded launch's bounds with the dimensionality that replay uses.
+
+    Replay clamps a launch record's ``ndim`` to [1, 4], and loading accepts values outside it.
+    """
     n = 16
     a = wp.array(np.arange(n, dtype=np.float32), device=device)
     b = wp.zeros(n, dtype=float, device=device)
@@ -2059,17 +2150,65 @@ def test_capture_debug_dot_print_loaded_cpu_graph_raises(test, device):
         wp.launch(scale_kernel, dim=n, inputs=[a, b, 2.0], device=device)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        path = os.path.join(tmpdir, "loaded_cpu")
+        path = os.path.join(tmpdir, "launch_ndim")
         wp.capture_save(capture.graph, path, inputs={"a": a}, outputs={"b": b})
+
+        _replace_only_apic_kernel_ndim(path + ".wrp", 0)
+        below = wp.capture_load(path, device=device)
+        _replace_only_apic_kernel_ndim(path + ".wrp", 5)
+        above = wp.capture_load(path, device=device)
+
+    test.assertIn("{bounds | (16)} | {threads | 16}", export_debug_dot(below, verbose=True))
+    test.assertIn("{bounds | (16, 0, 0, 0)} | {threads | 16}", export_debug_dot(above, verbose=True))
+
+
+def test_capture_debug_dot_print_loaded_cpu_graph_escaped_labels(test, device):
+    """Escape the kernel key and module hash of a loaded launch, which come from its file.
+
+    Loading accepts any bytes in them. In DOT, a quote or backslash must be escaped in any
+    label, braces, bars, and angle brackets too in a record label, and control characters
+    have no escape, so they become ``?``.
+    """
+    n = 16
+    a = wp.array(np.arange(n, dtype=np.float32), device=device)
+    b = wp.zeros(n, dtype=float, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(scale_kernel, dim=n, inputs=[a, b, 2.0], device=device)
+    module_exec = next(iter(capture.graph.module_execs))
+    module_hash = module_exec.module_hash.hex()
+    kernel_key = module_exec.get_kernel_mangled_name(scale_kernel)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "escaped_labels")
+        wp.capture_save(capture.graph, path, inputs={"a": a}, outputs={"b": b})
+        _replace_in_only_apic_kernel_launch(path + ".wrp", kernel_key[:12].encode(), b'k"\\{|}<>\n\x7f_x')
+        _replace_in_only_apic_kernel_launch(path + ".wrp", module_hash[:8].encode(), b'h"\\{|}<>')
         loaded = wp.capture_load(path, device=device)
 
-        dot_path = os.path.join(tmpdir, "graph.dot")
-        with test.assertRaisesRegex(
-            RuntimeError,
-            rf"^capture_debug_dot_print\(\) requires a CUDA graph, got a graph on device '{device}'$",
-        ):
-            wp.capture_debug_dot_print(loaded, dot_path)
-        test.assertFalse(os.path.exists(dot_path))
+    test.assertEqual(
+        export_debug_dot(loaded, verbose=False),
+        "digraph dot {\n"
+        "subgraph cluster_1 {\n"
+        'label="graph_1" graph[style="dashed"];\n'
+        r'"graph_1_node_0"[style="bold" shape="octagon" label="0\nk\"\\{|}<>??_x' + kernel_key[12:] + '"];\n'
+        "}\n"
+        "}\n",
+    )
+    test.assertEqual(
+        export_debug_dot(loaded, verbose=True),
+        "digraph dot {\n"
+        "subgraph cluster_1 {\n"
+        'label="graph_1" graph[style="dashed"];\n'
+        r'"graph_1_node_0"[style="bold" shape="record" label="{KERNEL | {ID | 0 | k\"\\\{\|\}\<\>??_x'
+        + kernel_key[12:]
+        + "} "
+        r"| {direction | forward} | {bounds | (16)} | {threads | 16} "
+        r"| {module | h\"\\\{\|\}\<\>" + module_hash[8:] + r"} | {params | 3}}" + '"];\n'
+        "}\n"
+        "}\n",
+    )
 
 
 def test_capture_debug_dot_print_loaded_cuda_graph(test, device):
@@ -7783,8 +7922,20 @@ add_function_test(
 )
 add_function_test(
     TestApic,
-    "test_capture_debug_dot_print_loaded_cpu_graph_raises",
-    test_capture_debug_dot_print_loaded_cpu_graph_raises,
+    "test_capture_debug_dot_print_loaded_cpu_graph",
+    test_capture_debug_dot_print_loaded_cpu_graph,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_debug_dot_print_loaded_cpu_graph_launch_ndim",
+    test_capture_debug_dot_print_loaded_cpu_graph_launch_ndim,
+    devices=[d for d in devices if d.is_cpu],
+)
+add_function_test(
+    TestApic,
+    "test_capture_debug_dot_print_loaded_cpu_graph_escaped_labels",
+    test_capture_debug_dot_print_loaded_cpu_graph_escaped_labels,
     devices=[d for d in devices if d.is_cpu],
 )
 add_function_test(
