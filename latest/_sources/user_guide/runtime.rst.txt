@@ -2019,6 +2019,11 @@ Memory allocations made during CPU capture, including temporary arrays borrowed
 by ``warp.fem`` internals, are retained for the lifetime of the graph and reused
 on replay. ``Device.is_capturing`` reports active CPU graph capture.
 
+To inspect what a capture recorded, write its operations to a DOT file with
+:func:`wp.capture_debug_dot_print() <warp.capture_debug_dot_print>`, as for CUDA graphs.
+This works for live graphs and for graphs loaded with :func:`wp.capture_load() <warp.capture_load>`
+or :func:`wp.capture_load_from_bytes() <warp.capture_load_from_bytes>`.
+
 Important CPU graph behavior and current limitations:
 
 - :func:`wp.utils.array_scan() <warp.utils.array_scan>` records ``int32``, ``float32``,

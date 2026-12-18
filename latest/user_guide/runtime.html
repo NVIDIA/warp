@@ -2500,6 +2500,10 @@ arguments.</p>
 <p>Memory allocations made during CPU capture, including temporary arrays borrowed
 by <code class="docutils literal notranslate"><span class="pre">warp.fem</span></code> internals, are retained for the lifetime of the graph and reused
 on replay. <code class="docutils literal notranslate"><span class="pre">Device.is_capturing</span></code> reports active CPU graph capture.</p>
+<p>To inspect what a capture recorded, write its operations to a DOT file with
+<a class="reference internal" href="../api_reference/_generated/warp.capture_debug_dot_print.html#warp.capture_debug_dot_print" title="warp.capture_debug_dot_print"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_debug_dot_print()</span></code></a>, as for CUDA graphs.
+This works for live graphs and for graphs loaded with <a class="reference internal" href="../api_reference/_generated/warp.capture_load.html#warp.capture_load" title="warp.capture_load"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_load()</span></code></a>
+or <a class="reference internal" href="../api_reference/_generated/warp.capture_load_from_bytes.html#warp.capture_load_from_bytes" title="warp.capture_load_from_bytes"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_load_from_bytes()</span></code></a>.</p>
 <p>Important CPU graph behavior and current limitations:</p>
 <ul class="simple">
 <li><p><a class="reference internal" href="../api_reference/_generated/warp.utils.array_scan.html#warp.utils.array_scan" title="warp.utils.array_scan"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.utils.array_scan()</span></code></a> records <code class="docutils literal notranslate"><span class="pre">int32</span></code>, <code class="docutils literal notranslate"><span class="pre">float32</span></code>,
