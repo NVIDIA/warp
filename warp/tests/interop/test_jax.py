@@ -1512,6 +1512,12 @@ def _run_jax_distributed_device_lookup(test, process_envs, require_gpu=False):
         test.assertEqual(result.returncode, 0, msg=f"process {process_id}:\n{result.stdout}\n{result.stderr}")
 
 
+def _get_jax_cuda_devices():
+    """Return the local JAX devices that are CUDA devices."""
+    jax = _import_jax()
+    return [d for d in jax.local_devices() if d.platform == "gpu"]
+
+
 def _get_two_device_jax_cpu_mesh(test):
     jax = _import_jax()
     try:
@@ -1758,9 +1764,10 @@ def test_ffi_jax_callable_shard_map_graph_modes(test, device):
     jax = _import_jax()
     jp = _import_jax_numpy()
 
-    devices = jax.local_devices()
+    # the Warp graph modes need CUDA devices, and JAX can also map over several CPU devices
+    devices = _get_jax_cuda_devices()
     if len(devices) < 2:
-        test.skipTest("At least two local JAX devices are required")
+        test.skipTest("At least two local JAX GPU devices are required")
 
     mesh = jax.sharding.Mesh(np.array(devices), ("devices",))
     spec = jax.sharding.PartitionSpec("devices")
