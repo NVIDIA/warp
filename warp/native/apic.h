@@ -48,6 +48,7 @@ WP_API void wp_apic_end_recording(APICState* state);
 // Set the CUDA context a CUDA capture targets, so that device hooks record
 // only ops issued while that context is current.
 WP_API void wp_apic_set_cuda_context(APICState* state, void* context);
+WP_API void wp_apic_set_capture_stream(APICState* state, void* stream);
 
 // Access the active recording state for HOST (CPU) capture hooks. Returns
 // nullptr when not capturing OR when the active capture targets CUDA, so a
