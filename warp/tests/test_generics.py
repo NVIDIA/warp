@@ -684,6 +684,51 @@ def test_annotations_kernel():
     wp.expect_eq(mat_scalar_annotation_func(mf64), wp.float64(10))
 
 
+@wp.func
+def generic_keyword_single(x: Any):
+    return x + x
+
+
+@wp.func
+def generic_keyword_reversed(x: Any, y: Any):
+    return x - float(y)
+
+
+@wp.func
+def generic_keyword_mixed(x: Any, y: Any):
+    return x - float(y)
+
+
+@wp.func
+def generic_keyword_default(x: Any, scale: float = 2.0, y: Any = 1.0):
+    return x * scale - float(y)
+
+
+@wp.func
+def generic_keyword_array(x: Any, a: wp.array[Any]):
+    return x + a[0]
+
+
+def test_generic_func_keyword_arguments(test, device):
+    """Check that the first call to a generic function can pass arguments by keyword.
+
+    Each function is called once, so no earlier positional call has instantiated it.
+    """
+
+    @wp.kernel(module="unique")
+    def keyword_kernel(a: wp.array[float], out: wp.array[float]):
+        out[0] = generic_keyword_single(x=2.0)
+        out[1] = generic_keyword_reversed(y=3, x=5.0)
+        out[2] = generic_keyword_mixed(5.0, y=3)
+        out[3] = generic_keyword_default(5.0, y=3)
+        out[4] = generic_keyword_array(a=a, x=2.0)
+
+    a = wp.array([4.0], dtype=float, device=device)
+    out = wp.zeros(5, dtype=float, device=device)
+    wp.launch(keyword_kernel, dim=1, inputs=[a], outputs=[out], device=device)
+    assert_np_equal(out.numpy(), np.array([4.0, 2.0, 2.0, 7.0, 6.0]))
+
+
 class TestGenerics(unittest.TestCase):
     pass
 
@@ -778,6 +823,9 @@ add_kernel_test(
     dim=1,
     inputs=[bar],
     devices=devices,
+)
+add_function_test(
+    TestGenerics, "test_generic_func_keyword_arguments", test_generic_func_keyword_arguments, devices=devices
 )
 add_function_test(TestGenerics, "test_type_operator_misspell", test_type_operator_misspell, devices=devices)
 add_function_test(TestGenerics, "test_type_attribute_error", test_type_attribute_error, devices=devices)
