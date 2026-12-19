@@ -683,13 +683,13 @@ CUDA_CALLABLE inline bool mesh_query_point_sign_normal(
                     // Check if near vertex
                     if (len_cp_sq < epsilon_min_dist_sq) {
                         // Vertex 0 is the closest feature
-                        weight = acosf(dot(normalize(e0), normalize(e1)));
+                        weight = acos(dot(normalize(e0), normalize(e1)));
                     } else if (len_cq_sq < epsilon_min_dist_sq) {
                         // Vertex 1 is the closest feature
-                        weight = acosf(dot(normalize(e2), normalize(-e0)));
+                        weight = acos(dot(normalize(e2), normalize(-e0)));
                     } else if (len_cr_sq < epsilon_min_dist_sq) {
                         // Vertex 2 is the closest feature
-                        weight = acosf(dot(normalize(-e1), normalize(-e2)));
+                        weight = acos(dot(normalize(-e1), normalize(-e2)));
                     } else {
                         float e0cp = dot(e0, cp);
                         float e2cq = dot(e2, cq);
