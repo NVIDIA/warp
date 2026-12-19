@@ -1348,6 +1348,9 @@ bool wp_memcpy_p2p(void* dst_context, void* dst, void* src_context, void* src, s
 
 bool wp_memcpy_batch(void* context, void** dsts, void** srcs, size_t* sizes, size_t count, void* stream)
 {
+    if (count == 0)
+        return true;
+
     ContextGuard guard(context);
 
     CUstream cuda_stream;
@@ -1367,7 +1370,7 @@ bool wp_memcpy_batch(void* context, void** dsts, void** srcs, size_t* sizes, siz
         // attr.flags = CU_MEMCPY_FLAG_PREFER_OVERLAP_WITH_COMPUTE;
         size_t attr_idx = 0;
         size_t fail_idx = 0;
-        result = check_cuda(cuMemcpyBatchAsync_f(
+        result = check_cu(cuMemcpyBatchAsync_f(
             (CUdeviceptr*)dsts, (CUdeviceptr*)srcs, sizes, count, &attr, &attr_idx, 1, &fail_idx, cuda_stream
         ));
     } else {
@@ -4041,10 +4044,71 @@ void* wp_cuda_graph_insert_memcpy(void* context, void* stream, void* dst, void* 
     return node;
 }
 
+template <size_t Width>
+static __device__ void graph_copy_aligned(unsigned char* dst, const unsigned char* src, size_t size)
+{
+    const size_t index = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    const size_t stride = size_t(gridDim.x) * blockDim.x;
+    const size_t count = size / Width;
+
+    for (size_t i = index; i < count; i += stride) {
+        const size_t offset = i * Width;
+        memcpy(__builtin_assume_aligned(dst + offset, Width), __builtin_assume_aligned(src + offset, Width), Width);
+    }
+    for (size_t i = count * Width + index; i < size; i += stride)
+        dst[i] = src[i];
+}
+
+static __host__ __device__ size_t graph_copy_width(const void* dst, const void* src)
+{
+    uintptr_t alignment_bits = uintptr_t(dst) | uintptr_t(src);
+    if ((alignment_bits & 15) == 0)
+        return 16;
+    if ((alignment_bits & 7) == 0)
+        return 8;
+    if ((alignment_bits & 3) == 0)
+        return 4;
+    return 1;
+}
+
+// CUDA memcpy nodes cannot be updated between ordinary and stream-ordered allocations.
+// JAX can supply either allocation type when replaying the same staged call.
+static __global__ void graph_copy_device_kernel(unsigned char* dst, const unsigned char* src, size_t size)
+{
+    switch (graph_copy_width(dst, src)) {
+    case 16:
+        return graph_copy_aligned<16>(dst, src, size);
+    case 8:
+        return graph_copy_aligned<8>(dst, src, size);
+    case 4:
+        return graph_copy_aligned<4>(dst, src, size);
+    default:
+        return graph_copy_aligned<1>(dst, src, size);
+    }
+}
+
+static cudaKernelNodeParams graph_copy_device_params(void** arguments, const void* dst, const void* src, size_t size)
+{
+    constexpr unsigned int block_size = 256;
+    const size_t bytes_per_block = size_t(block_size) * graph_copy_width(dst, src);
+    const size_t blocks = (size == 0) ? 1 : std::min((size - 1) / bytes_per_block + 1, size_t(65535));
+    cudaKernelNodeParams params = {};
+    params.func = reinterpret_cast<void*>(graph_copy_device_kernel);
+    params.gridDim = dim3(static_cast<unsigned int>(blocks));
+    params.blockDim = dim3(block_size);
+    params.kernelParams = arguments;
+    return params;
+}
+
 bool wp_cuda_graph_insert_memcpy_batch(
     void* context, void* stream, void** dsts, void** srcs, size_t* sizes, int* kinds, int count, void** nodes_ret
 )
 {
+    if (count < 0) {
+        wp::set_error_string("Invalid negative memcpy count");
+        return false;
+    }
+
     ContextGuard guard(context);
 
     CUstream cuda_stream = static_cast<CUstream>(stream);
@@ -4063,6 +4127,17 @@ bool wp_cuda_graph_insert_memcpy_batch(
         return false;
     }
 
+    auto add_node = [&](int i, cudaGraphNode_t* node) {
+        if (kinds)
+            return cudaGraphAddMemcpyNode1D(
+                node, graph, capture_deps, dep_count, dsts[i], srcs[i], sizes[i], static_cast<cudaMemcpyKind>(kinds[i])
+            );
+
+        void* arguments[] = { &dsts[i], &srcs[i], &sizes[i] };
+        cudaKernelNodeParams params = graph_copy_device_params(arguments, dsts[i], srcs[i], sizes[i]);
+        return cudaGraphAddKernelNode(node, graph, capture_deps, dep_count, &params);
+    };
+
 #if 1
     // sequential version (copies executed on the same stream)
     //
@@ -4077,11 +4152,8 @@ bool wp_cuda_graph_insert_memcpy_batch(
             ))
             return false;
 
-        cudaMemcpyKind memcpy_kind = static_cast<cudaMemcpyKind>(kinds[i]);
         cudaGraphNode_t node = NULL;
-        if (!check_cuda(
-                cudaGraphAddMemcpyNode1D(&node, graph, capture_deps, dep_count, dsts[i], srcs[i], sizes[i], memcpy_kind)
-            ))
+        if (!check_cuda(add_node(i, &node)))
             return false;
         nodes_ret[i] = node;
 
@@ -4091,19 +4163,18 @@ bool wp_cuda_graph_insert_memcpy_batch(
 #else
     // parallel version (copies can execute on multiple streams)
     for (int i = 0; i < count; i++) {
-        cudaMemcpyKind memcpy_kind = static_cast<cudaMemcpyKind>(kinds[i]);
         cudaGraphNode_t node = NULL;
-        if (!check_cuda(
-                cudaGraphAddMemcpyNode1D(&node, graph, capture_deps, dep_count, dsts[i], srcs[i], sizes[i], memcpy_kind)
-            ))
+        if (!check_cuda(add_node(i, &node)))
             return false;
         nodes_ret[i] = node;
     }
 
-    if (!check_cu(cuStreamUpdateCaptureDependencies_f(
-            cuda_stream, (cudaGraphNode_t*)nodes_ret, count, cudaStreamSetCaptureDependencies
-        )))
-        return false;
+    if (count > 0) {
+        if (!check_cu(cuStreamUpdateCaptureDependencies_f(
+                cuda_stream, (cudaGraphNode_t*)nodes_ret, count, cudaStreamSetCaptureDependencies
+            )))
+            return false;
+    }
 #endif
 
     return true;
@@ -4125,16 +4196,37 @@ bool wp_cuda_graph_update_memcpy_batch(
     void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
 )
 {
+    return wp_cuda_graph_update_memcpy_batch_with_context(
+        WP_CURRENT_CONTEXT, graph_exec, nodes, dsts, srcs, sizes, kinds, count
+    );
+}
+
+bool wp_cuda_graph_update_memcpy_batch_with_context(
+    void* context, void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
+)
+{
+    if (count < 0) {
+        wp::set_error_string("Invalid negative memcpy count");
+        return false;
+    }
+    if (count == 0)
+        return true;
+
+    ContextGuard guard(context);
     cudaGraphExec_t cuda_graph_exec = static_cast<cudaGraphExec_t>(graph_exec);
 
     for (int i = 0; i < count; i++) {
         cudaGraphNode_t cuda_node = static_cast<cudaGraphNode_t>(nodes[i]);
-        cudaMemcpyKind memcpy_kind = static_cast<cudaMemcpyKind>(kinds[i]);
-
-        if (!check_cuda(
-                cudaGraphExecMemcpyNodeSetParams1D(cuda_graph_exec, cuda_node, dsts[i], srcs[i], sizes[i], memcpy_kind)
-            ))
+        if (!kinds) {
+            void* arguments[] = { &dsts[i], &srcs[i], &sizes[i] };
+            cudaKernelNodeParams params = graph_copy_device_params(arguments, dsts[i], srcs[i], sizes[i]);
+            if (!check_cuda(cudaGraphExecKernelNodeSetParams(cuda_graph_exec, cuda_node, &params)))
+                return false;
+        } else if (!check_cuda(cudaGraphExecMemcpyNodeSetParams1D(
+                       cuda_graph_exec, cuda_node, dsts[i], srcs[i], sizes[i], static_cast<cudaMemcpyKind>(kinds[i])
+                   ))) {
             return false;
+        }
     }
 
     return true;

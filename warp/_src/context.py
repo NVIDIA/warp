@@ -8772,6 +8772,11 @@ class Runtime:
                 ctypes.c_int,
             ]
             self.core.wp_cuda_graph_update_memcpy_batch.restype = ctypes.c_bool
+            self.core.wp_cuda_graph_update_memcpy_batch_with_context.argtypes = [
+                ctypes.c_void_p,
+                *self.core.wp_cuda_graph_update_memcpy_batch.argtypes,
+            ]
+            self.core.wp_cuda_graph_update_memcpy_batch_with_context.restype = ctypes.c_bool
 
             self.core.wp_cuda_graph_insert_alloc_node.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
             self.core.wp_cuda_graph_insert_alloc_node.restype = ctypes.c_void_p
