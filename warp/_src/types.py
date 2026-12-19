@@ -7895,6 +7895,14 @@ class Volume:
             raise RuntimeError("Invalid NanoVDB name")
         return name[:terminator].decode("ascii")
 
+    @staticmethod
+    def _unpack_nvdb(fmt: str, buffer, offset: int) -> tuple:
+        """Unpack a field of a serialized NanoVDB file, raising ``RuntimeError`` if the buffer is too short."""
+        end = offset + struct.calcsize(fmt)
+        if end > len(buffer):
+            raise RuntimeError("NanoVDB data is truncated")
+        return struct.unpack(fmt, buffer[offset:end])
+
     def get_grid_info(self) -> Volume.GridInfo:
         """Return the metadata associated with this Volume."""
 
@@ -8073,13 +8081,17 @@ class Volume:
 
         Returns:
             A :class:`Volume` object.
+
+        Raises:
+            RuntimeError: If the data is not a valid NanoVDB file, for example
+              because it is truncated, corrupt, or fails grid validation.
         """
         try:
             data = file_or_buffer.read()
         except AttributeError:
             data = file_or_buffer
 
-        magic, version, grid_count, codec = struct.unpack("<QIHH", data[0:16])
+        magic, version, grid_count, codec = Volume._unpack_nvdb("<QIHH", data, 0)
         if magic not in (0x304244566F6E614E, 0x324244566F6E614E):  # NanoVDB0 or NanoVDB2 in hex, little-endian
             raise RuntimeError("NanoVDB signature not found")
         if version >> 21 != 32:  # checking major version
@@ -8089,10 +8101,10 @@ class Volume:
         grid_data_offset = 16  # sizeof(FileHeader)
         tot_file_size = 0
         for _ in range(grid_count):
-            grid_file_size = struct.unpack("<Q", data[grid_data_offset + 8 : grid_data_offset + 16])[0]
+            grid_file_size = Volume._unpack_nvdb("<Q", data, grid_data_offset + 8)[0]
             tot_file_size += grid_file_size
 
-            grid_name_size = struct.unpack("<I", data[grid_data_offset + 136 : grid_data_offset + 140])[0]
+            grid_name_size = Volume._unpack_nvdb("<I", data, grid_data_offset + 136)[0]
             grid_data_offset += 176 + grid_name_size  # sizeof(FileMetadata) + grid name
 
         file_end = grid_data_offset + tot_file_size
@@ -8102,9 +8114,12 @@ class Volume:
         elif codec == 1:  # zip compression
             grid_data = bytearray()
             while grid_data_offset < file_end:
-                chunk_size = struct.unpack("<Q", data[grid_data_offset : grid_data_offset + 8])[0]
+                chunk_size = Volume._unpack_nvdb("<Q", data, grid_data_offset)[0]
                 grid_data_offset += 8
-                grid_data += zlib.decompress(data[grid_data_offset : grid_data_offset + chunk_size])
+                try:
+                    grid_data += zlib.decompress(data[grid_data_offset : grid_data_offset + chunk_size])
+                except zlib.error as err:
+                    raise RuntimeError(f"Failed to decompress NanoVDB data: {err}") from err
                 grid_data_offset += chunk_size
         elif codec == 2:  # blosc compression
             try:
@@ -8116,14 +8131,14 @@ class Volume:
 
             grid_data = bytearray()
             while grid_data_offset < file_end:
-                chunk_size = struct.unpack("<Q", data[grid_data_offset : grid_data_offset + 8])[0]
+                chunk_size = Volume._unpack_nvdb("<Q", data, grid_data_offset)[0]
                 grid_data_offset += 8
                 grid_data += blosc.decompress(data[grid_data_offset : grid_data_offset + chunk_size])
                 grid_data_offset += chunk_size
         else:
             raise RuntimeError(f"Unsupported codec code: {codec}")
 
-        magic = struct.unpack("<Q", grid_data[0:8])[0]
+        magic = Volume._unpack_nvdb("<Q", grid_data, 0)[0]
         if magic not in (0x304244566F6E614E, 0x314244566F6E614E):  # NanoVDB0 or NanoVDB1 in hex, little-endian
             raise RuntimeError("NanoVDB signature not found on grid!")
 
