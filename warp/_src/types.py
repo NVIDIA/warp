@@ -9783,7 +9783,7 @@ def get_type_code(arg_type) -> str:
             elif ndim == 2:
                 dim_code0 = "?" if arg_type._shape_[0] == 0 else str(arg_type._shape_[0])
                 dim_code1 = "?" if arg_type._shape_[1] == 0 else str(arg_type._shape_[1])
-                return f"m{dim_code0}{dim_code1}{dtype_code}"
+                return f"m{dim_code0}x{dim_code1}{dtype_code}"
             else:
                 raise TypeError("Invalid vector/matrix dimensionality")
         else:

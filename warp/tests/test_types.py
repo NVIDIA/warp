@@ -5,7 +5,7 @@ import ctypes
 import unittest
 from collections import namedtuple
 from enum import IntEnum
-from typing import get_origin
+from typing import Any, get_origin
 
 import numpy as np
 
@@ -1444,7 +1444,7 @@ class TestTypes(unittest.TestCase):
         # Test tuple with multiple Warp types
         tuple_multi_warp = tuple[wp.vec3f, wp.mat33f, wp.quatf]
         result = wp._src.types.get_type_code(tuple_multi_warp)
-        self.assertEqual(result, "tpl3v3f4m33f4qf4", "tuple[vec3f, mat33f, quatf] should generate 'tpl3v3f4m33f4qf4'")
+        self.assertEqual(result, "tpl3v3f4m3x3f4qf4", "tuple[vec3f, mat33f, quatf] should generate 'tpl3v3f4m3x3f4qf4'")
 
         self.assertEqual(get_origin(tuple_mixed), tuple, "get_origin should return tuple")
 
@@ -1457,6 +1457,25 @@ class TestTypes(unittest.TestCase):
         except TypeError as e:
             # Expected to fail for non-Warp types, but should be a clean TypeError
             self.assertIn("Unrecognized type", str(e))
+
+    def test_matrix_type_code_generation(self):
+        """Test that matrix type codes separate row and column dimensions."""
+        self.assertEqual(wp._src.types.get_type_code(wp.mat33f), "m3x3f4")
+
+        mat_1x11 = wp.types.matrix(shape=(1, 11), dtype=float)
+        mat_11x1 = wp.types.matrix(shape=(11, 1), dtype=float)
+        self.assertEqual(wp._src.types.get_type_code(mat_1x11), "m1x11f4")
+        self.assertEqual(wp._src.types.get_type_code(mat_11x1), "m11x1f4")
+        self.assertNotEqual(wp._src.types.get_type_code(mat_1x11), wp._src.types.get_type_code(mat_11x1))
+
+        mat_2x11 = wp.types.matrix(shape=(2, 11), dtype=wp.float64)
+        mat_21x1 = wp.types.matrix(shape=(21, 1), dtype=wp.float64)
+        self.assertEqual(wp._src.types.get_type_code(mat_2x11), "m2x11f8")
+        self.assertEqual(wp._src.types.get_type_code(mat_21x1), "m21x1f8")
+        self.assertNotEqual(wp._src.types.get_type_code(mat_2x11), wp._src.types.get_type_code(mat_21x1))
+
+        mat_generic = wp.types.matrix(shape=(Any, Any), dtype=float)
+        self.assertEqual(wp._src.types.get_type_code(mat_generic), "m?x?f4")
 
     def test_types_equal_generic_rejects_invalid_ellipsis_pattern(self):
         with self.assertRaisesRegex(
