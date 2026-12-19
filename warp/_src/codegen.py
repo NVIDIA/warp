@@ -7389,13 +7389,16 @@ class Adjoint:
                         len_value_locs.append((len_value, expr_node.col_offset, expr_node.end_col_offset))
 
             if len_value_locs:
+                len_value_locs.sort(key=lambda item: (item[1], -item[2]))
                 new_static_code = ""
                 loc = 0
                 for value, start, end in len_value_locs:
+                    if start < loc:
+                        continue
                     new_static_code += f"{static_code[loc:start]}{value}"
                     loc = end
 
-                new_static_code += static_code[len_value_locs[-1][2] :]
+                new_static_code += static_code[loc:]
                 code_to_eval = new_static_code
 
         try:
