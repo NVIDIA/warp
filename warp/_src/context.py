@@ -15003,24 +15003,23 @@ def capture_launch(graph: Graph, stream: Stream | None = None):
         return
 
     # ---- CUDA graph path ----
-    if stream is not None:
-        if stream.device != graph.device:
-            raise RuntimeError(f"Cannot launch graph from device {graph.device} on stream from device {stream.device}")
-        device = stream.device
-    else:
-        device = graph.device
-        stream = device.stream
+    if stream is None:
+        stream = graph.device.stream
+    elif stream.device != graph.device:
+        raise RuntimeError(f"Cannot launch graph from device {graph.device} on stream from device {stream.device}")
 
+    _launch_cuda_graph(graph, stream.cuda_stream)
+
+
+def _launch_cuda_graph(graph: Graph, cuda_stream):
     if graph.graph_exec is None:
         g = ctypes.c_void_p()
-        result = runtime.core.wp_cuda_graph_create_exec(
-            graph.device.context, stream.cuda_stream, graph.graph, ctypes.byref(g)
-        )
+        result = runtime.core.wp_cuda_graph_create_exec(graph.device.context, cuda_stream, graph.graph, ctypes.byref(g))
         if not result:
             raise RuntimeError(f"Graph creation error: {runtime.get_error_string()}")
         graph.graph_exec = g
 
-    if not runtime.core.wp_cuda_graph_launch(graph.graph_exec, stream.cuda_stream):
+    if not runtime.core.wp_cuda_graph_launch(graph.graph_exec, cuda_stream):
         raise RuntimeError(f"Graph launch error: {runtime.get_error_string()}")
 
 
