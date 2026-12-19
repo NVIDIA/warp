@@ -341,6 +341,106 @@ def test_grad(test, device):
 
 
 @wp.func
+def calls_grad_func(x: float):
+    return 2.0 * grad_func(x)
+
+
+@wp.func
+def calls_grad_func_caller(x: float):
+    return calls_grad_func(x) + x
+
+
+@wp.kernel
+def grad_caller_kernel(x: wp.array[float], y: wp.array[float]):
+    tid = wp.tid()
+    y[tid] = calls_grad_func_caller(x[tid]) + x[tid] * x[tid]
+
+
+def test_grad_in_called_func(test, device):
+    """Callers of a wp.grad() user compile in a differentiable kernel.
+
+    They come after the adjoints, directly or through other functions, and keep adjoints of their own.
+    """
+    n = 4
+    x_np = np.arange(n, dtype=np.float32)
+    x = wp.array(x_np, dtype=float, device=device, requires_grad=True)
+    y = wp.zeros(n, dtype=float, device=device, requires_grad=True)
+    tape = wp.Tape()
+    with tape:
+        wp.launch(grad_caller_kernel, dim=n, inputs=[x, y], device=device)
+    # 2 * (x + 2x) + x + x^2
+    assert_np_equal(y.numpy(), 7.0 * x_np + x_np**2, tol=1e-5)
+
+    tape.backward(grads={y: wp.ones(n, dtype=float, device=device)})
+    # A wp.grad() call contributes no reverse part, so only + x and + x^2 are differentiated.
+    assert_np_equal(x.grad.numpy(), 1.0 + 2.0 * x_np, tol=1e-5)
+
+
+@wp.func
+def plus_grad_func(x: float):
+    return x + grad_func(x)
+
+
+@wp.func
+def grad_of_grad_func_caller(x: float):
+    return wp.grad(plus_grad_func)(x)
+
+
+@wp.kernel(enable_backward=False)
+def nested_grad_kernel(x: wp.array[float], y: wp.array[float]):
+    tid = wp.tid()
+    y[tid] = grad_of_grad_func_caller(x[tid])
+
+
+def test_nested_grad(test, device):
+    """wp.grad() of a function that calls a wp.grad() user: its adjoint precedes the caller."""
+    n = 4
+    x = wp.array(np.arange(n, dtype=np.float32), dtype=float, device=device)
+    y = wp.zeros(n, dtype=float, device=device)
+    wp.launch(nested_grad_kernel, dim=n, inputs=[x, y], device=device)
+    # d/dx (x + grad_func(x)): grad_func uses wp.grad(), so calls into it have no reverse part and
+    # only the + x term is differentiated.
+    assert_np_equal(y.numpy(), np.full(n, 1.0, dtype=np.float32), tol=1e-5)
+
+
+@wp.func
+def cubed(x: float):
+    return x * x * x
+
+
+@wp.func_replay(cubed)
+def replay_cubed(x: float):
+    # A replay that uses wp.grad(): it is emitted in pass 3, yet callers' adjoints call it.
+    return x * x * x + 0.0 * wp.grad(square)(x)
+
+
+@wp.func
+def cubed_plus_grad_func(x: float):
+    return cubed(x) + grad_func(x)
+
+
+@wp.kernel
+def replay_with_grad_kernel(x: wp.array[float], y: wp.array[float]):
+    tid = wp.tid()
+    y[tid] = cubed_plus_grad_func(x[tid])
+
+
+def test_replay_using_grad(test, device):
+    """A custom replay function that uses wp.grad() precedes the adjoints that replay it."""
+    n = 4
+    x_np = np.arange(n, dtype=np.float32)
+    x = wp.array(x_np, dtype=float, device=device, requires_grad=True)
+    y = wp.zeros(n, dtype=float, device=device, requires_grad=True)
+    tape = wp.Tape()
+    with tape:
+        wp.launch(replay_with_grad_kernel, dim=n, inputs=[x, y], device=device)
+    assert_np_equal(y.numpy(), x_np**3 + 3.0 * x_np, tol=1e-5)
+    tape.backward(grads={y: wp.ones(n, dtype=float, device=device)})
+    # Only cubed is differentiated: calls into a wp.grad() user have no reverse part.
+    assert_np_equal(x.grad.numpy(), 3.0 * x_np**2, tol=1e-4)
+
+
+@wp.func
 def scaled_by(op: wp.Function, x: float, scale: float):
     return op(x) * scale
 
@@ -950,6 +1050,9 @@ add_kernel_test(
     TestFunc, kernel=test_return_annotation_none, name="test_return_annotation_none", dim=1, devices=devices
 )
 add_function_test(TestFunc, func=test_grad, name="test_grad", devices=devices)
+add_function_test(TestFunc, func=test_grad_in_called_func, name="test_grad_in_called_func", devices=devices)
+add_function_test(TestFunc, func=test_nested_grad, name="test_nested_grad", devices=devices)
+add_function_test(TestFunc, func=test_replay_using_grad, name="test_replay_using_grad", devices=devices)
 add_function_test(TestFunc, func=test_grad_in_func_grad, name="test_grad_in_func_grad", devices=devices)
 
 

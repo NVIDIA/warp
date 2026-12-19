@@ -57,3 +57,4 @@ repos:
       - id: clang-format
         types_or: [c++, c, cuda]
         files: ^warp/
+        exclude: ^warp/native/cunlsdx/  # vendored unmodified (tools/update_cunlsdx.py)
