@@ -59,4 +59,11 @@ void wp_deterministic_counter_validate_replay_device(
 {
 }
 
+bool wp_deterministic_accum_finalize_device(
+    uint64_t limbs, uint64_t flags, int num_scalars, int num_limbs, uint64_t dest_array, int scalar_type, void* stream
+)
+{
+    return false;
+}
+
 #endif  // !WP_ENABLE_CUDA

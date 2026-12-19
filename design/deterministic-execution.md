@@ -47,6 +47,9 @@ Deterministic mode can be enabled through module-level options:
     same GPU architecture.
   - ``wp.DeterministicMode.GPU_TO_GPU``: stronger reduction path intended to preserve identical
     results across GPU architectures as well.
+  - ``wp.DeterministicMode.EXACT_ACCUM``: exact single-rounded IEEE 754 accumulation on CUDA
+    for ``float32``, ``float16``, and ``bfloat16`` additions/subtractions, with ``GPU_TO_GPU``
+    fallback for other operations.
 - **Global diagnostics**: set ``wp.config.deterministic_debug = True`` to emit
   debug diagnostics for deterministic scatter overflow.
 - **Per shared module**: call ``wp.set_module_options({"deterministic": wp.DeterministicMode.RUN_TO_RUN})``
@@ -133,6 +136,154 @@ and keeps graph-capture workspace sizing stable.
 Because the sort key stores the linear thread index in a signed 32-bit
 record slot, deterministic scatter launches are limited to at most
 ``2**31 - 1`` records.
+
+**Pattern A (``EXACT_ACCUM``) --- Scale-Free Multi-Limb Integer Superaccumulator**:
+
+When ``wp.DeterministicMode.EXACT_ACCUM`` is selected, CUDA ``atomic_add`` and
+``atomic_sub`` targets whose scalar type is ``float32``, ``float16``, or
+``bfloat16`` (including ``vec_t``, ``mat_t``, ``quat_t``, and ``transform_t``
+composites) bypass scatter-sort-reduce and accumulate directly into a per-scalar
+scale-free multi-limb ``int64`` superaccumulator (``wp::det_accum_buf_t``):
+
+- **Storage layout and footprint**: limbs are stored in contiguous Structure-of-Arrays
+  (SoA) order, allocated in 2D shape ``(num_limbs, num_scalars)`` (``uint64``)
+  alongside a ``(num_scalars,)`` ``uint32`` flag array so ``num_scalars`` can
+  reach ``2**31 - 1`` within Warp's per-dimension ``int32`` shape limit.
+  - ``float32`` / ``bfloat16``: 9 limbs (anchored at ``2**-149``) + 4-byte flags
+    = **76 B per scalar** (19x ``float32`` or 38x ``bfloat16`` output).
+    ``bfloat16`` values are shifted left by 16 bits into binary32 bit layout and
+    rounded directly to 7 mantissa bits on finalize without double rounding.
+  - ``float16``: 2 limbs (anchored at ``2**-24``) + 4-byte flags = **20 B per
+    scalar** (10x output).
+  - For strided views, every output stride must be non-negative and at most
+    ``2**31 - 1`` bytes, the largest stride the kernel array descriptor can
+    represent (both enforced before scratch sizing), and a multiple of
+    ``sizeof(scalar)`` (enforced by
+    ``_det_dest_size_scalars``). ``num_scalars`` is sized in scalar units by the
+    reachable byte span from ``arr.ptr``
+    (``max_offset_bytes // sizeof(scalar) + components``), and device indexing
+    divides the widened 64-bit byte offset by ``sizeof(scalar)`` so sparse
+    views allocate proportionally to their span while padded composite views
+    (such as 16-byte-strided ``vec3``) address exact scalar slots and leave
+    padding slots untouched (``flags[tid] == 0``).
+- **Device-side accumulation** (``accum_add_f32_bits`` / ``accum_add_f16_bits``):
+  - Zero updates (``+0.0`` / ``-0.0``) return immediately without touching limbs
+    or flags (so an element initialized to ``-0.0`` receiving only ``+0.0``
+    updates remains ``-0.0``).
+  - Non-finite inputs set ``ACCUM_FLAG_POS_INF`` (bit 0), ``ACCUM_FLAG_NEG_INF``
+    (bit 1), or ``ACCUM_FLAG_NAN`` (bit 2).
+  - Finite non-zero inputs (including subnormals, which unpack at ``bit_pos = 0``,
+    limb ``k = 0``) decompose into 1 or 2 lock-free 64-bit ``atomicAdd`` updates
+    on two's-complement limbs and set dirty limb bits ``[ACCUM_FLAG_LIMB_BASE..]``
+    (bits 4..12 for ``float32``/``bfloat16``, bits 4..5 for ``float16``) via
+    monotonic ``accum_mark_flags``.
+  - **Limb overflow guard**: every step changes a limb by ``< 2**32``. Each
+    ``atomicAdd`` inspects ``nv = static_cast<int64_t>(old + addend)``; if
+    ``nv >= (1LL << 62) || nv < -(1LL << 62)``, ``ACCUM_FLAG_OVERFLOW`` (bit 3)
+    is set with zero false negatives before any ``int64`` wrap can occur.
+    Exact as long as each output scalar receives at most ``2**30`` updates of
+    either sign in a single launch (``2**30`` worst-case alignment updates to
+    one limb); beyond that threshold, ``ACCUM_FLAG_OVERFLOW`` may write
+    canonical ``NaN``, and with mixed signs exceeding ``2**30`` updates per
+    sign the trigger can depend on atomic execution order.
+- **Post-kernel finalization** (``deterministic_accum_finalize_kernel<T>``):
+  - Threads with ``flags[tid] == 0`` return immediately; touched threads clear
+    ``flags[tid] = 0`` in place.
+  - Non-finite flags (``ACCUM_FLAG_NAN``, ``ACCUM_FLAG_POS_INF``,
+    ``ACCUM_FLAG_NEG_INF``) or non-finite initial destination values are
+    checked before ``ACCUM_FLAG_OVERFLOW`` so IEEE 754 ``±Inf``/``NaN``
+    semantics take priority; dirty limbs are cleared and the IEEE 754 special
+    result is written.
+  - Otherwise, if ``ACCUM_FLAG_OVERFLOW`` is set, all dirty limbs are cleared
+    and canonical quiet ``NaN`` (``Traits::QNAN_BITS``) is written instead of
+    wrapped garbage.
+  - Finite values unpack the initial destination element (``ACCUM_NO_INIT_LIMB = -2``
+    is used exclusively for zero initial values ``±0.0``; subnormal initial
+    values unpack at ``init_k = 0``), carry-propagate with wrap-safe unsigned
+    ``uint64_t`` addition (``lk + static_cast<uint64_t>(carry)``) while zeroing
+    each dirty limb in place, and perform a single IEEE 754 ties-to-even round.
+- **Stream pooling, exception safety, and graph capture**:
+  - Eager launches pop the smallest fitting ``(limbs, flags)`` pair from
+    ``stream._det_accum_pool`` before kernel launch under a re-entrant lock
+    (``_det_accum_pool_lock``) and return clean entries only after enqueuing
+    finalization (with ``wp_deterministic_accum_finalize_device`` receiving the
+    explicit CUDA stream handle and returning a launch status ``bool``) while
+    retained bytes stay within ``_DET_ACCUM_POOL_MAX_BYTES``. Returning entries
+    to the pool also records a lightweight reusable non-timing CUDA event on
+    ``stream`` (``stream._det_accum_ready_event``). The 256 MiB retention cap
+    is per ``Stream`` object and counts retained pooled bytes only: buffers
+    exceeding the cap, partial pool-miss allocations whose initialization or
+    flags allocation fails, buffers dirtied by an interrupted launch, or
+    buffers retained when the owning ``Stream`` wrapper is destroyed
+    (``Stream.__del__`` drains ``_det_accum_pool`` before destroying or
+    unregistering the CUDA stream handle) are freed stream-ordered via
+    ``wp_free_device_on_stream`` (returning ``bool``) for
+    ``CudaMempoolAllocator`` arrays, or event-ordered via
+    ``wp_free_device_after_events`` on the context's non-blocking allocation
+    stream when ``stream`` has since entered CUDA graph capture, without
+    relying on ordering with the legacy default stream. If native free is
+    rejected, the array pointer and deleter are preserved (and deferred for
+    retry if synchronization is unsafe during capture) rather than silently
+    leaked; non-mempool allocators synchronize the launch stream or completion
+    events before releasing. Deferred frees are retried by later deterministic
+    launches and by ``wp.capture_end()``, ``wp.synchronize_stream()``,
+    ``wp.synchronize_device()``, and ``wp.synchronize()``; a successful device
+    synchronization releases every deferred buffer on that device, including
+    buffers without a completion event. There is no eviction policy or manual
+    release API.
+    While pool acquisition and release are lock-guarded, concurrent host
+    launches on the same device can still race during pool-miss buffer
+    allocation and zero-initialization—even when each thread uses a distinct
+    explicit ``Stream`` object—because Warp's ``ScopedStream`` updates
+    process-global current-stream state on the device; this caveat remains
+    until the allocation path no longer relies on shared current-stream state.
+    Any ``BaseException`` before launching a kernel that writes to the
+    superaccumulator returns completed pairs to the pool (and discards any
+    partial allocation on the allocation stream); any ``BaseException``
+    (including ``KeyboardInterrupt`` or a finalization launch error) once the
+    accumulation kernel has launched discards acquired entries stream-ordered
+    so dirty buffers are never reused.
+  - Tracked CUDA graph captures allocate dedicated pre-zeroed buffers once
+    outside the graph via ``det_buffer_allocation_scope`` and retain them on
+    ``capture_graph._deterministic_buffer_refs`` immediately before recording
+    any reset or kernel node; in-place clearing removes the need for per-replay
+    memsets. ``wp.capture_launch()`` records each replay stream (including the
+    CUDA legacy default stream, ``device.null_stream``) and completion event on
+    ``Graph`` when ``_deterministic_buffer_refs`` is non-empty, and
+    ``Graph.__del__`` releases retained deterministic scratch buffers ordered
+    after those replays via ``wp_free_device_on_stream`` /
+    ``wp_free_device_after_events`` (or event synchronization for non-mempool
+    allocators) rather than freeing on the legacy default stream. Every replay
+    stream needs its own recorded completion event: if one cannot be created
+    or recorded, teardown synchronizes the device before releasing the
+    buffers, or defers the release until the device is next synchronized when
+    a graph capture is active. If a launch
+    fails or is interrupted after recording captured work before post-kernel
+    finalization is recorded:
+    - For tracked captures that Warp ends natively, ``capture_end()`` destroys
+      the partial native graph, clears ``_deterministic_buffer_refs``, and
+      raises ``WarpDeterminismError``.
+    - For ``external=True`` captures, ``capture_end()`` raises
+      ``WarpDeterminismError`` without ending or destroying the external
+      capture (and without clearing ``_deterministic_buffer_refs`` on the
+      ``Graph`` object); the owning framework must end and discard that
+      capture and must not replay it.
+    Untracked external CUDA graph captures raise ``WarpDeterminismError`` when
+    the launch has active deterministic targets (plain kernels without active
+    deterministic targets still capture as before), instructing callers to wrap
+    with ``wp.capture_begin(external=True)`` and retain the returned
+    ``wp.Graph`` handle until the final replay of the external executable
+    graph has completed on the device. Conditional body graph capture
+    (``wp.capture_while`` / ``wp.capture_if``) is not yet supported or tested
+    for ``EXACT_ACCUM``.
+- **Fallbacks and scope**:
+  - Unsupported targets in the same ``EXACT_ACCUM`` kernel (``float64``,
+    ``atomic_min`` / ``atomic_max``) fall back to ``GPU_TO_GPU`` segmented
+    reduction so mixed kernels preserve cross-GPU determinism; Pattern 2
+    counters use the standard two-pass path.
+  - CPU execution remains sequential (direct fallback) without exact
+    accumulation. In backward passes with aliased gradient arguments, each alias
+    slot finalizes and rounds once in order of first use in the kernel body.
 
 **Pattern B --- Two-Pass Execution** (counter/allocator, return value used):
 
@@ -312,12 +463,12 @@ in-kernel counter resets.
 
 | File | Role |
 | --- | --- |
-| ``warp/config.py`` | ``deterministic`` global flag |
-| ``warp/_src/deterministic.py`` | Dataclasses, deterministic buffer/workspace allocation, counter base snapshots, sort-reduce orchestration |
+| ``warp/config.py`` | ``DeterministicMode`` enum (including ``EXACT_ACCUM``) and ``deterministic`` global flag |
+| ``warp/_src/deterministic.py`` | Dataclasses, deterministic buffer/workspace allocation, per-stream superaccumulator pool, counter base snapshots, sort-reduce and finalize orchestration |
 | ``warp/_src/codegen.py`` | Atomic classification, scatter/phase codegen, Phase 0 store guards, hidden forward/backward kernel params |
-| ``warp/_src/context.py`` | Module option, ``_launch_deterministic()`` orchestrator, counter target table setup, ctypes bindings |
-| ``warp/native/deterministic.h`` | ``wp::det_ctx``, ``wp::det_scatter_buf<T>``, ``wp::det_counter_buf``, Phase 0 store guard helpers, and device-side ``wp::deterministic::scatter()`` |
-| ``warp/native/deterministic.cu`` | CUB workspace size queries, radix sort + ``ReduceByKey`` / segmented reduce kernels, counter prefix scan/writeback kernels |
+| ``warp/_src/context.py`` | Module option, ``det_accum_buf_t``/``det_scatter_buf_t``/``det_counter_buf_t`` ctypes layouts, native bindings |
+| ``warp/native/deterministic.h`` | ``wp::det_ctx``, ``wp::det_scatter_buf_t<T>``, ``wp::det_accum_buf_t``, ``wp::det_counter_buf_t``, Phase 0 store guard helpers, device-side ``scatter()`` and ``accum_add()`` with ``int64`` limb overflow detection |
+| ``warp/native/deterministic.cu`` | CUB workspace size queries, radix sort + ``ReduceByKey`` / segmented reduce kernels, counter prefix scan/writeback kernels, and ``deterministic_accum_finalize_kernel<T>`` |
 | ``warp/native/deterministic.cpp`` | CPU stubs (linker satisfaction when CUDA unavailable) |
 
 ## Current Limitations
