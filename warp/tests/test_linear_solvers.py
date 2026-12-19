@@ -668,6 +668,151 @@ def test_batched_gmres_right_preconditioned_inactive_tail(test, device):
     np.testing.assert_allclose(x.numpy(), (1.0, 2.0, 7.0), rtol=1.0e-12, atol=1.0e-12)
 
 
+def test_batched_dense_matvec_block_isolation(test, device):
+    """Restrict batched dense matvec rows to their declared blocks so NaNs cannot leak."""
+    for dtype, np_dtype in ((wp.float32, np.float32), (wp.float64, np.float64)):
+        A_np = np.diag(np.array((2.0, 3.0, 4.0), dtype=np_dtype))
+        A = wp.array(A_np, dtype=dtype, device=device)
+        offsets = wp.array((0, 2, 3), dtype=int, device=device)
+
+        for max_batch_length in (None, 2):
+            op = aslinearoperator(A, batch_offsets=offsets, max_batch_length=max_batch_length)
+            x = wp.array((1.0, 2.0, np.nan), dtype=dtype, device=device)
+            y = wp.array((1.0, 1.0, 1.0), dtype=dtype, device=device)
+            op.matvec(x, y, y, alpha=2.0, beta=3.0)
+            out = y.numpy()
+            np.testing.assert_allclose(out[:2], (7.0, 15.0), rtol=1.0e-6, atol=1.0e-6)
+            test.assertTrue(np.isnan(out[2]))
+
+        # Off-block entries in A (including NaNs) must not be read by active rows.
+        A_dirty = A_np.copy()
+        A_dirty[0, 2] = np.nan
+        A_dirty[1, 2] = 99.0
+        A_dirty[2, 0] = np.nan
+        op_dirty = aslinearoperator(wp.array(A_dirty, dtype=dtype, device=device), batch_offsets=offsets)
+        x_fin = wp.array((1.0, 2.0, 5.0), dtype=dtype, device=device)
+        y_fin = wp.array((1.0, 1.0, 1.0), dtype=dtype, device=device)
+        z = wp.zeros(3, dtype=dtype, device=device)
+        op_dirty.matvec(x_fin, y_fin, z, alpha=2.0, beta=3.0)
+        np.testing.assert_allclose(z.numpy(), (7.0, 15.0, 43.0), rtol=1.0e-6, atol=1.0e-6)
+
+        # alpha=0 and beta=0 must skip reading x and y respectively.
+        x_nan = wp.array((np.nan, np.nan, np.nan), dtype=dtype, device=device)
+        op_dirty.matvec(x_nan, y_fin, z, alpha=0.0, beta=3.0)
+        np.testing.assert_allclose(z.numpy(), (3.0, 3.0, 3.0), rtol=1.0e-6, atol=1.0e-6)
+        op_dirty.matvec(x_fin, x_nan, z, alpha=2.0, beta=0.0)
+        np.testing.assert_allclose(z.numpy(), (4.0, 12.0, 40.0), rtol=1.0e-6, atol=1.0e-6)
+        op_dirty.matvec(x_nan, x_nan, z, alpha=0.0, beta=0.0)
+        np.testing.assert_array_equal(z.numpy(), np.zeros(3, dtype=np_dtype))
+
+    # Empty batches, leading/trailing inactive rows, and zero-batch layouts.
+    A4 = wp.array(np.diag((2.0, 3.0, 4.0, 5.0)), dtype=wp.float64, device=device)
+    x4 = wp.array((1.0, 2.0, np.nan, np.nan), dtype=wp.float64, device=device)
+    y4 = wp.array((1.0, 1.0, 1.0, 77.0), dtype=wp.float64, device=device)
+    op_empty_blocks = aslinearoperator(A4, batch_offsets=wp.array((0, 0, 2, 2, 3), dtype=int, device=device))
+    op_empty_blocks.matvec(x4, y4, y4, alpha=2.0, beta=3.0)
+    out4 = y4.numpy()
+    np.testing.assert_allclose(out4[:2], (7.0, 15.0), rtol=1.0e-12, atol=1.0e-12)
+    test.assertTrue(np.isnan(out4[2]))
+    test.assertEqual(out4[3], 77.0)
+
+    op_leading_trailing = aslinearoperator(A4, batch_offsets=wp.array((1, 3), dtype=int, device=device))
+    x_mid = wp.array((np.nan, 2.0, 3.0, np.nan), dtype=wp.float64, device=device)
+    y_mid = wp.array((11.0, 1.0, 1.0, 22.0), dtype=wp.float64, device=device)
+    op_leading_trailing.matvec(x_mid, y_mid, y_mid, alpha=2.0, beta=3.0)
+    np.testing.assert_allclose(y_mid.numpy(), (11.0, 15.0, 27.0, 22.0), rtol=1.0e-12, atol=1.0e-12)
+
+    op_zero_batches = aslinearoperator(A4, batch_offsets=wp.array((0,), dtype=int, device=device))
+    y_zero = wp.array((1.0, 2.0, 3.0, 4.0), dtype=wp.float64, device=device)
+    op_zero_batches.matvec(x4, y_zero, y_zero, alpha=2.0, beta=3.0)
+    np.testing.assert_array_equal(y_zero.numpy(), (1.0, 2.0, 3.0, 4.0))
+
+    # Unbatched and batched rectangular dense matrices.
+    A_rect_np = np.arange(1.0, 13.0, dtype=np.float64).reshape(3, 4)
+    x_rect_np = np.array((1.0, 2.0, 3.0, 4.0), dtype=np.float64)
+    y_rect_np = np.array((5.0, 6.0, 7.0), dtype=np.float64)
+    z_rect = wp.zeros(3, dtype=wp.float64, device=device)
+    aslinearoperator(wp.array(A_rect_np, dtype=wp.float64, device=device)).matvec(
+        wp.array(x_rect_np, dtype=wp.float64, device=device),
+        wp.array(y_rect_np, dtype=wp.float64, device=device),
+        z_rect,
+        alpha=2.0,
+        beta=3.0,
+    )
+    np.testing.assert_allclose(z_rect.numpy(), 2.0 * (A_rect_np @ x_rect_np) + 3.0 * y_rect_np, rtol=1.0e-12)
+
+    A_tall_np = np.array(
+        ((2.0, 1.0, 99.0), (0.0, 3.0, 99.0), (99.0, 99.0, 4.0), (99.0, 99.0, 5.0)),
+        dtype=np.float64,
+    )
+    op_tall = aslinearoperator(
+        wp.array(A_tall_np, dtype=wp.float64, device=device),
+        batch_offsets=wp.array((0, 2, 4), dtype=int, device=device),
+    )
+    z_tall = wp.zeros(4, dtype=wp.float64, device=device)
+    op_tall.matvec(
+        wp.array((1.0, 2.0, np.nan), dtype=wp.float64, device=device),
+        wp.ones(4, dtype=wp.float64, device=device),
+        z_tall,
+        alpha=1.0,
+        beta=0.0,
+    )
+    out_tall = z_tall.numpy()
+    np.testing.assert_allclose(out_tall[:2], (4.0, 6.0), rtol=1.0e-12, atol=1.0e-12)
+    test.assertTrue(np.all(np.isnan(out_tall[2:])))
+
+
+def test_batched_dense_solver_nan_isolation(test, device):
+    """Keep independent batched systems accurate when another system contains a NaN."""
+    A_base = np.zeros((7, 7), dtype=np.float64)
+    A_base[0:2, 0:2] = ((4.0, 1.0), (1.0, 3.0))
+    A_base[2:4, 2:4] = ((5.0, -1.0), (-1.0, 2.0))
+    A_base[4:6, 4:6] = ((6.0, 2.0), (2.0, 5.0))
+    A_base[6, 6] = 1.0
+    b_base = np.array((1.0, 2.0, 3.0, 4.0, 5.0, 6.0, np.nan), dtype=np.float64)
+    expected_0 = np.linalg.solve(A_base[0:2, 0:2], b_base[0:2])
+    expected_2 = np.linalg.solve(A_base[4:6, 4:6], b_base[4:6])
+    offsets = _batch_offsets([2, 2, 2], device)
+
+    for nan_target in ("x", "b", "A"):
+        for solver, extra in ((cg, {}), (cr, {}), (bicgstab, {}), (gmres, {"restart": 2})):
+            for check_every in (1, 0):
+                with test.subTest(solver=solver.__name__, nan_target=nan_target, check_every=check_every):
+                    A_np = A_base.copy()
+                    b_np = b_base.copy()
+                    x_np = np.array((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 42.0), dtype=np.float64)
+                    if nan_target == "x":
+                        x_np[2] = np.nan
+                    elif nan_target == "b":
+                        b_np[2] = np.nan
+                    else:
+                        A_np[2, 2] = np.nan
+
+                    A_wp = wp.array(A_np, dtype=wp.float64, device=device)
+                    A_op = aslinearoperator(A_wp, batch_offsets=offsets, max_batch_length=2)
+                    b_wp = wp.array(b_np, dtype=wp.float64, device=device)
+                    x_wp = wp.array(x_np, dtype=wp.float64, device=device)
+                    M = preconditioner(A_wp, "diag") if solver is cg and nan_target == "x" else None
+
+                    solver(
+                        A_op,
+                        b_wp,
+                        x_wp,
+                        tol=1.0e-10,
+                        maxiter=16,
+                        M=M,
+                        check_every=check_every,
+                        use_graph=False,
+                        **extra,
+                    )
+
+                    result = x_wp.numpy()
+                    np.testing.assert_allclose(result[0:2], expected_0, rtol=1.0e-8, atol=1.0e-8)
+                    np.testing.assert_allclose(result[4:6], expected_2, rtol=1.0e-8, atol=1.0e-8)
+                    test.assertTrue(np.any(np.isnan(result[2:4])))
+                    test.assertEqual(result[6], 42.0)
+
+
 def test_tiled_dot_large_single_batch(test, device):
     length = 100_000
     active_length = length - 2
@@ -2103,6 +2248,18 @@ add_function_test(
     TestLinearSolvers,
     "test_batched_gmres_right_preconditioned_inactive_tail",
     test_batched_gmres_right_preconditioned_inactive_tail,
+    devices=devices,
+)
+add_function_test(
+    TestLinearSolvers,
+    "test_batched_dense_matvec_block_isolation",
+    test_batched_dense_matvec_block_isolation,
+    devices=devices,
+)
+add_function_test(
+    TestLinearSolvers,
+    "test_batched_dense_solver_nan_isolation",
+    test_batched_dense_solver_nan_isolation,
     devices=devices,
 )
 add_function_test(
