@@ -3328,8 +3328,13 @@ class ModuleHasher:
         for sig in sorted(overloads.keys()):
             ovl = overloads[sig]
 
-            # skip instantiations of generic functions
+            # skip instantiations of generic functions, except for the custom gradient or replay
+            # that func_grad() and func_replay() attach to one of them at decoration time
             if ovl.generic_parent is not None:
+                if ovl.custom_grad_func:
+                    ch.update(self.hash_adjoint(ovl.custom_grad_func.adj))
+                if ovl.custom_replay_func:
+                    ch.update(self.hash_adjoint(ovl.custom_replay_func.adj))
                 continue
 
             # adjoint
