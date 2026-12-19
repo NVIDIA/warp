@@ -738,12 +738,6 @@ is representable. The derivative then becomes ``0``, ``inf``, or ``NaN``:
 * The derivatives of :func:`wp.log() <warp.log>`, :func:`wp.pow() <warp.pow>`, and :func:`wp.cbrt() <warp.cbrt>`
   contain powers of the argument, such as :math:`1 / x^2`, that overflow for small arguments. In float32, the second
   derivative of ``wp.log(1e-20 + 1e-30 * t)`` at ``t = 0`` is ``NaN`` rather than ``-1e-20``.
-* The derivatives of :func:`wp.atan() <warp.atan>` and :func:`wp.atan2() <warp.atan2>` divide by the sums of squares
-  :math:`1 + x^2` and :math:`x^2 + y^2`, and their second derivatives by the squares of those sums. These divisors
-  overflow for large arguments and, for ``wp.atan2()``, underflow for small ones. In float32, the second derivative of
-  ``wp.atan2(s, s * (1.0 + t))`` at ``t = 0`` is ``0`` for ``s = 1e10`` and ``NaN`` for ``s = 1e-20``, rather than
-  ``0.5``.
-
 float16 jets form the powers and sums of squares in these formulas in float32 and round each result once, as native
 float16 builtins do (see :ref:`Data_Types`). Other intermediates stay in float16, whose largest value is ``65504``. In
 particular, the outer product of most second-order derivatives overflows for gradient components above about ``256``.
