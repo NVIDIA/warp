@@ -14520,9 +14520,7 @@ def capture_if(
     time. The backing is retained until both the array and its owning graph are released; it is reused on
     every replay. Separately captured :class:`Graph` bodies must not contain memory allocation nodes.
 
-    CUDA conditional bodies cannot copy to or from pageable host memory. In particular, :meth:`warp.array.fill_`
-    values larger than 3968 bytes require unsupported staging and are rejected during conditional capture.
-    Such fills remain supported in a top-level capture.
+    CUDA conditional bodies cannot copy to or from pageable host memory.
 
     Args:
         condition: Warp array holding the condition value.
