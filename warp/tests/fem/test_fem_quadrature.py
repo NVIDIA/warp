@@ -1003,6 +1003,24 @@ class TestFemQuadrature(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported quadrature family"):
             Tetrahedron.instantiate_quadrature(3, family="witherden-vincent")
 
+    def test_triangle_quadrature_exactness(self):
+        """Verify that triangle rules integrate every monomial up to their order exactly."""
+        # The tabulated default rules stop at order 8, so cover higher orders as well.
+        for family in (None, Polynomial.GAUSS_LEGENDRE):
+            for order in range(11):
+                with self.subTest(family=family, order=order):
+                    coords, weights = Triangle.instantiate_quadrature(order, family=family)
+                    points = np.asarray(coords, dtype=np.float64)
+                    weights = np.asarray(weights, dtype=np.float64)
+
+                    powers = [(i, j) for i in range(order + 1) for j in range(order + 1 - i)]
+                    # Integrals of x^i y^j on the reference triangle, whose measure is 1/2;
+                    # the quadrature weights are normalized to sum to 1.
+                    expected = [factorial(i) * factorial(j) / factorial(i + j + 2) for i, j in powers]
+                    monomials = np.prod(points[:, None, :2] ** powers, axis=2)
+
+                    np.testing.assert_allclose(0.5 * (weights @ monomials), expected, rtol=1.0e-12, atol=1.0e-15)
+
     def test_point_basis_rejects_invalid_kernel_argument_types(self):
         """Verify that invalid radial-kernel annotations report a type error."""
         with wp.ScopedDevice("cpu"):
