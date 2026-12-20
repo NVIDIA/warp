@@ -681,6 +681,56 @@ def test_scalar_condition_mutated_in_loop(test: unittest.TestCase, device):
 
 
 @wp.kernel
+def while_array_condition(x: wp.array[int], out: wp.array[int]):
+    while x:
+        out[0] = x[0]
+        break
+
+
+def test_while_array_condition(test: unittest.TestCase, device):
+    """Verify that a ``while`` loop runs only for a non-null array condition."""
+    x = wp.array([7], dtype=int, device=device)
+    out = wp.zeros(1, dtype=int, device=device)
+
+    wp.launch(while_array_condition, dim=1, inputs=[None, out], device=device)
+    np.testing.assert_array_equal(out.numpy(), [0])
+    wp.launch(while_array_condition, dim=1, inputs=[x, out], device=device)
+    np.testing.assert_array_equal(out.numpy(), [7])
+
+
+@wp.kernel
+def while_float16_condition(x: wp.array[wp.float16], out: wp.array[int]):
+    h = x[0]
+    while h:
+        out[0] = 1
+        break
+
+
+# Own module, so the bfloat16 code is compiled only on the devices that launch it.
+@wp.kernel(module="unique")
+def while_bfloat16_condition(x: wp.array[wp.bfloat16], out: wp.array[int]):
+    h = x[0]
+    while h:
+        out[0] = 1
+        break
+
+
+def test_while_half_condition(test: unittest.TestCase, device):
+    """Verify that a ``while`` loop runs only for a nonzero half-precision condition."""
+    cases = [(wp.float16, while_float16_condition)]
+    if device.is_cpu or device.arch >= 80:
+        cases.append((wp.bfloat16, while_bfloat16_condition))
+
+    for dtype, kernel in cases:
+        for value, expected in ((0.0, 0), (2.0, 1)):
+            with test.subTest(dtype=dtype.__name__, value=value):
+                x = wp.array([value], dtype=dtype, device=device)
+                out = wp.zeros(1, dtype=int, device=device)
+                wp.launch(kernel, dim=1, inputs=[x, out], device=device)
+                np.testing.assert_array_equal(out.numpy(), [expected])
+
+
+@wp.kernel
 def scalar_condition_mutated_in_while_kernel(
     x: wp.array[float], out: wp.array[float], flags: wp.array[int], initial: int, n: int
 ):
@@ -787,6 +837,9 @@ add_function_test(
     test_scalar_condition_mutated_in_while_grad,
     devices=devices,
 )
+
+add_function_test(TestConditional, "test_while_array_condition", test_while_array_condition, devices=devices)
+add_function_test(TestConditional, "test_while_half_condition", test_while_half_condition, devices=devices)
 
 
 if __name__ == "__main__":
