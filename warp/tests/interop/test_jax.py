@@ -726,6 +726,10 @@ def double_func(
     wp.launch(scale_kernel, dim=a.shape, inputs=[a, 2.0], outputs=[b])
 
 
+def ones_func(output: wp.array[float]):
+    output.fill_(1.0)
+
+
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
 def test_ffi_jax_kernel_add(test, device):
     """Call an FFI kernel with two inputs and one output."""
@@ -1405,6 +1409,40 @@ def test_ffi_jax_callable_graph_replay_skips_module_load(test, device):
                         jax.block_until_ready(y)
 
                 assert_np_equal(np.asarray(y), 2.0 * np.arange(32, dtype=np.float32))
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_staged_allocation_types(test, device):
+    """Test that a ``WARP_STAGED`` replay accepts an input whose CUDA allocation type differs from the capture.
+
+    The capture sees an input from the Warp mempool and the replay one from the default CUDA allocator.
+    """
+    if not wp.is_mempool_supported(device):
+        test.skipTest("Mempool is not supported on this device")
+
+    jax = _import_jax()
+
+    jax_double = wp.jax_callable(double_func, graph_mode=wp.JaxCallableGraphMode.WARP_STAGED)
+    run = jax.jit(lambda value: jax_double(value)[0])
+
+    expected = np.arange(32, dtype=np.float32)
+    for index, pooled in enumerate((True, False)):
+        with wp.ScopedMempool(device, pooled):
+            x = wp.array(expected + index, dtype=float, device=device)
+        assert_np_equal(np.asarray(run(wp.to_jax(x))), 2.0 * (expected + index))
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_staged_ex_without_inputs(test, device):
+    """Test that a ``WARP_STAGED_EX`` callable without array inputs captures and replays."""
+    jax = _import_jax()
+
+    jax_ones = wp.jax_callable(ones_func, graph_mode=wp.JaxCallableGraphMode.WARP_STAGED_EX)
+    run = jax.jit(lambda: jax_ones(output_dims={"output": 8})[0])
+
+    with jax.default_device(wp.device_to_jax(device)):
+        for _ in range(2):  # capture, then replay
+            assert_np_equal(np.asarray(run()), np.ones(8, dtype=np.float32))
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
@@ -3349,6 +3387,8 @@ else:
         cuda_only_jax_tests = (
             test_ffi_jax_callable_graph_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
+            test_ffi_jax_callable_staged_allocation_types,
+            test_ffi_jax_callable_staged_ex_without_inputs,
             test_ffi_jax_cuda_requires_cuda_support,
         )
         for test_func in cuda_only_jax_tests:

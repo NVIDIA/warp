@@ -1348,6 +1348,10 @@ bool wp_memcpy_p2p(void* dst_context, void* dst, void* src_context, void* src, s
 
 bool wp_memcpy_batch(void* context, void** dsts, void** srcs, size_t* sizes, size_t count, void* stream)
 {
+    // cuMemcpyBatchAsync() rejects an empty batch
+    if (count == 0)
+        return true;
+
     ContextGuard guard(context);
 
     CUstream cuda_stream;
@@ -4045,6 +4049,45 @@ void* wp_cuda_graph_insert_memcpy(void* context, void* stream, void* dst, void* 
     return node;
 }
 
+// Batch copies without explicit kinds use kernel nodes, because an instantiated memcpy node rejects
+// new pointers whose allocation type differs from the captured ones (e.g., cudaMalloc versus a mempool).
+static __global__ void graph_memcpy_kernel(void* dst, const void* src, size_t size)
+{
+    const size_t tid = size_t(blockIdx.x) * size_t(blockDim.x) + size_t(threadIdx.x);
+    const size_t stride = size_t(gridDim.x) * size_t(blockDim.x);
+    const uintptr_t alignment = uintptr_t(dst) | uintptr_t(src);
+
+    // copy the widest words the pointers are aligned for, then the remaining bytes
+    size_t offset = 0;
+    if ((alignment & 15) == 0) {
+        const size_t n = size / 16;
+        for (size_t i = tid; i < n; i += stride)
+            static_cast<uint4*>(dst)[i] = static_cast<const uint4*>(src)[i];
+        offset = n * 16;
+    } else if ((alignment & 3) == 0) {
+        const size_t n = size / 4;
+        for (size_t i = tid; i < n; i += stride)
+            static_cast<uint32_t*>(dst)[i] = static_cast<const uint32_t*>(src)[i];
+        offset = n * 4;
+    }
+    for (size_t i = offset + tid; i < size; i += stride)
+        static_cast<char*>(dst)[i] = static_cast<const char*>(src)[i];
+}
+
+// args must point to the kernel's (dst, src, size) arguments
+static cudaKernelNodeParams graph_memcpy_params(void** args, size_t size)
+{
+    const unsigned block_dim = 256;
+    const size_t words = (size + 15) / 16;
+
+    cudaKernelNodeParams params = {};
+    params.func = (void*)graph_memcpy_kernel;
+    params.gridDim = dim3(unsigned((words + block_dim - 1) / block_dim));
+    params.blockDim = dim3(block_dim);
+    params.kernelParams = args;
+    return params;
+}
+
 bool wp_cuda_graph_insert_memcpy_batch(
     void* context, void* stream, void** dsts, void** srcs, size_t* sizes, int* kinds, int count, void** nodes_ret
 )
@@ -4081,12 +4124,19 @@ bool wp_cuda_graph_insert_memcpy_batch(
             ))
             return false;
 
-        cudaMemcpyKind memcpy_kind = static_cast<cudaMemcpyKind>(kinds[i]);
         cudaGraphNode_t node = NULL;
-        if (!check_cuda(
-                cudaGraphAddMemcpyNode1D(&node, graph, capture_deps, dep_count, dsts[i], srcs[i], sizes[i], memcpy_kind)
-            ))
-            return false;
+        if (kinds) {
+            cudaMemcpyKind memcpy_kind = static_cast<cudaMemcpyKind>(kinds[i]);
+            if (!check_cuda(cudaGraphAddMemcpyNode1D(
+                    &node, graph, capture_deps, dep_count, dsts[i], srcs[i], sizes[i], memcpy_kind
+                )))
+                return false;
+        } else {
+            void* args[] = { &dsts[i], &srcs[i], &sizes[i] };
+            cudaKernelNodeParams params = graph_memcpy_params(args, sizes[i]);
+            if (!check_cuda(cudaGraphAddKernelNode(&node, graph, capture_deps, dep_count, &params)))
+                return false;
+        }
         nodes_ret[i] = node;
 
         if (!check_cu(cuStreamUpdateCaptureDependencies_f(cuda_stream, &node, 1, cudaStreamSetCaptureDependencies)))
@@ -4126,19 +4176,27 @@ bool wp_cuda_graph_update_memcpy(void* graph_exec, void* node, void* dst, void* 
 }
 
 bool wp_cuda_graph_update_memcpy_batch(
-    void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
+    void* context, void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
 )
 {
+    ContextGuard guard(context);
+
     cudaGraphExec_t cuda_graph_exec = static_cast<cudaGraphExec_t>(graph_exec);
 
     for (int i = 0; i < count; i++) {
         cudaGraphNode_t cuda_node = static_cast<cudaGraphNode_t>(nodes[i]);
-        cudaMemcpyKind memcpy_kind = static_cast<cudaMemcpyKind>(kinds[i]);
-
-        if (!check_cuda(
-                cudaGraphExecMemcpyNodeSetParams1D(cuda_graph_exec, cuda_node, dsts[i], srcs[i], sizes[i], memcpy_kind)
-            ))
-            return false;
+        if (kinds) {
+            cudaMemcpyKind memcpy_kind = static_cast<cudaMemcpyKind>(kinds[i]);
+            if (!check_cuda(cudaGraphExecMemcpyNodeSetParams1D(
+                    cuda_graph_exec, cuda_node, dsts[i], srcs[i], sizes[i], memcpy_kind
+                )))
+                return false;
+        } else {
+            void* args[] = { &dsts[i], &srcs[i], &sizes[i] };
+            cudaKernelNodeParams params = graph_memcpy_params(args, sizes[i]);
+            if (!check_cuda(cudaGraphExecKernelNodeSetParams(cuda_graph_exec, cuda_node, &params)))
+                return false;
+        }
     }
 
     return true;
