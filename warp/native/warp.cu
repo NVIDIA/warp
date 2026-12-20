@@ -4001,8 +4001,12 @@ bool wp_cuda_graph_create_exec(void* context, void* stream, void* graph, void** 
     // then the upload is required because otherwise the graph nodes that get updated might not yet be uploaded, which
     // results in undefined behavior.
     CUstream cuda_stream = static_cast<CUstream>(stream);
-    if (!check_cuda(cudaGraphUpload(graph_exec, cuda_stream)))
+    if (!check_cuda(cudaGraphUpload(graph_exec, cuda_stream))) {
+        // The caller never receives this executable, so release it here. A graph that allocates
+        // memory can't be instantiated again while it exists.
+        release_or_defer(ReleaseKind::GraphExec, context, (uint64_t)graph_exec);
         return false;
+    }
 
     if (graph_exec_ret)
         *graph_exec_ret = graph_exec;

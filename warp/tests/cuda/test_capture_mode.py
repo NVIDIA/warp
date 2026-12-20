@@ -144,6 +144,36 @@ def test_thread_local_rejects_capture_unsafe_runtime_call(test, device):
                 test.assertNotEqual(err, 0, "cudaFree(0) unexpectedly succeeded under THREAD_LOCAL capture")
 
 
+@wp.kernel
+def fill_kernel(a: wp.array[float], value: float):
+    i = wp.tid()
+    a[i] = value
+
+
+def test_relaxed_capture_failed_graph_launch_releases_exec(test, device):
+    """Verify that a graph can be launched after its first launch fails inside a relaxed capture.
+
+    Relaxed capture allows instantiating the graph but not uploading it to the capturing
+    stream. A graph that allocates memory can have only one executable at a time, so the
+    later launch fails if the failed attempt kept its executable.
+    """
+    # the graph only gets a memory allocation node if the array comes from the memory pool
+    with wp.ScopedDevice(device), wp.ScopedMempool(device, enable=True):
+        wp.load_module(device=device)
+
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            a = wp.empty(16, dtype=float)
+            wp.launch(fill_kernel, dim=16, inputs=[a, 3.0])
+
+        # The rejected upload prints a native error, which can reach the output check on Windows.
+        with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, "Graph creation error"):
+            with wp.ScopedCapture(capture_mode=wp.CaptureMode.RELAXED, force_module_load=False):
+                wp.capture_launch(capture.graph)
+
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(a.numpy(), np.full(16, 3.0, dtype=np.float32))
+
+
 devices = get_selected_cuda_test_devices()
 
 # check_output is disabled on the ThreadLocal test because the CUDA runtime
@@ -166,6 +196,12 @@ add_function_test(
     test_thread_local_rejects_capture_unsafe_runtime_call,
     devices=devices,
     check_output=False,
+)
+add_function_test(
+    TestCaptureMode,
+    "test_relaxed_capture_failed_graph_launch_releases_exec",
+    test_relaxed_capture_failed_graph_launch_releases_exec,
+    devices=get_selected_cuda_test_devices_with_mempool(),
 )
 
 
