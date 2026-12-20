@@ -1539,6 +1539,11 @@ def get_default_arg_value(func, name, value):
         # function arguments.
         return value
 
+    if value is None and func.func is not None and func.input_types.get(name) is not None:
+        # An explicit ``None`` default keeps the declared parameter type; the
+        # function body receives a ``None`` constant of that type.
+        return Var(None, type=func.input_types.get(name), constant=None)
+
     return Var(None, type=type(value), constant=value)
 
 
@@ -1550,7 +1555,12 @@ def bind_call_arg_nodes(func, call_node):
     except TypeError:
         return {}
 
-    default_args = {k: v for k, v in func.defaults.items() if k not in bound_args.arguments and v is not None}
+    default_args = {
+        k: v
+        for k, v in func.defaults.items()
+        if k not in bound_args.arguments
+        and (v is not None or (func.func is not None and func.input_types.get(k) is not None))
+    }
     apply_defaults(bound_args, default_args)
     return bound_args.arguments
 
@@ -3149,7 +3159,8 @@ class Adjoint:
             default_vars = {
                 k: get_default_arg_value(func, k, v)
                 for k, v in func.defaults.items()
-                if k not in bound_args.arguments and v is not None
+                if k not in bound_args.arguments
+                and (v is not None or (func.func is not None and func.input_types.get(k) is not None))
             }
             apply_defaults(bound_args, default_vars)
 

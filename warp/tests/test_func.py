@@ -195,6 +195,20 @@ def test_user_func_with_defaults(test, device):
     c = user_func_with_defaults(111, 222)
     assert c == 333
 
+
+@wp.func
+def user_func_with_none_default(x: float, a: wp.array[float] = None) -> float:
+    return x + x
+
+
+@wp.kernel
+def user_func_with_none_default_kernel():
+    wp.expect_eq(user_func_with_none_default(2.0), 4.0)
+
+
+def test_user_func_with_none_default(test, device):
+    wp.launch(user_func_with_none_default_kernel, dim=1, device=device)
+
     d = user_func_with_defaults(a=111)
     assert d == 345
 
@@ -936,6 +950,9 @@ add_function_test(TestFunc, func=test_multi_valued_func, name="test_multi_valued
 add_kernel_test(TestFunc, kernel=test_func_defaults, name="test_func_defaults", dim=1, devices=devices)
 add_kernel_test(TestFunc, kernel=test_builtin_shadowing, name="test_builtin_shadowing", dim=1, devices=devices)
 add_function_test(TestFunc, func=test_user_func_with_defaults, name="test_user_func_with_defaults", devices=devices)
+add_function_test(
+    TestFunc, func=test_user_func_with_none_default, name="test_user_func_with_none_default", devices=devices
+)
 add_kernel_test(
     TestFunc,
     kernel=test_user_func_return_multiple_values,

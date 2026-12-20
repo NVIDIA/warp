@@ -678,6 +678,9 @@ class Function:
                             default_type, Function
                         ):
                             overload_annotations[k] = template_type
+                        elif d is None and f.func is not None:
+                            # An explicit ``None`` default keeps the declared parameter type.
+                            overload_annotations[k] = template_type
                         else:
                             overload_annotations[k] = default_type
 
