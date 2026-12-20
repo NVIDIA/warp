@@ -5,7 +5,6 @@ import importlib
 import re
 import sys
 import unittest
-from typing import Any
 
 import numpy as np
 
@@ -700,7 +699,16 @@ def test_while_array_condition(test: unittest.TestCase, device):
 
 
 @wp.kernel
-def while_half_condition(x: wp.array[Any], out: wp.array[int]):
+def while_float16_condition(x: wp.array[wp.float16], out: wp.array[int]):
+    h = x[0]
+    while h:
+        out[0] = 1
+        break
+
+
+# Own module, so the bfloat16 code is compiled only on the devices that launch it.
+@wp.kernel(module="unique")
+def while_bfloat16_condition(x: wp.array[wp.bfloat16], out: wp.array[int]):
     h = x[0]
     while h:
         out[0] = 1
@@ -709,16 +717,16 @@ def while_half_condition(x: wp.array[Any], out: wp.array[int]):
 
 def test_while_half_condition(test: unittest.TestCase, device):
     """Verify that a ``while`` loop runs only for a nonzero half-precision condition."""
-    dtypes = [wp.float16]
+    cases = [(wp.float16, while_float16_condition)]
     if device.is_cpu or device.arch >= 80:
-        dtypes.append(wp.bfloat16)
+        cases.append((wp.bfloat16, while_bfloat16_condition))
 
-    for dtype in dtypes:
+    for dtype, kernel in cases:
         for value, expected in ((0.0, 0), (2.0, 1)):
             with test.subTest(dtype=dtype.__name__, value=value):
                 x = wp.array([value], dtype=dtype, device=device)
                 out = wp.zeros(1, dtype=int, device=device)
-                wp.launch(while_half_condition, dim=1, inputs=[x, out], device=device)
+                wp.launch(kernel, dim=1, inputs=[x, out], device=device)
                 np.testing.assert_array_equal(out.numpy(), [expected])
 
 
