@@ -410,6 +410,7 @@ struct CaptureInfo {
 };
 
 struct StreamInfo {
+    CUcontext context = NULL;
     CUevent cached_event = NULL;  // event used for stream synchronization (cached to avoid creating temporary events)
     CaptureInfo* capture = NULL;  // capture info (only if started on this stream)
 };

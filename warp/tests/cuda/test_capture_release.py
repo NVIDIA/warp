@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 
 import numpy as np
 
@@ -209,6 +210,24 @@ def test_external_failed_capture_reclaims_callback_backing(test, device):
         test.assertLessEqual(wp.get_mempool_used_mem_current(device), baseline)
 
 
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_duplicate_capture_inside_conditional(test, device):
+    """A conditional body belongs to its parent capture even though it has a different capture ID."""
+    with wp.ScopedDevice(device):
+        condition = wp.ones(1, dtype=wp.int32, device=device)
+        value = wp.ones(1, device=device)
+
+        def body():
+            with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, "already registered with Warp"):
+                wp.capture_begin(device, external=True, force_module_load=False)
+            value.zero_()
+
+        with wp.ScopedCapture(device, force_module_load=False) as capture:
+            wp.capture_if(condition, on_true=body)
+        wp.capture_launch(capture.graph)
+        test.assertEqual(value.numpy()[0], 0.0)
+
+
 def test_release_other_device_during_capture_keeps_current_device(test, device):
     """Releasing another device's resources during capture must not change the current device."""
     other = _SecondaryContext(device)
@@ -288,7 +307,130 @@ def _notify_graph_destroyed(test, driver, graph):
     test.assertEqual(driver.cuGraphRetainUserObject(graph, user_object, 1, move), 0)
 
 
-def test_destroyed_context_discards_queued_releases(test, device):
+@wp.kernel(module="unique")
+def check_thread_index():
+    wp.expect_eq(wp.tid(), 0)
+
+
+def test_unmap_releases_retired_external_module(test, device):
+    """An external graph can be destroyed before or after its CUDA device is unmapped."""
+    driver = _load_cuda_driver()
+    if driver is None:
+        test.skipTest("CUDA driver library not found")
+    driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    driver.cuGraphDestroy.argtypes = [ctypes.c_void_p]
+    driver.cuCtxDestroy_v2.argtypes = [ctypes.c_void_p]
+
+    for unmap_at in ("before_destroy", "after_destroy", "during_capture"):
+        with test.subTest(unmap_at=unmap_at):
+            _check_external_module_unmap(test, driver, device, unmap_at)
+
+
+def _check_external_module_unmap(test, driver, device, unmap_at):
+    core = wp._src.context.runtime.core
+    other = _SecondaryContext(device)
+    graph = ctypes.c_void_p()
+    unmapped = False
+    try:
+        with wp.ScopedDevice(other.device):
+            stream = wp.get_stream(other.device)
+            module = check_thread_index.module
+            wp.load_module(module=module, device=other.device)
+            ref = weakref.ref(module.execs[(other.context, module.options["block_dim"])])
+            test.assertEqual(driver.cuStreamBeginCapture_v2(stream.cuda_stream, 2), 0)
+            try:
+                with wp.ScopedCapture(stream=stream, external=True, force_module_load=False):
+                    with test.assertRaisesRegex(RuntimeError, "while graph capture is active"):
+                        wp.unmap_cuda_device(other.alias)
+                    wp.launch(check_thread_index, dim=1, stream=stream)
+            finally:
+                test.assertEqual(driver.cuStreamEndCapture(stream.cuda_stream, ctypes.byref(graph)), 0)
+            module.unload()
+            if unmap_at == "before_destroy":
+                wp.unmap_cuda_device(other.alias)
+                unmapped = True
+            test.assertIsNotNone(ref())
+            pending = core.wp_cuda_pop_destroyed_external_captures(None, 0)
+            test.assertEqual(driver.cuGraphDestroy(graph), 0)
+            graph = None
+            del stream
+            deadline = time.monotonic() + 10.0
+            while core.wp_cuda_pop_destroyed_external_captures(None, 0) <= pending:
+                if time.monotonic() > deadline:
+                    test.fail("CUDA did not report graph destruction")
+                time.sleep(0.01)
+    finally:
+        if graph:
+            driver.cuGraphDestroy(graph)
+        if unmapped:
+            # External owners don't call Warp's context destruction helper.
+            test.assertEqual(driver.cuCtxDestroy_v2(other.context), 0)
+        elif unmap_at == "during_capture":
+            # The capture defers the module unload until after context destruction.
+            dst = wp.ones(4, device=device)
+            with wp.ScopedCapture(device, force_module_load=False, capture_mode=wp.CaptureMode.RELAXED):
+                dst.zero_()
+                wp.unmap_cuda_device(other.alias)
+                test.assertEqual(driver.cuCtxDestroy_v2(other.context), 0)
+        else:
+            other.close(synchronize=False)
+
+    if unmapped:
+        # The driver has already freed the module when Warp sees the token.
+        current = core.wp_cuda_context_get_current()
+        wp.synchronize()
+        test.assertEqual(core.wp_cuda_context_get_current(), current)
+    test.assertIsNone(ref())
+
+    if unmapped and device.is_mempool_enabled:
+        # An in-capture free queries every registered stream, including any
+        # stale handles left behind by the unmapped device.
+        stderr = StdErrCapture()
+        stderr.begin()
+        try:
+            with wp.ScopedCapture(device, force_module_load=False):
+                scratch = wp.zeros(4, device=device)
+                del scratch
+        finally:
+            output = stderr.end()
+        test.assertNotIn("Warp CUDA error", output)
+
+
+def test_capture_end_defers_module_unload(test, device):
+    """An unload can wait for GPU work that needs the callback lock to make progress."""
+    driver = _load_cuda_driver()
+    if driver is None:
+        test.skipTest("CUDA driver library not found")
+    driver.cuLaunchHostFunc.argtypes = [ctypes.c_void_p, _CU_HOST_FN, ctypes.c_void_p]
+    capture_ended = threading.Event()
+    timed_out = threading.Event()
+
+    @_CU_HOST_FN
+    def wait_for_capture(_):
+        if not capture_ended.wait(timeout=10.0):
+            timed_out.set()
+
+    with wp.ScopedDevice(device):
+        stream = wp.Stream(device)
+        scratch = wp.zeros(4, device=device)
+        wp.load_module(module=check_thread_index.module, device=device)
+        wp.synchronize_device(device)
+        test.assertEqual(driver.cuLaunchHostFunc(stream.cuda_stream, wait_for_capture, None), 0)
+        try:
+            wp.launch(check_thread_index, dim=1, stream=stream)
+            with wp._src.context._defer_external_capture_releases():
+                with wp.ScopedCapture(device, force_module_load=False):
+                    scratch.zero_()
+                    check_thread_index.module.unload()
+                capture_ended.set()
+        finally:
+            capture_ended.set()
+            wp.synchronize_stream(stream)
+        test.assertFalse(timed_out.is_set(), "Module unload blocked capture end")
+
+
+def test_destroyed_context_discards_queued_releases(test, device, external=False):
     """Releases still queued when their context is destroyed must be dropped, except those the context does not own."""
     driver = _load_cuda_driver()
     if driver is None:
@@ -321,7 +463,12 @@ def test_destroyed_context_discards_queued_releases(test, device):
                     dst.zero_()
                     resources.clear()
                     gc.collect()
-                    other.close(synchronize=False)
+                    if external:
+                        driver.cuCtxDestroy_v2.argtypes = [ctypes.c_void_p]
+                        wp.unmap_cuda_device(other.alias)
+                        test.assertEqual(driver.cuCtxDestroy_v2(other.context), 0)
+                    else:
+                        other.close(synchronize=False)
                     closed = True
             finally:
                 output = stderr.end()
@@ -358,6 +505,12 @@ add_function_test(
 )
 add_function_test(
     TestCaptureRelease,
+    "test_duplicate_capture_inside_conditional",
+    test_duplicate_capture_inside_conditional,
+    devices=devices,
+)
+add_function_test(
+    TestCaptureRelease,
     "test_external_failed_capture_reclaims_callback_backing",
     test_external_failed_capture_reclaims_callback_backing,
     devices=mempool_devices,
@@ -376,9 +529,25 @@ add_function_test(
 )
 add_function_test(
     TestCaptureRelease,
+    "test_unmap_releases_retired_external_module",
+    test_unmap_releases_retired_external_module,
+    devices=devices,
+)
+add_function_test(
+    TestCaptureRelease, "test_capture_end_defers_module_unload", test_capture_end_defers_module_unload, devices=devices
+)
+add_function_test(
+    TestCaptureRelease,
     "test_destroyed_context_discards_queued_releases",
     test_destroyed_context_discards_queued_releases,
     devices=devices,
+)
+add_function_test(
+    TestCaptureRelease,
+    "test_externally_destroyed_context_discards_queued_releases",
+    test_destroyed_context_discards_queued_releases,
+    devices=devices,
+    external=True,
 )
 
 

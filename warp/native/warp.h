@@ -78,6 +78,7 @@ WP_API void wp_free_host(void* ptr);
 WP_API void wp_free_pinned(void* ptr);
 WP_API void wp_free_device(void* context, void* ptr);  // uses cudaFreeAsync() if supported, cudaFree() otherwise
 WP_API void wp_free_device_default(void* context, void* ptr);  // uses cudaFree()
+WP_API void wp_cuda_free_external_capture_buffer(void* context, void* ptr, void* stream);
 WP_API void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret = nullptr);  // uses cudaFreeAsync()
 
 WP_API bool wp_memcpy_h2h(void* dest, void* src, size_t n);
@@ -740,6 +741,7 @@ WP_API void wp_cuda_context_set_current(void* context);
 WP_API void wp_cuda_context_push_current(void* context);
 WP_API void wp_cuda_context_pop_current();
 WP_API void* wp_cuda_context_create(int device_ordinal);
+WP_API void wp_cuda_context_unmap(void* context);
 WP_API void wp_cuda_context_destroy(void* context);
 WP_API int wp_cuda_context_get_device_ordinal(void* context);
 WP_API int wp_cuda_context_is_primary(void* context);
@@ -796,6 +798,9 @@ WP_API float wp_cuda_event_elapsed_time(void* start_event, void* end_event);
 
 WP_API bool wp_cuda_graph_begin_capture(void* context, void* stream, int external, int mode);
 WP_API bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret);
+WP_API bool wp_cuda_release_deferred_modules(void* context);
+WP_API uint64_t wp_cuda_graph_retain_external_capture(void* context, void* stream);
+WP_API size_t wp_cuda_pop_destroyed_external_captures(uint64_t* tokens_out, size_t max_count);
 WP_API bool wp_cuda_graph_create_exec(void* context, void* stream, void* graph, void** graph_exec_ret);
 WP_API bool wp_cuda_graph_launch(void* graph, void* stream);
 WP_API bool wp_cuda_graph_destroy(void* context, void* graph);
