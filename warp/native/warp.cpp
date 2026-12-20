@@ -1261,6 +1261,13 @@ WP_API bool wp_cuda_graph_update_memcpy_batch(
     return false;
 }
 
+WP_API bool wp_cuda_graph_update_memcpy_batch_with_context(
+    void* context, void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
+)
+{
+    return false;
+}
+
 WP_API void* wp_cuda_graph_insert_alloc_node(void* context, size_t size) { return NULL; }
 WP_API void* wp_cuda_graph_insert_free_node(void* context, void* alloc_node) { return NULL; }
 WP_API void* wp_cuda_graph_insert_empty_node(void* context) { return NULL; }
