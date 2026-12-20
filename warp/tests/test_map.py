@@ -41,6 +41,11 @@ def create_struct(a: float, b: float):
     return s
 
 
+@wp.func
+def scale_with_default(x: float, factor: float = 2.0) -> float:
+    return x * factor
+
+
 def test_mixed_inputs(test, device):
     conds = wp.array([True, False, True], dtype=bool, device=device)
     out = wp.map(wp.where, conds, 1.0, 0.0)
@@ -604,6 +609,21 @@ def test_cache_broadcasting(test, device):
     test.assertEqual(cache_size_2, cache_size_1 + 1, "Cache should grow for different broadcast patterns")
 
 
+def test_function_defaults(test, device):
+    a = wp.array(np.arange(4, dtype=np.float32), device=device)
+    out = wp.map(scale_with_default, a)
+    assert isinstance(out, wp.array)
+    assert_np_equal(out.numpy(), np.arange(4, dtype=np.float32) * 2.0)
+
+    # An explicit argument overrides the default.
+    out = wp.map(scale_with_default, a, 3.0)
+    assert_np_equal(out.numpy(), np.arange(4, dtype=np.float32) * 3.0)
+
+    # A missing argument without a default is still an error.
+    with test.assertRaises(TypeError):
+        wp.map(add, create_struct(1.0, 2.0))
+
+
 devices = get_test_devices("basic")
 cuda_test_devices_with_mempool = get_cuda_test_devices_with_mempool()
 
@@ -625,6 +645,7 @@ add_function_test(TestMap, "test_array_ops", test_array_ops, devices=devices)
 add_function_test(TestMap, "test_indexedarrays", test_indexedarrays, devices=devices)
 add_function_test(TestMap, "test_broadcasting", test_broadcasting, devices=devices)
 add_function_test(TestMap, "test_input_validity", test_input_validity, devices=devices)
+add_function_test(TestMap, "test_function_defaults", test_function_defaults, devices=devices)
 add_function_test(TestMap, "test_output_validity", test_output_validity, devices=devices)
 add_function_test(TestMap, "test_kernel_creation", test_kernel_creation, devices=devices)
 add_function_test(TestMap, "test_graph_capture", test_graph_capture, devices=cuda_test_devices_with_mempool)

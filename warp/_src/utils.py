@@ -1531,10 +1531,21 @@ def map(
 
     arg_names = list(wp_func.input_types.keys())
 
-    if len(inputs) != len(arg_names):
+    if len(inputs) > len(arg_names):
         raise TypeError(
             f"Number of input arguments ({len(inputs)}) does not match expected number of function arguments ({len(arg_names)})"
         )
+    # Omitted trailing arguments take the function's default values.
+    if len(inputs) < len(arg_names):
+        filled = list(inputs)
+        for name in arg_names[len(filled) :]:
+            if name not in wp_func.defaults:
+                raise TypeError(
+                    f"Missing required argument '{name}' for function '{func_name}': "
+                    f"{len(filled)} of {len(arg_names)} arguments were provided and it has no default value"
+                )
+            filled.append(wp_func.defaults[name])
+        inputs = filled
 
     # Build input descriptors and arg_types for cache lookup
     arg_types = {}
