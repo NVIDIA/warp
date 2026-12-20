@@ -209,6 +209,20 @@ def user_func_with_none_default_kernel():
 def test_user_func_with_none_default(test, device):
     wp.launch(user_func_with_none_default_kernel, dim=1, device=device)
 
+
+@wp.func
+def user_func_with_none_default_generic(x: Any, a: wp.array[float] = None):
+    return x + x
+
+
+@wp.kernel
+def user_func_with_none_default_generic_kernel():
+    wp.expect_eq(user_func_with_none_default_generic(2.0), 4.0)
+
+
+def test_user_func_with_none_default_generic(test, device):
+    wp.launch(user_func_with_none_default_generic_kernel, dim=1, device=device)
+
     d = user_func_with_defaults(a=111)
     assert d == 345
 
@@ -952,6 +966,12 @@ add_kernel_test(TestFunc, kernel=test_builtin_shadowing, name="test_builtin_shad
 add_function_test(TestFunc, func=test_user_func_with_defaults, name="test_user_func_with_defaults", devices=devices)
 add_function_test(
     TestFunc, func=test_user_func_with_none_default, name="test_user_func_with_none_default", devices=devices
+)
+add_function_test(
+    TestFunc,
+    func=test_user_func_with_none_default_generic,
+    name="test_user_func_with_none_default_generic",
+    devices=devices,
 )
 add_kernel_test(
     TestFunc,
