@@ -1494,6 +1494,19 @@ class TestFabricArray(unittest.TestCase):
                 value.values = array
                 self.assertIs(value.values, array)
 
+    def test_fabricarray_copy_rejected_during_cpu_capture(self):
+        """Reject copies to and from Fabric arrays during CPU graph capture, which cannot record them yet."""
+        device = wp.get_device("cpu")
+        data = wp.array(np.arange(4, dtype=np.float32), device=device)
+        fa = wp.fabricarray(data=_create_fabric_array_interface(data, "foo"), attrib="foo")
+        dst = wp.zeros(4, dtype=wp.float32, device=device)
+
+        with wp.ScopedCapture(device=device, force_module_load=False):
+            with self.assertRaisesRegex(NotImplementedError, "wp.fabricarray"):
+                wp.copy(dst, fa)
+            with self.assertRaisesRegex(NotImplementedError, "wp.fabricarray"):
+                wp.copy(fa, dst)
+
 
 # fabric arrays
 add_function_test(TestFabricArray, "test_fabricarray_kernel", test_fabricarray_kernel, devices=devices)

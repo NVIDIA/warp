@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import time
 import unittest
 import weakref
@@ -32,6 +33,7 @@ from warp.tests.unittest_utils import (
     get_test_devices,
     get_test_devices_with_cuda_graph_module_load,
     get_test_devices_with_graph_capture_allocation_and_cuda_graph_module_load,
+    run_python_subprocess,
 )
 
 
@@ -88,6 +90,59 @@ def fill_2d_kernel(out: wp.array2d[float]):
 
 
 graph_module_load_devices = get_test_devices_with_cuda_graph_module_load("all")
+
+
+_GUARDED_COLUMN_COPY_SCRIPT = textwrap.dedent(
+    """
+    import ctypes
+    import mmap
+    import os
+
+    import numpy as np
+
+    import warp as wp
+
+    page = mmap.PAGESIZE
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+        kernel32.VirtualAlloc.restype = ctypes.c_void_p
+        kernel32.VirtualProtect.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        kernel32.VirtualProtect.restype = ctypes.c_int
+        # Commit two read-write pages, then make the second one inaccessible.
+        pointer = kernel32.VirtualAlloc(None, 2 * page, 0x3000, 0x04)
+        if not pointer:
+            raise ctypes.WinError(ctypes.get_last_error())
+        old_protection = ctypes.c_uint32()
+        if not kernel32.VirtualProtect(pointer + page, page, 0x01, ctypes.byref(old_protection)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        storage = mmap.mmap(-1, 2 * page)
+        pointer = ctypes.addressof(ctypes.c_char.from_buffer(storage))
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.mprotect(ctypes.c_void_p(pointer + page), ctypes.c_size_t(page), 0) != 0:
+            raise OSError(ctypes.get_errno(), "mprotect failed")
+
+    matrix = np.ctypeslib.as_array((ctypes.c_float * 256).from_address(pointer + page - 1024)).reshape(16, 16)
+    matrix.fill(3.0)
+    # A strided view's region spans 16 rows of 64 bytes from its first element,
+    # 60 bytes more than its elements reach.
+    column = wp.array(matrix[:, -1], copy=False, device="cpu")
+    destination = wp.zeros(16, dtype=float, device="cpu")
+    with wp.ScopedCapture(device="cpu") as capture:
+        wp.copy(destination, column)
+    matrix[:, -1] = 7.0
+    wp.capture_launch(capture.graph)
+
+    np.testing.assert_array_equal(destination.numpy(), np.full(16, 7.0, dtype=np.float32))
+    print("guarded column copied")
+    """
+)
 
 
 class TestGraph(unittest.TestCase):
@@ -233,6 +288,33 @@ class TestGraph(unittest.TestCase):
         dot = export_debug_dot(capture.graph, verbose=False)
         self.assertIn('"graph_1_node_5"[style="solid" shape="box" label="5\\nMEMTILE"];\n', dot)
         self.assertIn('"graph_1_node_6"[style="solid" shape="box" label="6\\nARRAY_FILL"];\n', dot)
+
+    def test_capture_debug_dot_print_cpu_array_copy(self):
+        """Export the memory regions, offsets, and shape of a strided copy in verbose mode, and its name otherwise."""
+        device = wp.get_device("cpu")
+        m = wp.array(np.arange(6, dtype=np.float32).reshape(2, 3), device=device)
+        dst = wp.zeros((2, 2), dtype=float, device=device)
+
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            wp.copy(dst, m[:, 1:])
+
+        # The strided source starts one element into the row-major (2, 3) array.
+        array_copy = re.search(
+            r'"graph_1_node_0"\[style="solid" shape="record" label="\{ARRAY_COPY '
+            r"\| \{\{ID \| dst region \| dst offset \| src region \| src offset \| shape \| element size\} "
+            r'\| \{0 \| (\d+) \| 0 \| (\d+) \| 4 \| \(2, 2\) \| 4\}\}\}"\];\n',
+            export_debug_dot(capture.graph, verbose=True),
+        )
+        self.assertIsNotNone(array_copy)
+        self.assertNotEqual(array_copy.group(1), array_copy.group(2))
+
+        self.assertIn(
+            '"graph_1_node_0"[style="solid" shape="box" label="0\\nARRAY_COPY"];\n',
+            export_debug_dot(capture.graph, verbose=False),
+        )
+
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(dst.numpy(), [[1.0, 2.0], [4.0, 5.0]])
 
     def test_capture_debug_dot_print_cpu_backward(self):
         """Mark adjoint kernel launches in a CPU graph's DOT export."""
@@ -407,6 +489,92 @@ class TestGraph(unittest.TestCase):
             ):
                 wp.capture_debug_dot_print(capture.graph, path)
             self.assertTrue(os.path.islink(path))
+
+    def test_graph_copy_noncontiguous_cpu_unsupported(self):
+        """Reject copies that a CPU graph capture cannot record, before anything is recorded.
+
+        Negative strides, non-contiguous index arrays on either side, copies between a strided CPU view and a
+        CUDA array, and host reads that gather an indexed array raise ``NotImplementedError``. The capture stays
+        usable: a copy recorded after the rejections replays, and the destinations of the rejected copies stay
+        untouched. Host reads of an empty indexed array need no gather.
+        """
+        device = wp.get_device("cpu")
+        src = wp.array(np.arange(8, dtype=np.int32), device=device)
+        dst = wp.zeros(4, dtype=wp.int32, device=device)
+        recorded = wp.zeros(4, dtype=wp.int32, device=device)
+        # A reversed view of src: element i is src[7 - i].
+        reversed_view = wp.array(ptr=src.ptr + 28, shape=(8,), strides=(-4,), dtype=wp.int32, device=device)
+        indexed = wp.indexedarray(src, [wp.array([1, 3, 5, 7], dtype=wp.int32, device=device)])
+        indices = wp.array([3, 2, 1, 0, 3, 2, 1, 0], dtype=wp.int32, device=device)
+        # A reversed view of the first four indices: element i is indices[3 - i].
+        reversed_indices = wp.array(ptr=indices.ptr + 12, shape=(4,), strides=(-4,), dtype=wp.int32, device=device)
+        empty = wp.indexedarray(src, [wp.zeros(0, dtype=wp.int32, device=device)])
+        cuda_dst = wp.full(4, 9, dtype=wp.int32, device="cuda:0") if wp.is_cuda_available() else None
+
+        wp.load_module(device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            with self.assertRaisesRegex(NotImplementedError, "negative strides"):
+                wp.copy(dst, reversed_view[::2])
+            with self.assertRaisesRegex(NotImplementedError, "non-contiguous index array"):
+                wp.copy(dst, src[indices[::2]])
+            with self.assertRaisesRegex(NotImplementedError, "non-contiguous index array"):
+                wp.copy(dst[reversed_indices], src[:4])
+            with self.assertRaisesRegex(NotImplementedError, "gathers its elements"):
+                indexed.numpy()
+            with self.assertRaisesRegex(NotImplementedError, "gathers its elements"):
+                indexed.list()
+            self.assertEqual(empty.numpy().shape, (0,))
+            self.assertEqual(empty.list(), [])
+            if cuda_dst is not None:
+                with self.assertRaisesRegex(NotImplementedError, "another device"):
+                    wp.copy(cuda_dst, src[::2])
+                with self.assertRaisesRegex(NotImplementedError, "another device"):
+                    wp.copy(dst[::2], cuda_dst[:2])
+            wp.copy(recorded, src[::2])
+
+        np.testing.assert_array_equal(recorded.numpy(), np.zeros(4, dtype=np.int32))
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(recorded.numpy(), [0, 2, 4, 6])
+        np.testing.assert_array_equal(dst.numpy(), np.zeros(4, dtype=np.int32))
+        if cuda_dst is not None:
+            np.testing.assert_array_equal(cuda_dst.numpy(), np.full(4, 9, dtype=np.int32))
+
+    def test_graph_capture_retains_converted_host_data(self):
+        """Keep the host data that ``wp.array()`` converts during a CPU capture alive for the graph's replays.
+
+        The capture records the copies that fill the new arrays from the converted data, here a list, a strided
+        NumPy view, and the index array of a recorded gather. Each replay copies that data again.
+        """
+        device = wp.get_device("cpu")
+        base = wp.array(np.arange(8, dtype=np.float32), device=device)
+        gathered = wp.zeros(4, dtype=float, device=device)
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            values = wp.array([7.0, 0.0, 3.0, 3.0], dtype=float, device=device)
+            column = wp.array(np.arange(16, dtype=np.float32).reshape(4, 4)[:, 1], dtype=float, device=device)
+            indices = wp.array([7, 0, 3, 3], dtype=wp.int32, device=device)
+            wp.copy(gathered, base[indices])
+        gc.collect()
+        # Reuse the freed host memory of the converted data, 16 and 64 bytes, so that a replay reading it would
+        # copy these values instead. 1 is a valid index, so a gather through a reused index array stays in bounds.
+        garbage = [np.full(n, 1, dtype=np.int32) for n in (4, 16) for _ in range(1024)]
+        for _ in range(2):
+            for arr in (values, column, gathered):
+                arr.zero_()
+            wp.capture_launch(capture.graph)
+            np.testing.assert_array_equal(values.numpy(), [7.0, 0.0, 3.0, 3.0])
+            np.testing.assert_array_equal(column.numpy(), [1.0, 5.0, 9.0, 13.0])
+            np.testing.assert_array_equal(gathered.numpy(), [7.0, 0.0, 3.0, 3.0])
+        self.assertEqual(len(garbage), 2048)
+
+    def test_graph_copy_reads_only_selected_elements(self):
+        """Record and replay a copy from a column view whose memory region reaches past its last element.
+
+        The child process fails, by crashing or, on Windows, with an access violation error, if recording or
+        replay reads the guarded page after the column.
+        """
+        result = run_python_subprocess(_GUARDED_COLUMN_COPY_SCRIPT, hide_gpu=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("guarded column copied", result.stdout)
 
 
 def test_capture_debug_dot_print_null_in_path(test, device):
@@ -674,24 +842,142 @@ def test_graph_fill_indexed_replay(test, device):
     np.testing.assert_array_equal(arr.numpy(), np.array([-1, 42, -1, 42, -1, 42, -1, 42], dtype=np.int32))
 
 
-def test_graph_copy_noncontiguous_cpu_rejected(test, device):
-    """Reject a non-contiguous ``wp.copy()`` during CPU APIC capture with a clear ``NotImplementedError``.
+def test_graph_copy_noncontiguous_replay(test, device):
+    """Verify captured copies to and from strided views re-execute on every graph replay.
 
-    Non-contiguous ``wp.copy()`` during CPU APIC capture has no recording path yet. Surfacing a clear
-    ``NotImplementedError`` prevents it from silently producing wrong replay output.
+    The source changes between launches, so each destination can only match it if every captured copy
+    re-executes in order and reads the source's current contents. Comparing whole arrays catches writes
+    outside the views.
     """
-    if not device.is_cpu:
-        test.skipTest("CPU-only: CUDA copies go through wp_array_copy_device")
-    src = wp.array(np.arange(16, dtype=np.int32).reshape(4, 4), device=device)
-    dst = wp.zeros((4, 4), dtype=wp.int32, device=device)
-    src_col = src[:, 0]  # strided view
-    dst_col = dst[:, 0]
-    assert not src_col.is_contiguous
+    src = wp.zeros((4, 4), dtype=wp.int32, device=device)
+    column = wp.zeros(4, dtype=wp.int32, device=device)
+    columns = wp.zeros((4, 4), dtype=wp.int32, device=device)
+    blocks = wp.zeros((4, 4), dtype=wp.int32, device=device)
+    ranges = wp.zeros((4, 4), dtype=wp.int32, device=device)
 
     wp.load_module(device=device)
-    with wp.ScopedCapture(device=device, force_module_load=False):
-        with test.assertRaises(NotImplementedError):
-            wp.copy(dst_col, src_col)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        column.assign(src[:, 1])  # strided view into a contiguous array
+        wp.copy(columns[:, 0], column)  # contiguous array into a strided view
+        wp.copy(blocks[::2, 2:], src[1::2, :2])  # 2D strided view into a 2D strided view
+        wp.copy(blocks[1::2, :2], blocks[::2, 2:])  # between two views of one array, after the copy above
+        wp.copy(ranges[:, 3], src[:, 2], dest_offset=1, src_offset=2, count=2)  # part of a strided view
+
+    for scale in (2, 3):
+        values = np.arange(16, dtype=np.int32).reshape(4, 4) * scale
+        src.assign(values)
+        for arr in (column, columns, blocks, ranges):
+            arr.fill_(-1)
+        wp.capture_launch(capture.graph)
+
+        np.testing.assert_array_equal(column.numpy(), values[:, 1])
+        expected = np.full((4, 4), -1, dtype=np.int32)
+        expected[:, 0] = values[:, 1]
+        np.testing.assert_array_equal(columns.numpy(), expected)
+        expected = np.full((4, 4), -1, dtype=np.int32)
+        expected[::2, 2:] = values[1::2, :2]
+        expected[1::2, :2] = expected[::2, 2:]
+        np.testing.assert_array_equal(blocks.numpy(), expected)
+        expected = np.full((4, 4), -1, dtype=np.int32)
+        expected[1:3, 3] = values[2:4, 2]
+        np.testing.assert_array_equal(ranges.numpy(), expected)
+
+
+def test_graph_copy_indexed_replay(test, device):
+    """Verify captured copies to and from indexed arrays re-execute through the current indices.
+
+    The source and the index arrays change between launches, so the destinations can only match if every
+    replay reads all of them again.
+    """
+    src = wp.zeros(8, dtype=wp.int32, device=device)
+    src_indices = wp.array([0, 2, 4, 6], dtype=wp.int32, device=device)
+    dst_indices = wp.array([7, 5, 3, 1], dtype=wp.int32, device=device)
+    gathered = wp.zeros(4, dtype=wp.int32, device=device)
+    scattered = wp.zeros(8, dtype=wp.int32, device=device)
+    rows = wp.zeros((3, 4), dtype=wp.int32, device=device)
+    row_indices = wp.array([2, 0], dtype=wp.int32, device=device)
+    picked_rows = wp.zeros((2, 2), dtype=wp.int32, device=device)
+    cube = wp.zeros((2, 3, 5, 2), dtype=wp.transform, device=device)
+    value_indices = wp.array([4, 1, 3], dtype=wp.int32, device=device)
+    picked_values = wp.zeros((2, 2, 3, 2), dtype=wp.transform, device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        wp.copy(gathered, wp.indexedarray(src, [src_indices]))
+        wp.copy(wp.indexedarray(scattered, [dst_indices]), wp.indexedarray(src, [src_indices]))
+        # Between two indexed views of one array, after the scatter above.
+        wp.copy(wp.indexedarray(scattered, [src_indices]), wp.indexedarray(scattered, [dst_indices]))
+        # An indexed dimension followed by a strided one.
+        wp.copy(picked_rows, wp.indexedarray(rows[:, ::2], [row_indices, None]))
+        # Strided outer dimensions followed by an indexed one, with 28-byte elements.
+        wp.copy(picked_values, wp.indexedarray(cube[:, ::2], [None, None, value_indices, None]))
+
+    for launch in range(2):
+        values = np.arange(8, dtype=np.int32) + 10 * (launch + 1)
+        row_values = np.arange(12, dtype=np.int32).reshape(3, 4) * (launch + 1)
+        src_index_values = np.array([0, 2, 4, 6], dtype=np.int32) + launch
+        dst_index_values = np.array([7, 5, 3, 1], dtype=np.int32) - launch
+        row_index_values = np.array([2, 0], dtype=np.int32) if launch == 0 else np.array([1, 2], dtype=np.int32)
+        cube_values = np.arange(2 * 3 * 5 * 2 * 7, dtype=np.float32).reshape(2, 3, 5, 2, 7) * (launch + 1)
+        value_index_values = np.array([4, 1, 3], dtype=np.int32) if launch == 0 else np.array([0, 2, 2], dtype=np.int32)
+        src.assign(values)
+        rows.assign(row_values)
+        cube.assign(cube_values)
+        value_indices.assign(value_index_values)
+        src_indices.assign(src_index_values)
+        dst_indices.assign(dst_index_values)
+        row_indices.assign(row_index_values)
+        for arr in (gathered, scattered, picked_rows, picked_values):
+            arr.fill_(-1)
+        wp.capture_launch(capture.graph)
+
+        np.testing.assert_array_equal(gathered.numpy(), values[src_index_values])
+        expected = np.full(8, -1, dtype=np.int32)
+        expected[dst_index_values] = values[src_index_values]
+        expected[src_index_values] = expected[dst_index_values]
+        np.testing.assert_array_equal(scattered.numpy(), expected)
+        np.testing.assert_array_equal(picked_rows.numpy(), row_values[:, ::2][row_index_values])
+        np.testing.assert_array_equal(picked_values.numpy(), cube_values[:, ::2][:, :, value_index_values])
+
+
+@wp.kernel
+def accumulate_column_kernel(
+    counter: wp.array[wp.int32], column: wp.array[wp.int32], src: wp.array2d[wp.int32], total: wp.array[wp.int32]
+):
+    i = wp.tid()
+    total[i] += column[i]
+    src[i, 1] += 1
+    if i == 0:
+        counter[0] -= 1
+
+
+def test_graph_copy_noncontiguous_capture_while(test, device):
+    """Verify a strided copy in a ``capture_while`` body re-executes on every iteration.
+
+    Each iteration copies a strided column into a contiguous array, which a kernel then accumulates before it
+    advances the column. The totals can only match if the copy reads the column on every iteration.
+    """
+    counter = wp.zeros(1, dtype=wp.int32, device=device)
+    src = wp.zeros((4, 4), dtype=wp.int32, device=device)
+    column = wp.zeros(4, dtype=wp.int32, device=device)
+    total = wp.zeros(4, dtype=wp.int32, device=device)
+
+    def body():
+        column.assign(src[:, 1])
+        wp.launch(accumulate_column_kernel, dim=4, inputs=[counter, column, src, total], device=device)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        counter.fill_(3)
+        wp.capture_while(counter, while_body=body)
+
+    for start in (0, 5):
+        values = np.arange(16, dtype=np.int32).reshape(4, 4) + start
+        src.assign(values)
+        total.zero_()
+        wp.capture_launch(capture.graph)
+        # The three iterations read the column, the column plus 1 and the column plus 2.
+        np.testing.assert_array_equal(total.numpy(), 3 * values[:, 1] + 3)
 
 
 def test_graph_fill_drives_capture_while(test, device):
@@ -1843,10 +2129,14 @@ add_function_test(
 )
 add_function_test(TestGraph, "test_graph_fill_indexed_replay", test_graph_fill_indexed_replay, devices=devices)
 add_function_test(
+    TestGraph, "test_graph_copy_noncontiguous_replay", test_graph_copy_noncontiguous_replay, devices=devices
+)
+add_function_test(TestGraph, "test_graph_copy_indexed_replay", test_graph_copy_indexed_replay, devices=devices)
+add_function_test(
     TestGraph,
-    "test_graph_copy_noncontiguous_cpu_rejected",
-    test_graph_copy_noncontiguous_cpu_rejected,
-    devices=devices,
+    "test_graph_copy_noncontiguous_capture_while",
+    test_graph_copy_noncontiguous_capture_while,
+    devices=devices_with_cuda_graph_module_load,
 )
 add_function_test(
     TestGraph,

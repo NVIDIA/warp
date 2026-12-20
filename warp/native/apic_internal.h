@@ -105,75 +105,117 @@ inline bool apic_reduction_metadata_valid(
                 && input_b_stride % scalar_size == 0));
 }
 
-// Whether an ARRAY_FILL record describes a fill that replay can run: a non-empty
-// value; 1..APIC_MAX_DIMS dimensions with non-negative extents and strides; a
-// dimension without an index array that covers its whole underlying dimension; an
-// indexed dimension that selects from a non-empty one; empty fields past ndim; and
-// at least one element. Replay checks region bounds when it resolves the pointers.
-inline bool apic_array_fill_record_valid(const APICArrayFillRecord& rec)
+// Whether a strided or indexed array layout -- an APICArrayLayout, or the layout
+// fields of an APICArrayFillRecord -- describes an array that replay can access:
+// 1..APIC_MAX_DIMS dimensions with non-negative extents and strides; a dimension
+// without an index array that covers its whole underlying dimension; an indexed
+// dimension that selects from a non-empty one; empty fields past ndim; and at least
+// one element. Replay checks region bounds when it resolves the pointers.
+template <typename Layout> inline bool apic_array_layout_valid(const Layout& layout)
 {
-    if (rec.value_size == 0 || rec.ndim < 1 || rec.ndim > APIC_MAX_DIMS || rec.flags != 0)
+    if (layout.ndim < 1 || layout.ndim > APIC_MAX_DIMS || layout.flags != 0)
         return false;
 
     uint64_t count = 1;
     for (int d = 0; d < APIC_MAX_DIMS; d++) {
-        if (d >= rec.ndim) {
-            if (rec.shape[d] != 0 || rec.data_shape[d] != 0 || rec.strides[d] != 0 || rec.indices_region_id[d] != -1
-                || rec.indices_offset[d] != 0)
+        if (d >= layout.ndim) {
+            if (layout.shape[d] != 0 || layout.data_shape[d] != 0 || layout.strides[d] != 0
+                || layout.indices_region_id[d] != -1 || layout.indices_offset[d] != 0)
                 return false;
             continue;
         }
-        if (rec.shape[d] < 0 || rec.data_shape[d] < 0 || rec.strides[d] < 0 || rec.indices_region_id[d] < -1)
+        if (layout.shape[d] < 0 || layout.data_shape[d] < 0 || layout.strides[d] < 0
+            || layout.indices_region_id[d] < -1)
             return false;
-        if (rec.indices_region_id[d] < 0) {
-            if (rec.shape[d] != rec.data_shape[d] || rec.indices_offset[d] != 0)
+        if (layout.indices_region_id[d] < 0) {
+            if (layout.shape[d] != layout.data_shape[d] || layout.indices_offset[d] != 0)
                 return false;
-        } else if (rec.data_shape[d] == 0) {
+        } else if (layout.data_shape[d] == 0) {
             return false;
         }
-        if (!apic_mul_check(count, static_cast<uint64_t>(rec.shape[d]), &count))
+        if (!apic_mul_check(count, static_cast<uint64_t>(layout.shape[d]), &count))
             return false;
     }
     return count > 0;
 }
 
 // Bytes from the underlying array's first element to the end of the farthest element
-// an in-range index can select, for a record that apic_array_fill_record_valid()
-// accepts. Its extents are positive and its strides non-negative int32 values, so
-// the sum stays below 2^64.
-inline uint64_t apic_array_fill_data_bytes(const APICArrayFillRecord& rec)
+// an in-range index can select, for ``elem_size``-byte elements and a layout that
+// apic_array_layout_valid() accepts. Its extents are positive and its strides
+// non-negative int32 values, so the sum stays below 2^64.
+template <typename Layout> inline uint64_t apic_array_layout_data_bytes(const Layout& layout, uint32_t elem_size)
 {
-    uint64_t bytes = rec.value_size;
-    for (int d = 0; d < rec.ndim; d++)
-        bytes += static_cast<uint64_t>(rec.data_shape[d] - 1) * static_cast<uint64_t>(rec.strides[d]);
+    uint64_t bytes = elem_size;
+    for (int d = 0; d < layout.ndim; d++)
+        bytes += static_cast<uint64_t>(layout.data_shape[d] - 1) * static_cast<uint64_t>(layout.strides[d]);
     return bytes;
 }
 
-// Builds the descriptor that replays a valid ARRAY_FILL record, resolving each pointer
-// with ``resolve(region_id, offset, access_bytes)``. A strided fill becomes an indexed
-// array without index arrays. Returns false if a pointer does not resolve. Shared by
-// the CPU replay (apic.cpp) and the CUDA rebuild (apic.cu).
-template <typename Resolve>
-inline bool apic_array_fill_descriptor(const APICArrayFillRecord& rec, Resolve&& resolve, wp::indexedarray_t<void>* ia)
+// Builds the descriptor that replays a valid layout of ``elem_size``-byte elements,
+// resolving each pointer with ``resolve(region_id, offset, access_bytes)``. A strided
+// array becomes an indexed array without index arrays. Returns false if a pointer
+// does not resolve. Shared by the CPU replay (apic.cpp) and the CUDA rebuild (apic.cu).
+template <typename Layout, typename Resolve>
+inline bool
+apic_array_layout_descriptor(const Layout& layout, uint32_t elem_size, Resolve&& resolve, wp::indexedarray_t<void>* ia)
 {
-    void* data = resolve(rec.data_region_id, rec.data_offset, apic_array_fill_data_bytes(rec));
+    void* data = resolve(layout.data_region_id, layout.data_offset, apic_array_layout_data_bytes(layout, elem_size));
     if (!data)
         return false;
 
     *ia = wp::indexedarray_t<void>();
     ia->arr.data = data;
-    ia->arr.ndim = rec.ndim;
-    for (int d = 0; d < rec.ndim; d++) {
-        ia->arr.shape.dims[d] = rec.data_shape[d];
-        ia->arr.strides[d] = rec.strides[d];
-        ia->shape.dims[d] = rec.shape[d];
-        if (rec.indices_region_id[d] >= 0) {
-            uint64_t index_bytes = static_cast<uint64_t>(rec.shape[d]) * sizeof(int32_t);
-            void* indices = resolve(rec.indices_region_id[d], rec.indices_offset[d], index_bytes);
+    ia->arr.ndim = layout.ndim;
+    for (int d = 0; d < layout.ndim; d++) {
+        ia->arr.shape.dims[d] = layout.data_shape[d];
+        ia->arr.strides[d] = layout.strides[d];
+        ia->shape.dims[d] = layout.shape[d];
+        if (layout.indices_region_id[d] >= 0) {
+            uint64_t index_bytes = static_cast<uint64_t>(layout.shape[d]) * sizeof(int32_t);
+            void* indices = resolve(layout.indices_region_id[d], layout.indices_offset[d], index_bytes);
             if (!indices)
                 return false;
             ia->indices[d] = static_cast<int*>(indices);
         }
+    }
+    return true;
+}
+
+// Whether an ARRAY_FILL record describes a fill that replay can run: a non-empty
+// value and a valid layout (see apic_array_layout_valid).
+inline bool apic_array_fill_record_valid(const APICArrayFillRecord& rec)
+{
+    return rec.value_size != 0 && apic_array_layout_valid(rec);
+}
+
+// Bytes of the filled array's underlying data, for a record that
+// apic_array_fill_record_valid() accepts (see apic_array_layout_data_bytes).
+inline uint64_t apic_array_fill_data_bytes(const APICArrayFillRecord& rec)
+{
+    return apic_array_layout_data_bytes(rec, rec.value_size);
+}
+
+// Builds the descriptor that replays a valid ARRAY_FILL record (see
+// apic_array_layout_descriptor). A strided fill becomes an indexed array without
+// index arrays.
+template <typename Resolve>
+inline bool apic_array_fill_descriptor(const APICArrayFillRecord& rec, Resolve&& resolve, wp::indexedarray_t<void>* ia)
+{
+    return apic_array_layout_descriptor(rec, rec.value_size, resolve, ia);
+}
+
+// Whether an ARRAY_COPY record describes a copy that replay can run: an element
+// size in 1..INT32_MAX (replay passes it as an int), zero reserved flags, and two
+// valid layouts (see apic_array_layout_valid) that select the same shape.
+inline bool apic_array_copy_record_valid(const APICArrayCopyRecord& rec)
+{
+    if (rec.elem_size == 0 || rec.elem_size > INT32_MAX || rec.flags != 0)
+        return false;
+    if (!apic_array_layout_valid(rec.dst) || !apic_array_layout_valid(rec.src) || rec.dst.ndim != rec.src.ndim)
+        return false;
+    for (int d = 0; d < rec.dst.ndim; d++) {
+        if (rec.dst.shape[d] != rec.src.shape[d])
+            return false;
     }
     return true;
 }
@@ -448,6 +490,21 @@ void apic_record_memtile(
 // negative stride.
 bool apic_record_array_fill(
     APICState* state, bool live, const void* arr_ptr, int arr_type, const void* value_ptr, uint32_t value_size
+);
+
+// Records a wp_array_copy_host call between regular (strided) or indexed array
+// descriptors of ``elem_size``-byte elements. ``live`` resolves pointers without
+// snapshotting the memory they address for a save. Returns false, recording nothing,
+// for any other array type, for operands of different shapes, or for a copy that it
+// does not support, such as an empty one or, for now, one with a negative stride.
+bool apic_record_array_copy(
+    APICState* state,
+    bool live,
+    const void* dst_ptr,
+    int dst_type,
+    const void* src_ptr,
+    int src_type,
+    uint32_t elem_size
 );
 
 void apic_record_alloc(APICState* state, int32_t region_id, uint64_t size);
