@@ -746,6 +746,40 @@ class TestVolumeValidation(unittest.TestCase):
         finally:
             volume.id = None
 
+    def test_volume_load_rejects_truncated_nvdb_buffers(self):
+        """Raise RuntimeError (not struct.error or zlib.error) for truncated/corrupt NanoVDB buffers."""
+        import zlib
+
+        magic = 0x304244566F6E614E  # NanoVDB0
+        version = 32 << 21
+
+        def _make_header(grid_count: int = 1, codec: int = 0) -> bytes:
+            return struct.pack("<QIHH", magic, version, grid_count, codec)
+
+        def _make_meta(grid_file_size: int, grid_name_size: int = 0) -> bytes:
+            meta = bytearray(176)
+            struct.pack_into("<Q", meta, 8, grid_file_size)
+            struct.pack_into("<I", meta, 136, grid_name_size)
+            return bytes(meta)
+
+        corrupt_zip = b"\x78\x9c\x03\x00"  # truncated zlib stream
+        cases = (
+            ("empty_buffer", b"", "Truncated NanoVDB file header"),
+            ("short_header", b"NanoVDB0", "Truncated NanoVDB file header"),
+            ("truncated_metadata", _make_header(1, 0) + b"\x00" * 32, "Truncated NanoVDB file metadata"),
+            ("truncated_grid_name", _make_header(1, 0) + _make_meta(0, grid_name_size=32) + b"abc", "Truncated NanoVDB grid name"),
+            ("truncated_payload", _make_header(1, 0) + _make_meta(64) + b"\x00" * 16, "Truncated NanoVDB grid payload"),
+            ("zero_grids_empty_payload", _make_header(0, 0), "Truncated NanoVDB grid header"),
+            ("truncated_zip_chunk_header", _make_header(1, 1) + _make_meta(4) + b"\x01\x02\x03\x04", "Truncated NanoVDB zip chunk header"),
+            ("truncated_zip_chunk_payload", _make_header(1, 1) + _make_meta(12) + struct.pack("<Q", 32) + b"\x00" * 4, "Truncated NanoVDB zip chunk payload"),
+            ("corrupt_zip_stream", _make_header(1, 1) + _make_meta(8 + len(corrupt_zip)) + struct.pack("<Q", len(corrupt_zip)) + corrupt_zip, "Invalid or truncated NanoVDB zip stream"),
+            ("empty_decompressed_zip", _make_header(1, 1) + _make_meta(8 + len(zlib.compress(b""))) + struct.pack("<Q", len(zlib.compress(b""))) + zlib.compress(b""), "Truncated NanoVDB grid header"),
+        )
+        for case, payload, pattern in cases:
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(RuntimeError, pattern):
+                    wp.Volume.load_from_nvdb(payload, device="cpu")
+
 
 add_function_test(
     TestVolumeValidation,

@@ -8097,6 +8097,9 @@ class Volume:
         except AttributeError:
             data = file_or_buffer
 
+        data_len = len(data)
+        if data_len < 16:
+            raise RuntimeError("Truncated NanoVDB file header")
         magic, version, grid_count, codec = struct.unpack("<QIHH", data[0:16])
         if magic not in (0x304244566F6E614E, 0x324244566F6E614E):  # NanoVDB0 or NanoVDB2 in hex, little-endian
             raise RuntimeError("NanoVDB signature not found")
@@ -8107,22 +8110,35 @@ class Volume:
         grid_data_offset = 16  # sizeof(FileHeader)
         tot_file_size = 0
         for _ in range(grid_count):
+            if grid_data_offset + 176 > data_len:
+                raise RuntimeError("Truncated NanoVDB file metadata")
             grid_file_size = struct.unpack("<Q", data[grid_data_offset + 8 : grid_data_offset + 16])[0]
             tot_file_size += grid_file_size
 
             grid_name_size = struct.unpack("<I", data[grid_data_offset + 136 : grid_data_offset + 140])[0]
             grid_data_offset += 176 + grid_name_size  # sizeof(FileMetadata) + grid name
+            if grid_data_offset > data_len:
+                raise RuntimeError("Truncated NanoVDB grid name")
 
         file_end = grid_data_offset + tot_file_size
+        if file_end > data_len:
+            raise RuntimeError("Truncated NanoVDB grid payload")
 
         if codec == 0:  # no compression
             grid_data = data[grid_data_offset:file_end]
         elif codec == 1:  # zip compression
             grid_data = bytearray()
             while grid_data_offset < file_end:
+                if grid_data_offset + 8 > file_end:
+                    raise RuntimeError("Truncated NanoVDB zip chunk header")
                 chunk_size = struct.unpack("<Q", data[grid_data_offset : grid_data_offset + 8])[0]
                 grid_data_offset += 8
-                grid_data += zlib.decompress(data[grid_data_offset : grid_data_offset + chunk_size])
+                if grid_data_offset + chunk_size > file_end:
+                    raise RuntimeError("Truncated NanoVDB zip chunk payload")
+                try:
+                    grid_data += zlib.decompress(data[grid_data_offset : grid_data_offset + chunk_size])
+                except zlib.error as err:
+                    raise RuntimeError(f"Invalid or truncated NanoVDB zip stream: {err}") from err
                 grid_data_offset += chunk_size
         elif codec == 2:  # blosc compression
             try:
@@ -8134,13 +8150,22 @@ class Volume:
 
             grid_data = bytearray()
             while grid_data_offset < file_end:
+                if grid_data_offset + 8 > file_end:
+                    raise RuntimeError("Truncated NanoVDB blosc chunk header")
                 chunk_size = struct.unpack("<Q", data[grid_data_offset : grid_data_offset + 8])[0]
                 grid_data_offset += 8
-                grid_data += blosc.decompress(data[grid_data_offset : grid_data_offset + chunk_size])
+                if grid_data_offset + chunk_size > file_end:
+                    raise RuntimeError("Truncated NanoVDB blosc chunk payload")
+                try:
+                    grid_data += blosc.decompress(data[grid_data_offset : grid_data_offset + chunk_size])
+                except Exception as err:
+                    raise RuntimeError(f"Invalid or truncated NanoVDB blosc stream: {err}") from err
                 grid_data_offset += chunk_size
         else:
             raise RuntimeError(f"Unsupported codec code: {codec}")
 
+        if len(grid_data) < 8:
+            raise RuntimeError("Truncated NanoVDB grid header")
         magic = struct.unpack("<Q", grid_data[0:8])[0]
         if magic not in (0x304244566F6E614E, 0x314244566F6E614E):  # NanoVDB0 or NanoVDB1 in hex, little-endian
             raise RuntimeError("NanoVDB signature not found on grid!")
