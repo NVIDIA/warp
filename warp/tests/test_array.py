@@ -3604,6 +3604,21 @@ def test_array_shape_int_promotion(test, device):
             test.assertIsInstance(s, int)
 
 
+def test_array_numpy_scalar_shape(test, device):
+    """Accept a NumPy integer scalar as a 1D shape, like a Python int."""
+    for dtype in (np.int32, np.int64, np.uint64):
+        n = dtype(5)
+        arrays = (
+            wp.zeros(n, dtype=wp.float32, device=device),
+            wp.empty(n, dtype=wp.float32, device=device),
+            wp.full(n, 1.0, dtype=wp.float32, device=device),
+            wp.zeros((5, 1), dtype=wp.float32, device=device).reshape(n),
+        )
+        for arr in arrays:
+            test.assertEqual(arr.shape, (5,))
+            test.assertIsInstance(arr.shape[0], int)
+
+
 @wp.kernel
 def multiply_by_two(x: wp.array[float], y: wp.array[float]):
     i = wp.tid()
@@ -5268,6 +5283,7 @@ add_function_test(TestArray, "test_retain_grad_2d", test_retain_grad_2d, devices
 add_function_test(TestArray, "test_retain_grad_slice_view_store", test_retain_grad_slice_view_store, devices=devices)
 
 add_function_test(TestArray, "test_array_shape_int_promotion", test_array_shape_int_promotion, devices=devices)
+add_function_test(TestArray, "test_array_numpy_scalar_shape", test_array_numpy_scalar_shape, devices=devices)
 add_function_test(TestArray, "test_indexing_types", test_indexing_types, devices=devices)
 
 add_function_test(TestArray, "test_alloc_strides", test_alloc_strides, devices=devices)
