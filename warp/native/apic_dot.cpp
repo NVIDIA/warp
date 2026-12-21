@@ -101,6 +101,8 @@ const char* apic_dot_get_op_name(APICOpType op_type)
         return "VOLUME_GET_TILES";
     case APIC_OP_VOLUME_GET_VOXELS:
         return "VOLUME_GET_VOXELS";
+    case APIC_OP_ARRAY_COPY:
+        return "ARRAY_COPY";
     }
     return "UNKNOWN";
 }
@@ -302,6 +304,26 @@ void apic_dot_append_graphs(std::string& text, const Owner* root, bool verbose, 
                     );
                 } else {
                     apic_dot_append_node(text, node_prefix, id, "solid", "box", id + "\\nARRAY_FILL");
+                }
+                break;
+            }
+
+            case APIC_OP_ARRAY_COPY: {
+                const APICArrayCopyRecord* rec = reinterpret_cast<const APICArrayCopyRecord*>(ptr);
+                if (verbose) {
+                    // Both operands select the same shape.
+                    apic_dot_append_node(
+                        text, node_prefix, id, "solid", "record",
+                        "{ARRAY_COPY | {{ID | dst region | dst offset | src region | src offset | shape | element "
+                        "size} | {"
+                            + id + " | " + std::to_string(rec->dst.data_region_id) + " | "
+                            + std::to_string(rec->dst.data_offset) + " | " + std::to_string(rec->src.data_region_id)
+                            + " | " + std::to_string(rec->src.data_offset) + " | "
+                            + apic_dot_format_shape(rec->dst.ndim, [rec](int d) { return rec->dst.shape[d]; }) + " | "
+                            + std::to_string(rec->elem_size) + "}}}"
+                    );
+                } else {
+                    apic_dot_append_node(text, node_prefix, id, "solid", "box", id + "\\nARRAY_COPY");
                 }
                 break;
             }

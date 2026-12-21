@@ -117,7 +117,11 @@ class APICapture:
     # ---- Memory region tracking ----
 
     def _find_base(self, arr) -> tuple:
-        """Walk the _ref chain to find the base allocation.
+        """Follow the chain of Warp arrays that ``_ref`` links to find the base allocation.
+
+        ``_ref`` can also hold the object whose memory an array wraps, such as a NumPy array.
+        That object ends the chain, even when it has a ``ptr`` attribute, as a record array
+        with a ``ptr`` field does.
 
         Returns:
             (base_array, base_ptr, base_capacity, byte_offset) where base_array
@@ -125,7 +129,7 @@ class APICapture:
             the backing allocation.
         """
         base = arr
-        while hasattr(base, "_ref") and base._ref is not None and hasattr(base._ref, "ptr"):
+        while isinstance(getattr(base, "_ref", None), warp._src.types.array):
             base = base._ref
 
         base_ptr = base._storage_base_ptr if base._storage_base_ptr is not None else base.ptr

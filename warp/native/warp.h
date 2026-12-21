@@ -816,12 +816,14 @@ WP_API bool wp_cuda_graph_insert_child_graph(void* context, void* stream, void* 
 WP_API bool wp_cuda_graph_check_conditional_body(void* body_graph);
 
 WP_API void* wp_cuda_graph_insert_memcpy(void* context, void* stream, void* dst, void* src, size_t size, int kind);
+// The batch functions add and update memcpy nodes of the given kinds. If kinds is NULL, they use copy kernel nodes,
+// which need all buffers to be on the capture device and accept pointers from any CUDA allocator on update.
 WP_API bool wp_cuda_graph_insert_memcpy_batch(
     void* context, void* stream, void** dsts, void** srcs, size_t* sizes, int* kinds, int count, void** nodes_ret
 );
 WP_API bool wp_cuda_graph_update_memcpy(void* graph_exec, void* node, void* dst, void* src, size_t size, int kind);
 WP_API bool wp_cuda_graph_update_memcpy_batch(
-    void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
+    void* context, void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
 );
 
 WP_API void* wp_cuda_graph_insert_alloc_node(void* context, size_t size);

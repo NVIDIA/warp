@@ -528,16 +528,19 @@ void apic_record_memtile(
     state->operation_count++;
 }
 
-bool apic_record_array_fill(
-    APICState* state, bool live, const void* arr_ptr, int arr_type, const void* value_ptr, uint32_t value_size
-)
+// Reads a regular (strided) or indexed array descriptor into the zero-initialized
+// ``layout`` -- an APICArrayLayout, or the layout fields of an APICArrayFillRecord --
+// and returns the underlying array's data pointer and per-dimension index arrays
+// through ``data`` and ``indices``. Indexed dimensions get placeholder region 0, so
+// validation sees them before apic_array_layout_resolve() resolves them. Returns false
+// for any other array type, or a rank outside 1..APIC_MAX_DIMS.
+template <typename Layout>
+static bool
+apic_array_layout_init(const void* arr_ptr, int arr_type, Layout* layout, const void** data, const int* const** indices)
 {
-    if (!state || !arr_ptr || !value_ptr)
-        return false;
-
     const wp::array_t<void>* arr;
     const int* shape;
-    const int* const* indices = nullptr;
+    const int* const* index_arrays = nullptr;
     if (arr_type == wp::ARRAY_TYPE_REGULAR) {
         arr = static_cast<const wp::array_t<void>*>(arr_ptr);
         shape = arr->shape.dims;
@@ -545,46 +548,103 @@ bool apic_record_array_fill(
         const auto* ia = static_cast<const wp::indexedarray_t<void>*>(arr_ptr);
         arr = &ia->arr;
         shape = ia->shape.dims;
-        indices = ia->indices;
+        index_arrays = ia->indices;
     } else {
         return false;
     }
     if (arr->ndim < 1 || arr->ndim > APIC_MAX_DIMS)
         return false;
 
+    layout->ndim = static_cast<uint8_t>(arr->ndim);
+    for (int d = 0; d < APIC_MAX_DIMS; d++)
+        layout->indices_region_id[d] = -1;
+    for (int d = 0; d < arr->ndim; d++) {
+        layout->shape[d] = shape[d];
+        layout->data_shape[d] = arr->shape.dims[d];
+        layout->strides[d] = arr->strides[d];
+        if (index_arrays && index_arrays[d])
+            layout->indices_region_id[d] = 0;
+    }
+    *data = arr->data;
+    *indices = index_arrays;
+    return true;
+}
+
+// Resolves the data and index pointers that apic_array_layout_init() returned for a
+// layout of ``elem_size``-byte elements that apic_array_layout_valid() accepts,
+// registering a region for any pointer outside the known ones.
+template <typename Layout>
+static void apic_array_layout_resolve(
+    APICState* state, bool live, const void* data, const int* const* indices, uint32_t elem_size, Layout* layout
+)
+{
+    auto resolve = live ? apic_resolve_live_ptr : apic_resolve_host_ptr;
+    APICAddress address
+        = resolve(state, reinterpret_cast<uint64_t>(data), apic_array_layout_data_bytes(*layout, elem_size));
+    layout->data_region_id = address.region_id;
+    layout->data_offset = address.offset;
+    for (int d = 0; d < layout->ndim; d++) {
+        if (layout->indices_region_id[d] < 0)
+            continue;
+        uint64_t index_bytes = static_cast<uint64_t>(layout->shape[d]) * sizeof(int32_t);
+        APICAddress index = resolve(state, reinterpret_cast<uint64_t>(indices[d]), index_bytes);
+        layout->indices_region_id[d] = index.region_id;
+        layout->indices_offset[d] = index.offset;
+    }
+}
+
+bool apic_record_array_fill(
+    APICState* state, bool live, const void* arr_ptr, int arr_type, const void* value_ptr, uint32_t value_size
+)
+{
+    if (!state || !arr_ptr || !value_ptr)
+        return false;
+
     APICArrayFillRecord rec = {};
     rec.header.op_type = APIC_OP_ARRAY_FILL;
     rec.header.total_size = static_cast<uint32_t>(sizeof(rec) + value_size);
     rec.value_size = value_size;
-    rec.ndim = static_cast<uint8_t>(arr->ndim);
-    for (int d = 0; d < APIC_MAX_DIMS; d++)
-        rec.indices_region_id[d] = -1;
-    for (int d = 0; d < arr->ndim; d++) {
-        rec.shape[d] = shape[d];
-        rec.data_shape[d] = arr->shape.dims[d];
-        rec.strides[d] = arr->strides[d];
-        // Placeholder until the index array resolves, so validation sees an indexed dimension.
-        if (indices && indices[d])
-            rec.indices_region_id[d] = 0;
-    }
-    if (!apic_array_fill_record_valid(rec))
+    const void* data;
+    const int* const* indices;
+    if (!apic_array_layout_init(arr_ptr, arr_type, &rec, &data, &indices) || !apic_array_fill_record_valid(rec))
         return false;
-
-    auto resolve = live ? apic_resolve_live_ptr : apic_resolve_host_ptr;
-    APICAddress data = resolve(state, reinterpret_cast<uint64_t>(arr->data), apic_array_fill_data_bytes(rec));
-    rec.data_region_id = data.region_id;
-    rec.data_offset = data.offset;
-    for (int d = 0; d < arr->ndim; d++) {
-        if (rec.indices_region_id[d] < 0)
-            continue;
-        uint64_t index_bytes = static_cast<uint64_t>(rec.shape[d]) * sizeof(int32_t);
-        APICAddress index = resolve(state, reinterpret_cast<uint64_t>(indices[d]), index_bytes);
-        rec.indices_region_id[d] = index.region_id;
-        rec.indices_offset[d] = index.offset;
-    }
+    apic_array_layout_resolve(state, live, data, indices, value_size, &rec);
 
     state->append_bytes(&rec, sizeof(rec));
     state->append_bytes(value_ptr, value_size);
+    state->operation_count++;
+    return true;
+}
+
+bool apic_record_array_copy(
+    APICState* state,
+    bool live,
+    const void* dst_ptr,
+    int dst_type,
+    const void* src_ptr,
+    int src_type,
+    uint32_t elem_size
+)
+{
+    if (!state || !dst_ptr || !src_ptr)
+        return false;
+
+    APICArrayCopyRecord rec = {};
+    rec.header.op_type = APIC_OP_ARRAY_COPY;
+    rec.header.total_size = sizeof(rec);
+    rec.elem_size = elem_size;
+    const void* dst_data;
+    const void* src_data;
+    const int* const* dst_indices;
+    const int* const* src_indices;
+    if (!apic_array_layout_init(dst_ptr, dst_type, &rec.dst, &dst_data, &dst_indices)
+        || !apic_array_layout_init(src_ptr, src_type, &rec.src, &src_data, &src_indices)
+        || !apic_array_copy_record_valid(rec))
+        return false;
+    apic_array_layout_resolve(state, live, dst_data, dst_indices, elem_size, &rec.dst);
+    apic_array_layout_resolve(state, live, src_data, src_indices, elem_size, &rec.src);
+
+    state->append_bytes(&rec, sizeof(rec));
     state->operation_count++;
     return true;
 }
@@ -2321,6 +2381,18 @@ bool apic_validate_operation_stream(
             }
             break;
         }
+        case APIC_OP_ARRAY_COPY: {
+            if (header->total_size != sizeof(APICArrayCopyRecord)) {
+                fprintf(stderr, "Warp APIC error: array copy record size invalid at operation %u\n", i);
+                return false;
+            }
+            const APICArrayCopyRecord* rec = reinterpret_cast<const APICArrayCopyRecord*>(ptr);
+            if (!apic_array_copy_record_valid(*rec)) {
+                fprintf(stderr, "Warp APIC error: invalid array copy layout at operation %u\n", i);
+                return false;
+            }
+            break;
+        }
         case APIC_OP_ALLOC:
             if (op_end < op_start + sizeof(APICAllocRecord)) {
                 fprintf(stderr, "Warp APIC error: alloc record overflow at operation %u\n", i);
@@ -2795,13 +2867,13 @@ static bool apic_live_only_op_name(uint32_t op_type, const char** op_name, const
 
 // Returns the op_type of the first operation in `data` whose replay depends on a
 // process-local handle -- BVH refit/rebuild (a live BVH pointer), a HashGrid
-// update (a live grid_id), or a child graph (a live APICState) -- or 0 if the
-// stream is fully serializable. Recurses into capture_if / capture_while
-// branch bodies. Deriving non-serializability
-// from the finalized stream, rather than from a flag set eagerly when an op is
-// recorded, means an op that a branch body discards when it unwinds no longer
-// blocks a later save. Callers validate the stream first, so record sizes and
-// nested operation counts are trusted here.
+// update (a live grid_id), or a child graph (a live APICState) -- or that saving
+// does not support yet, such as a non-contiguous array copy, or 0 if the stream
+// is fully serializable. Recurses into capture_if / capture_while branch bodies.
+// Deriving non-serializability from the finalized stream, rather than from a flag
+// set eagerly when an op is recorded, means an op that a branch body discards when
+// it unwinds no longer blocks a later save. Callers validate the stream first, so
+// record sizes and nested operation counts are trusted here.
 static uint32_t apic_stream_first_nonserializable_op(const uint8_t* data, uint32_t operation_count)
 {
     const uint8_t* ptr = data;
@@ -2818,6 +2890,7 @@ static uint32_t apic_stream_first_nonserializable_op(const uint8_t* data, uint32
         case APIC_OP_VOLUME_REBUILD:
         case APIC_OP_VOLUME_GET_TILES:
         case APIC_OP_VOLUME_GET_VOXELS:
+        case APIC_OP_ARRAY_COPY:
             return header->op_type;
         case APIC_OP_IF:
         case APIC_OP_WHILE: {
@@ -3184,6 +3257,27 @@ static bool apic_cpu_replay_stream(
             wp_array_fill_host(
                 &ia, wp::ARRAY_TYPE_INDEXED, ptr + sizeof(APICArrayFillRecord), static_cast<int>(rec->value_size)
             );
+            break;
+        }
+
+        case APIC_OP_ARRAY_COPY: {
+            const APICArrayCopyRecord* rec = reinterpret_cast<const APICArrayCopyRecord*>(ptr);
+            // Resolve both operands before the copy writes anything.
+            wp::indexedarray_t<void> dst;
+            wp::indexedarray_t<void> src;
+            if (!apic_array_layout_descriptor(rec->dst, rec->elem_size, resolve_ptr, &dst)
+                || !apic_array_layout_descriptor(rec->src, rec->elem_size, resolve_ptr, &src)) {
+                wp::set_error_string("Warp APIC error: array copy pointer resolution failed at operation %u", i);
+                return false;
+            }
+            // g_apic_state is null during replay, so this call executes
+            // the copy instead of re-recording it.
+            if (!wp_array_copy_host(
+                    &dst, &src, wp::ARRAY_TYPE_INDEXED, wp::ARRAY_TYPE_INDEXED, static_cast<int>(rec->elem_size)
+                )) {
+                wp::set_error_string("Warp APIC error: array copy failed at operation %u", i);
+                return false;
+            }
             break;
         }
 
@@ -4019,6 +4113,13 @@ bool wp_apic_state_save(APICState* state, const char* path, int target_arch, voi
         );
         return false;
     }
+    if (nonserializable_op == APIC_OP_ARRAY_COPY) {
+        wp::set_error_string(
+            "Warp APIC error: Saving a captured graph that records wp.copy() between non-contiguous arrays is not yet "
+            "supported. Replay the captured graph in-process instead of saving it."
+        );
+        return false;
+    }
 
 #if WP_ENABLE_CUDA
     // Snapshot device regions auto-registered by native hooks (and thus absent
@@ -4516,6 +4617,13 @@ static APICGraph* apic_load_graph_from_image(
         }
         if (nonserializable_op == APIC_OP_HASH_GRID_UPDATE) {
             wp::set_error_string("Warp APIC error: HashGrid serialization is not yet supported in APIC graphs");
+            return nullptr;
+        }
+        if (nonserializable_op == APIC_OP_ARRAY_COPY) {
+            wp::set_error_string(
+                "Warp APIC error: Loading a captured graph that records wp.copy() between non-contiguous arrays is "
+                "not yet supported"
+            );
             return nullptr;
         }
     }
