@@ -4321,6 +4321,7 @@ class array(Array[DType, NDim]):
 
         """  # noqa: RUF002
 
+        # _wrap_ptr() sets the same attributes, in the same order, up to the construction path below
         self.ctype = None
 
         # properties
@@ -4788,6 +4789,34 @@ class array(Array[DType, NDim]):
                 src._ref = arr
                 warp.copy(self, src)
 
+    @classmethod
+    def _wrap_ptr(cls, ptr, dtype, shape, strides, device, pinned) -> array:
+        """Return an array that aliases ``ptr``, skipping the constructor's argument checks.
+
+        Builds the array that ``array(ptr=ptr, dtype=dtype, shape=shape, strides=strides, copy=False, device=device,
+        pinned=pinned)`` builds, with the same attributes set in the same order, at a fraction of the cost. The caller
+        must have validated the arguments: ``shape`` is a tuple of 1 to ``ARRAY_MAX_DIMS`` Python ints in
+        ``[0, 2**31)``, ``strides`` is ``None`` or a tuple of ``len(shape)`` byte strides, ``dtype`` is a Warp scalar
+        type, and ``device`` is a :class:`Device`.
+        """
+        a = object.__new__(cls)
+        # the attributes that __new__() and then __init__() set before _init_from_ptr(), in the same order
+        a.deleter = None
+        a._memory_kind = None
+        a.ctype = None
+        a._requires_grad = False
+        a._retain_grad = False
+        a._grad = None
+        a._array_interface = None
+        a.is_transposed = False
+        a._ref = None
+        a._storage_base_ptr = None
+        a._storage_nbytes = None
+        a._set_ptr_fields(ptr, dtype, shape, strides, None, device, pinned, None)
+        # what mark_init() sets
+        a._is_read = False
+        return a
+
     def _init_from_ptr(self, ptr, dtype, shape, strides, capacity, device, pinned, deleter):
         try:
             # Performance note: try first, ask questions later
@@ -4798,20 +4827,34 @@ class array(Array[DType, NDim]):
             device = warp._src.context.get_device(device)
 
         check_array_shape(shape)
+        self._set_ptr_fields(ptr, dtype, shape, strides, capacity, device, pinned, deleter)
+
+    def _set_ptr_fields(self, ptr, dtype, shape, strides, capacity, device, pinned, deleter):
+        """Set the fields of an array that aliases the memory at ``ptr``, from arguments already validated."""
         ndim = len(shape)
-        dtype_size = type_size_in_bytes(dtype)
+        dtype_size = _type_size_cache.get(dtype)
+        if dtype_size is None:
+            dtype_size = type_size_in_bytes(dtype)
 
         # compute size and contiguous strides
-        # Performance note: we could use strides_from_shape() here, but inlining it is faster.
-        contiguous_strides = [None] * ndim
-        i = ndim - 1
-        contiguous_strides[i] = dtype_size
-        size = shape[i]
-        while i > 0:
-            contiguous_strides[i - 1] = contiguous_strides[i] * shape[i]
-            i -= 1
-            size *= shape[i]
-        contiguous_strides = tuple(contiguous_strides)
+        # Performance note: we could use strides_from_shape() here, but inlining it, with the most common numbers of
+        # dimensions unrolled, is faster.
+        if ndim == 1:
+            size = shape[0]
+            contiguous_strides = (dtype_size,)
+        elif ndim == 2:
+            size = shape[0] * shape[1]
+            contiguous_strides = (shape[1] * dtype_size, dtype_size)
+        else:
+            contiguous_strides = [None] * ndim
+            i = ndim - 1
+            contiguous_strides[i] = dtype_size
+            size = shape[i]
+            while i > 0:
+                contiguous_strides[i - 1] = contiguous_strides[i] * shape[i]
+                i -= 1
+                size *= shape[i]
+            contiguous_strides = tuple(contiguous_strides)
 
         if strides is None:
             strides = contiguous_strides
@@ -4824,6 +4867,15 @@ class array(Array[DType, NDim]):
             if capacity is None:
                 capacity = shape[0] * strides[0]
 
+        # Performance note: read the device property and the enum once.
+        is_cpu = device.is_cpu
+        if is_cpu:
+            memory_kind = warp._src.context.MemoryKind
+            memory_kind = memory_kind.PINNED if pinned else memory_kind.HOST
+        else:
+            pinned = False
+            memory_kind = None
+
         self.dtype = dtype
         self.ndim = ndim
         self.size = size
@@ -4832,15 +4884,10 @@ class array(Array[DType, NDim]):
         self.strides = strides
         self.ptr = ptr
         self.device = device
-        self.pinned = pinned if device.is_cpu else False
+        self.pinned = pinned
         self.is_contiguous = is_contiguous
         self.deleter = deleter
-        if device.is_cpu:
-            self._memory_kind = (
-                warp._src.context.MemoryKind.PINNED if self.pinned else warp._src.context.MemoryKind.HOST
-            )
-        else:
-            self._memory_kind = None
+        self._memory_kind = memory_kind
 
     def _init_new(self, dtype, shape, strides, device, pinned):
         try:

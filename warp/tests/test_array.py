@@ -3592,6 +3592,13 @@ def test_kernel_array_from_ptr_variable_shape(test, device):
     assert_np_equal(arr.numpy(), np.array(((1.0, 2.0, 3.0), (0.0, 0.0, 0.0))))
 
 
+def test_array_from_ptr_pinned_on_cuda(test, device):
+    """Verify that an array wrapping CUDA device memory never reports pinned memory, a property of host memory."""
+    source = wp.zeros(4, dtype=wp.float32, device=device)
+    arr = wp.array(ptr=source.ptr, dtype=wp.float32, shape=4, device=device, pinned=True)
+    test.assertFalse(arr.pinned)
+
+
 def test_array_shape_int_promotion(test, device):
     """Promote NumPy integer shape elements before capacity calculations.
 
@@ -5259,6 +5266,9 @@ add_function_test(TestArray, "test_kernel_array_from_ptr", test_kernel_array_fro
 add_function_test(TestArray, "test_kernel_array_from_ptr_struct", test_kernel_array_from_ptr_struct, devices=devices)
 add_function_test(
     TestArray, "test_kernel_array_from_ptr_variable_shape", test_kernel_array_from_ptr_variable_shape, devices=devices
+)
+add_function_test(
+    TestArray, "test_array_from_ptr_pinned_on_cuda", test_array_from_ptr_pinned_on_cuda, devices=cuda_devices
 )
 add_function_test(TestArray, "test_array_overwrite", test_array_overwrite, devices=devices)
 add_function_test(TestArray, "test_retain_grad", test_retain_grad, devices=devices)

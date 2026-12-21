@@ -2,15 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import ctypes
+import gc
 import os
 import subprocess
 import sys
 import unittest
 from functools import cache
+from unittest import mock
 
 import numpy as np
 
 import warp as wp
+from warp._src.thirdparty.dlpack import DLDataTypeCode, DLDeviceType, DLManagedTensor
 from warp.tests.unittest_utils import *
 
 # Configure JAX memory behavior before any module-level JAX version checks.
@@ -330,6 +333,142 @@ def test_dlpack_stream_arg(test, device):
                 check_result(a.__dlpack__(stream=-2))
             with test.assertRaisesRegex(TypeError, expected_error):
                 check_result(a.__dlpack__(stream="nope"))
+
+
+# PyCapsule_New() with its own prototype, so that tests do not change the one that wp.to_dlpack() configures
+_PyCapsule_New = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p)(
+    ("PyCapsule_New", ctypes.pythonapi)
+)
+
+# A DLManagedTensor deleter implemented in Python
+_DLPackDeleter = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+# The tensors that _make_dlpack_capsule() built. A consumer reads its tensor when it deletes the imported array,
+# whenever that is, so they are kept for the life of the test process.
+_dlpack_tensors = []
+
+
+def _make_dlpack_capsule(
+    memory,
+    shape,
+    strides=None,
+    code=DLDataTypeCode.kDLFloat,
+    bits=32,
+    lanes=1,
+    device_type=DLDeviceType.kDLCPU,
+    device_id=0,
+    data=True,
+    byte_offset=0,
+    deleter=None,
+):
+    """Return a capsule holding a DLManagedTensor with the given fields, then the tensor and the objects it points to.
+
+    The tensor's data is the start of ``memory``, a NumPy or Warp array, or null if ``data`` is false. ``deleter`` is
+    a ``_DLPackDeleter`` or ``None``. The capsule has no destructor, so the tensor is only deleted if a consumer calls
+    its deleter. The tensor itself is never freed, so it outlives every array imported from it.
+    """
+    managed = DLManagedTensor()
+    shape_array = (ctypes.c_int64 * max(1, len(shape)))(*shape)
+    strides_array = None if strides is None else (ctypes.c_int64 * len(strides))(*strides)
+
+    dlt = managed.dl_tensor
+    if data:
+        dlt.data = memory.ptr if isinstance(memory, wp.array) else memory.ctypes.data
+    dlt.device.device_type = device_type
+    dlt.device.device_id = device_id
+    dlt.ndim = len(shape)
+    dlt.dtype.type_code = code
+    dlt.dtype.bits = bits
+    dlt.dtype.lanes = lanes
+    dlt.shape = ctypes.cast(shape_array, ctypes.POINTER(ctypes.c_int64))
+    if strides_array is not None:
+        dlt.strides = ctypes.cast(strides_array, ctypes.POINTER(ctypes.c_int64))
+    dlt.byte_offset = byte_offset
+    if deleter is not None:
+        managed.deleter = deleter
+
+    _dlpack_tensors.append((managed, shape_array, strides_array, deleter))
+    capsule = _PyCapsule_New(ctypes.addressof(managed), b"dltensor", None)
+    return capsule, (managed, shape_array, strides_array, memory, deleter)
+
+
+def test_dlpack_import_layouts(test, device):
+    """Verify that imports keep the pointer, shape, strides, and data of 2-D, 3-D, transposed, and empty arrays."""
+
+    def check(source, expected_values):
+        a = wp.from_dlpack(wp.to_dlpack(source))
+        test.assertEqual(a.ptr, source.ptr)
+        test.assertEqual(a.dtype, source.dtype)
+        test.assertEqual(a.shape, source.shape)
+        test.assertEqual(a.strides, source.strides)
+        test.assertEqual(a.device, device)
+        assert_np_equal(a.numpy(), expected_values)
+
+    values = np.arange(48, dtype=np.float32)
+    check(wp.array(values.reshape(4, 12), device=device), values.reshape(4, 12))
+    check(wp.array(values.reshape(2, 4, 6), device=device), values.reshape(2, 4, 6))
+    check(wp.array(values.reshape(4, 12), device=device).transpose(), values.reshape(4, 12).T)
+    check(wp.array(values.reshape(4, 12), device=device)[:, 0:0], np.zeros((4, 0), dtype=np.float32))
+
+
+def test_dlpack_import_matches_constructor(test, device):
+    """Verify that an imported array has the attributes, in the same order, of one built by ``wp.array(ptr=...)``."""
+
+    def check(source):
+        a = wp.from_dlpack(wp.to_dlpack(source))
+        expected = wp.array(
+            ptr=source.ptr,
+            dtype=source.dtype,
+            shape=source.shape,
+            strides=source.strides,
+            copy=False,
+            device=source.device,
+            pinned=source.pinned,
+        )
+        attributes = list(vars(a).items())
+        test.assertEqual(attributes[-1][0], "_dlpack_tensor_holder")
+        test.assertEqual(attributes[:-1], list(vars(expected).items()))
+
+    scalar_types = (
+        wp.bool,
+        wp.int8,
+        wp.uint8,
+        wp.int16,
+        wp.uint16,
+        wp.int32,
+        wp.uint32,
+        wp.int64,
+        wp.uint64,
+        wp.float16,
+        wp.bfloat16,
+        wp.float32,
+        wp.float64,
+    )
+    for dtype in scalar_types:
+        with test.subTest(dtype=dtype):
+            a = wp.zeros((4, 6), dtype=dtype, device=device)
+            check(a)
+            check(a[::2, 1:])
+            if device.is_cpu and wp.is_cuda_available():
+                check(wp.zeros((4, 6), dtype=dtype, device=device, pinned=True))
+
+
+def test_dlpack_managed_import(test, device):
+    """Verify that a CUDA managed tensor is imported on its CUDA device."""
+    values = np.arange(16, dtype=np.float32)
+    source = wp.array(values, device=device)
+    capsule, _keep = _make_dlpack_capsule(
+        source, (4, 4), device_type=DLDeviceType.kDLCUDAManaged, device_id=device.ordinal
+    )
+
+    a = wp.from_dlpack(capsule)
+
+    test.assertEqual(a.device, device)
+    test.assertEqual(a.ptr, source.ptr)
+    test.assertEqual(a.shape, (4, 4))
+    test.assertEqual(a.strides, (16, 4))
+    test.assertFalse(a.pinned)
+    assert_np_equal(a.numpy(), values.reshape(4, 4))
 
 
 def test_dlpack_warp_to_torch(test, device):
@@ -723,6 +862,182 @@ class TestDLPack(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "Expected a valid DLPack capsule, got object"):
             wp.from_dlpack(InvalidDLPackSource())
 
+    def test_dlpack_pinned_import(self):
+        """Verify that pinned memory imports from a producer that accepts only ``stream=None``, as DLPack requires."""
+        if not wp.is_cuda_available():
+            self.skipTest("Pinned memory needs CUDA")
+
+        values = np.arange(10, dtype=np.float32)
+        a1 = wp.array(data=values, device="cpu", pinned=True)
+
+        class PinnedSource:
+            # Like PyTorch 2.9 or later, which follows the DLPack spec and rejects a stream for pinned tensors.
+            def __dlpack_device__(self):
+                return (DLDeviceType.kDLCUDAHost, 0)
+
+            def __dlpack__(self, stream=None):
+                if stream is not None:
+                    raise ValueError(f"Expected stream=None for pinned memory, got {stream!r}")
+                return wp.to_dlpack(a1)
+
+        a2 = wp.from_dlpack(PinnedSource())
+
+        self.assertEqual(a2.ptr, a1.ptr)
+        self.assertEqual(a2.device, a1.device)
+        self.assertTrue(a2.pinned)
+        assert_np_equal(a2.numpy(), values)
+
+    def test_dlpack_import_edge_cases(self):
+        """Verify imports of tensors with two lanes or null data, and the errors for tensors that Warp cannot import."""
+        wp.init()
+        memory = np.arange(16, dtype=np.float32)
+
+        def import_capsule(*args, **kwargs):
+            capsule, keep = _make_dlpack_capsule(memory, *args, **kwargs)
+            return wp.from_dlpack(capsule), keep
+
+        # two lanes become an inner dimension
+        a, _keep = import_capsule((8,), lanes=2)
+        self.assertEqual(a.dtype, wp.float32)
+        self.assertEqual(a.shape, (8, 2))
+        self.assertEqual(a.ptr, memory.ctypes.data)
+
+        # a null data pointer with no elements
+        a, _keep = import_capsule((3, 0), data=False)
+        self.assertIsNone(a.ptr)
+        self.assertEqual(a.shape, (3, 0))
+
+        # a null data pointer stays null whatever the byte offset
+        a, _keep = import_capsule((3, 0), data=False, byte_offset=8)
+        self.assertIsNone(a.ptr)
+        self.assertEqual(a.shape, (3, 0))
+
+        with self.assertRaisesRegex(RuntimeError, "the maximum number of dimensions is 4"):
+            import_capsule((1, 1, 1, 1, 16))
+        with self.assertRaisesRegex(ValueError, "Array shapes must be non-negative, got -2 in dimension 1"):
+            import_capsule((2, -2))
+        with self.assertRaisesRegex(ValueError, "must not exceed the maximum representable value"):
+            import_capsule((2, 2**31))
+        with self.assertRaisesRegex(RuntimeError, "Unknown device type from DLPack: 4"):
+            import_capsule((16,), device_type=DLDeviceType.kDLOpenCL)
+        with self.assertRaisesRegex(RuntimeError, "Warp does not support complex types"):
+            import_capsule((8,), code=DLDataTypeCode.kDLComplex, bits=64)
+        with self.assertRaisesRegex(RuntimeError, r"Unknown DLPack datatype \(2, 8\)"):
+            import_capsule((16,), bits=8)
+
+    def test_dlpack_import_calls_deleter_once(self):
+        """Verify that Warp calls the deleter of an imported tensor once, after the array and its views are gone."""
+        wp.init()
+        calls = []
+        deleter = _DLPackDeleter(calls.append)
+        capsule, keep = _make_dlpack_capsule(np.arange(16, dtype=np.float32), (16,), deleter=deleter)
+        managed_address = ctypes.addressof(keep[0])
+
+        a = wp.from_dlpack(capsule)
+        self.assertTrue(wp._src.dlpack.PyCapsule_IsValid(capsule, b"used_dltensor"))
+        self.assertEqual(calls, [])
+
+        view = a[1:]
+        del a
+        gc.collect()
+        self.assertEqual(calls, [])
+
+        del view
+        gc.collect()
+        self.assertEqual(calls, [managed_address])
+
+        del capsule
+        gc.collect()
+        self.assertEqual(calls, [managed_address])
+
+    def test_dlpack_import_without_deleter(self):
+        """Verify that a tensor whose producer sets no deleter is imported and released without error."""
+        wp.init()
+        values = np.arange(16, dtype=np.float32)
+        capsule, _keep = _make_dlpack_capsule(values, (16,))
+        unraisable = []
+
+        with mock.patch.object(sys, "unraisablehook", unraisable.append):
+            a = wp.from_dlpack(capsule)
+            assert_np_equal(a.numpy(), values)
+            del a
+            gc.collect()
+
+        self.assertEqual(unraisable, [])
+
+    def test_dlpack_import_keeps_source_alive(self):
+        """Verify that an imported NumPy array stays referenced until the array and its views are gone."""
+        wp.init()
+        source = np.arange(16, dtype=np.float32)
+        gc.collect()
+        baseline = sys.getrefcount(source)
+
+        a = wp.from_dlpack(source)
+        self.assertGreater(sys.getrefcount(source), baseline)
+
+        view = a[1:]
+        del a
+        gc.collect()
+        self.assertGreater(sys.getrefcount(source), baseline)
+
+        del view
+        gc.collect()
+        self.assertEqual(sys.getrefcount(source), baseline)
+
+    def test_dlpack_failed_import_keeps_capsule(self):
+        """Verify that a tensor that cannot be imported stays owned by its capsule."""
+        wp.init()
+        calls = []
+        deleter = _DLPackDeleter(calls.append)
+        capsule, _keep = _make_dlpack_capsule(
+            np.arange(16, dtype=np.float32), (8,), code=DLDataTypeCode.kDLComplex, bits=64, deleter=deleter
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Warp does not support complex types"):
+            wp.from_dlpack(capsule)
+        gc.collect()
+
+        self.assertTrue(wp._src.dlpack.PyCapsule_IsValid(capsule, b"dltensor"))
+        self.assertEqual(calls, [])
+
+    def test_dlpack_reused_capsule_raises(self):
+        """Verify that a capsule can be imported only once."""
+        capsule = wp.to_dlpack(wp.zeros(16, dtype=wp.float32, device="cpu"))
+        a = wp.from_dlpack(capsule)
+        self.assertEqual(a.shape, (16,))
+
+        with self.assertRaisesRegex(TypeError, "Expected a valid DLPack capsule, got PyCapsule"):
+            wp.from_dlpack(capsule)
+
+    def test_dlpack_import_without_runtime_raises(self):
+        """Verify that an import before ``wp.init()`` raises a clear error and leaves the capsule unused."""
+        script = (
+            "import ctypes\n"
+            "import numpy as np\n"
+            "import warp as wp\n"
+            "capsule = np.arange(16, dtype=np.float32).__dlpack__()\n"
+            "try:\n"
+            "    wp.from_dlpack(capsule)\n"
+            "except RuntimeError as error:\n"
+            "    print(error)\n"
+            "is_valid = ctypes.pythonapi.PyCapsule_IsValid\n"
+            "is_valid.argtypes = (ctypes.py_object, ctypes.c_char_p)\n"
+            "print(is_valid(capsule, b'dltensor'))\n"
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", script], check=False, capture_output=True, text=True, timeout=120
+        )
+
+        self.assertEqual(result.returncode, 0, msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "DLPack device conversion requires an initialized Warp runtime, got runtime=None. Call wp.init() first",
+                "1",
+            ],
+        )
+
 
 devices = get_test_devices()
 
@@ -737,6 +1052,16 @@ add_function_test(
 )
 add_function_test(TestDLPack, "test_dlpack_dtypes_and_shapes", test_dlpack_dtypes_and_shapes, devices=devices)
 add_function_test(TestDLPack, "test_dlpack_stream_arg", test_dlpack_stream_arg, devices=devices)
+add_function_test(TestDLPack, "test_dlpack_import_layouts", test_dlpack_import_layouts, devices=devices)
+add_function_test(
+    TestDLPack, "test_dlpack_import_matches_constructor", test_dlpack_import_matches_constructor, devices=devices
+)
+add_function_test(
+    TestDLPack,
+    "test_dlpack_managed_import",
+    test_dlpack_managed_import,
+    devices=get_cuda_test_devices(),
+)
 
 # bfloat16 tests require arch >= 80
 bf16_devices = [d for d in devices if d.is_cpu or (d.is_cuda and d.arch >= 80)]
