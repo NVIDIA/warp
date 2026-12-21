@@ -1971,10 +1971,11 @@ CPU graph capture currently supports:
   :meth:`Tape.backward() <warp.Tape.backward>`).
 - Reusable launches created with ``wp.launch(..., record_cmd=True)`` when they
   are replayed with :meth:`Launch.launch() <warp.Launch.launch>`.
-- Memory copies (:func:`wp.copy() <warp.copy>`), and :meth:`array.zero_() <warp.array.zero_>`
-  and :meth:`array.fill_() <warp.array.fill_>` on contiguous arrays, strided views, and
-  :class:`wp.indexedarray <warp.indexedarray>`. Indexed fills read the index arrays on each
-  replay.
+- Memory copies between CPU arrays (:func:`wp.copy() <warp.copy>`),
+  :meth:`array.zero_() <warp.array.zero_>`, and :meth:`array.fill_() <warp.array.fill_>` on
+  contiguous arrays, strided views, and :class:`wp.indexedarray <warp.indexedarray>`. Indexed
+  copies and fills read the index arrays on each replay. Strided and indexed copies are
+  live-only (see the limitations below).
 - Host library helpers including
   :func:`wp.utils.array_sum() <warp.utils.array_sum>`,
   :func:`wp.utils.array_inner() <warp.utils.array_inner>`,
@@ -2042,11 +2043,24 @@ Important CPU graph behavior and current limitations:
   ``run_count`` array during CPU graph capture; the host-return form (``run_count=None``)
   raises :exc:`NotImplementedError`, because its capture-time host integer cannot
   represent the replay-time result.
-- Non-contiguous :func:`wp.copy() <warp.copy>`, and :meth:`array.fill_() <warp.array.fill_>`
-  or :meth:`array.zero_() <warp.array.zero_>` on arrays with negative strides or on
-  ``wp.fabricarray`` / ``wp.indexedfabricarray``, raise :exc:`NotImplementedError` inside a CPU
-  :class:`ScopedCapture`. So do strided and indexed fills with a value that holds an array, a
-  non-zero ``wp.handle``, or a texture, directly or in a struct field.
+- :func:`wp.copy() <warp.copy>` between strided or indexed CPU arrays, including
+  :meth:`array.assign() <warp.array.assign>`, is recorded for live replay, which reads the index
+  arrays' current contents. These copies cannot be saved yet, so they raise
+  :exc:`NotImplementedError` in a capture with ``apic=True``. Inside any CPU
+  :class:`ScopedCapture`, copies of arrays with negative strides, copies through non-contiguous
+  index arrays, copies to or from ``wp.fabricarray`` / ``wp.indexedfabricarray``, and copies
+  between a non-contiguous CPU array and an array on another device raise
+  :exc:`NotImplementedError`. So do ``numpy()`` and
+  ``list()`` (and so ``str()``) on a non-empty CPU ``wp.indexedarray``, because the capture does
+  not run the copy that gathers its elements.
+- A CPU graph capture does not record a :func:`wp.copy() <warp.copy>` between a contiguous CPU
+  array and an array on another device: the copy runs once during the capture, and replays
+  skip it.
+- :meth:`array.fill_() <warp.array.fill_>` or :meth:`array.zero_() <warp.array.zero_>` on arrays
+  with negative strides or on ``wp.fabricarray`` / ``wp.indexedfabricarray`` raise
+  :exc:`NotImplementedError` inside a CPU :class:`ScopedCapture`. So do strided and indexed fills
+  with a value that holds an array, a non-zero ``wp.handle``, or a texture, directly or in a
+  struct field.
 - Building a :class:`wp.Mesh <warp.Mesh>` or :class:`wp.Bvh <warp.Bvh>`, and allocating a
   volume without rebuild capacity with :meth:`Volume.allocate_by_tiles() <warp.Volume.allocate_by_tiles>` or
   :meth:`Volume.allocate_by_voxels() <warp.Volume.allocate_by_voxels>`, raise :exc:`NotImplementedError`
@@ -2628,6 +2642,10 @@ Current limitations of API Capture:
   Pre-reserving is optional for CPU replay but avoids allocation on the first
   launch. If used, call ``HashGrid.reserve()`` before capture; reserve calls
   inside CPU capture are rejected.
+- Copies between strided or indexed CPU arrays (:func:`wp.copy() <warp.copy>` and
+  :meth:`array.assign() <warp.array.assign>`) are supported by live CPU graphs captured with
+  ``apic=False``. Saveable captures cannot save them yet, so these copies raise
+  :class:`NotImplementedError` in CPU captures with ``apic=True``.
 - A CUBIN companion is specific to its compiled CUDA architecture, and PTX is
   not an unconditional cross-architecture guarantee. CUDA APIC loading can
   recover by compiling generated source packaged with

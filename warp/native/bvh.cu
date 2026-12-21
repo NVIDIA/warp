@@ -216,15 +216,17 @@ __global__ void compute_morton_codes(
     }
 }
 
-// compute a distance metric between adjacent keys; larger across groups
-// Using raw XOR magnitude preserves the original builder's assumptions
+// Common prefix length of adjacent sort keys, in bits (larger means more similar; smaller across groups).
+// Equal keys, i.e. primitives whose centroids fall into the same Morton cell, are told apart by their position in
+// the sorted order, as in Karras 2012, section 4: a run of equal keys then forms a balanced subtree instead of a
+// chain that is one primitive deep per primitive.
 __global__ void compute_key_deltas(const uint64_t* __restrict__ keys, int* __restrict__ deltas, int n)
 {
     const int index = blockDim.x * blockIdx.x + threadIdx.x;
 
     if (index < n) {
         const uint64_t diff = keys[index] ^ keys[index + 1];
-        deltas[index] = (diff == 0) ? 64 : __clzll(diff);
+        deltas[index] = (diff == 0) ? 64 + __clz(index ^ (index + 1)) : __clzll(diff);
     }
 }
 
@@ -267,7 +269,6 @@ __global__ void build_hierarchy(
     const int* __restrict__ deltas,
     const uint64_t* __restrict__ keys,
     int* __restrict__ num_children,
-    const int* __restrict__ primitive_indices,
     volatile int* __restrict__ range_lefts,
     volatile int* __restrict__ range_rights,
     volatile int* __restrict__ parents,
@@ -298,7 +299,7 @@ __global__ void build_hierarchy(
 
             // group away selection of parent. We need to make sure that:
             // 1) If node spans a single group and exactly one neighbor keeps us in-group, choose that side
-            // 2) Otherwise, use the original delta rule with parity tie-break to avoid ladders
+            // 2) Otherwise, use the delta rule: merge towards the neighbor with the longer common prefix
             // This is important to make sure that our tree does not mix groups until a single group root is formed.
             bool parent_right = false;
             if (left == 0) {
@@ -324,15 +325,11 @@ __global__ void build_hierarchy(
                 }
 
                 if (!decided) {
-                    // prefer side with greater common prefix
-                    if (right != n - 1 && deltas[right] >= deltas[left - 1]) {
-                        if (deltas[right] == deltas[left - 1])
-                            parent_right = (primitive_indices[left - 1] % 2) ^ (primitive_indices[right] % 2);
-                        else
-                            parent_right = true;
-                    } else {
-                        parent_right = false;
-                    }
+                    // prefer the side with the longer common prefix. The two deltas are never equal: the sort keys
+                    // are unique once equal Morton codes are told apart by position (see compute_key_deltas), and in
+                    // a sorted sequence of unique keys the neighbors on both sides of a node cannot share the same
+                    // prefix length with it.
+                    parent_right = (right != n - 1) && (deltas[right] > deltas[left - 1]);
                 }
             }
 
@@ -611,8 +608,8 @@ bool LinearBVHBuilderGPU::build(
     // build the tree and internal node bounds
     wp_launch_device(
         WP_CURRENT_CONTEXT, build_hierarchy, num_items,
-        (num_items, bvh.root, deltas, keys, num_children, bvh.primitive_indices, range_lefts, range_rights,
-         bvh.node_parents, bvh.node_lowers, bvh.node_uppers)
+        (num_items, bvh.root, deltas, keys, num_children, range_lefts, range_rights, bvh.node_parents, bvh.node_lowers,
+         bvh.node_uppers)
     );
     wp_launch_device(
         WP_CURRENT_CONTEXT, mark_packed_leaf_nodes, bvh.max_nodes,

@@ -8769,6 +8769,7 @@ class Runtime:
                 ctypes.c_void_p,
                 ctypes.c_void_p,
                 ctypes.c_void_p,
+                ctypes.c_void_p,
                 ctypes.c_int,
             ]
             self.core.wp_cuda_graph_update_memcpy_batch.restype = ctypes.c_bool
@@ -15786,6 +15787,61 @@ def _copy_caller_location() -> tuple[str, int] | tuple[None, None]:
     return frame.f_code.co_filename, frame.f_lineno
 
 
+def _apic_track_host_copy(apic_capture: APICapture, dest: warp.array, src: warp.array) -> None:
+    """Register the operands of a copy between non-contiguous CPU arrays with a CPU graph capture.
+
+    The capture records the copy as one operation that addresses the underlying array and
+    the index arrays of each operand through the capture's memory regions, which keep them
+    alive for replay. Operands that recording doesn't support yet raise before anything is
+    registered.
+
+    Args:
+        apic_capture: The CPU graph capture that records the copy.
+        dest: The destination, a contiguous or strided :class:`warp.array` or a :class:`warp.indexedarray`.
+        src: The source, a contiguous or strided :class:`warp.array` or a :class:`warp.indexedarray`. At
+            least one of the two operands is strided or indexed.
+
+    Raises:
+        NotImplementedError: If an operand is a Fabric array, has a negative stride, or has a
+            non-contiguous index array, or if the capture is saveable (``apic=True``).
+    """
+    for arr in (dest, src):
+        if isinstance(arr, (warp.fabricarray, warp.indexedfabricarray)):
+            raise NotImplementedError(
+                "CPU graph capture does not yet support wp.copy() to or from wp.fabricarray or "
+                "wp.indexedfabricarray; copy the underlying contiguous arrays first or move the copy outside "
+                "the capture."
+            )
+    operands = [(arr.data, arr.indices) if isinstance(arr, warp.indexedarray) else (arr, ()) for arr in (dest, src)]
+    if any(stride < 0 for data, _ in operands for stride in data.strides):
+        raise NotImplementedError(
+            "CPU graph capture does not yet support wp.copy() between non-contiguous arrays with negative "
+            "strides; move the copy outside the capture."
+        )
+    # Saving the record is not supported yet, and saving would snapshot the operands' regions, which
+    # can reach past a strided view's memory.
+    if apic_capture.apic_savable:
+        raise NotImplementedError(
+            "Saveable CPU graph capture (apic=True) does not yet support wp.copy() between non-contiguous "
+            "arrays; use apic=False for a live-only graph or move the copy outside the capture."
+        )
+    # The record keeps only a region and an offset per index array, and copies read an index array as
+    # adjacent int32 values, eagerly too, so a non-contiguous index array would select the wrong elements.
+    # Saveable captures raise first, as a contiguous index array wouldn't make the copy saveable.
+    if any(
+        index_array is not None and not index_array.is_contiguous for _, indices in operands for index_array in indices
+    ):
+        raise NotImplementedError(
+            "CPU graph capture does not yet support wp.copy() through a non-contiguous index array, such as a "
+            "stepped or reversed view. Copies read index arrays as adjacent int32 values, so use a contiguous "
+            "index array, for example indices.contiguous()."
+        )
+    for data, indices in operands:
+        apic_capture.track_array(data)
+        for index_array in indices:
+            apic_capture.track_array(index_array)
+
+
 @warp_function
 def copy(
     dest: warp.array,
@@ -15886,6 +15942,17 @@ def copy(
             "(CUDA save/load has no host-destination region model yet); move the readback "
             "outside the captured region."
         )
+
+    # A CPU graph capture records copies between CPU arrays only. A copy between a
+    # non-contiguous CPU array and another device's array would need a staging copy
+    # of the CPU array that the capture records instead of running it.
+    if src.device != dest.device:
+        for arr in (src, dest):
+            if arr.device.is_cpu and not arr.is_contiguous and _get_apic_capture_for_device(arr.device) is not None:
+                raise NotImplementedError(
+                    "CPU graph capture does not yet support wp.copy() between a non-contiguous CPU array and an "
+                    "array on another device; move the copy outside the capture."
+                )
 
     # Copying between different devices requires contiguous arrays.  If the arrays
     # are not contiguous, we must use temporary staging buffers for the transfer.
@@ -16062,10 +16129,10 @@ def copy(
         if dest.device.is_cuda:
             # The non-contiguous device copy path (wp_array_copy_device) launches copy
             # kernels but does not record into the APIC byte stream yet, so a saved graph
-            # would silently drop it. Surface the limitation now (mirrors the CPU guard
-            # below) instead of producing wrong output at replay. The copy runs on the
-            # destination's current stream, which first waits on ``stream`` when they
-            # differ, so it lands in the capture if either stream is part of it.
+            # would silently drop it. Surface the limitation now instead of producing
+            # wrong output at replay. The copy runs on the destination's current stream,
+            # which first waits on ``stream`` when they differ, so it lands in the capture
+            # if either stream is part of it.
             if _get_apic_capture_for_device(dest.device, stream) is not None or (
                 stream != dest.device.stream and _get_apic_capture_for_device(dest.device) is not None
             ):
@@ -16087,16 +16154,11 @@ def copy(
                 )
                 stream.wait_stream(dest.device.stream)
         else:
-            # The non-contiguous host copy path (wp_array_copy_host) does not
-            # record into the APIC byte stream yet, so it would silently
-            # execute once at capture time and never replay. Surface the
-            # limitation now instead of producing wrong output at replay.
-            if _get_apic_capture_for_device(dest.device) is not None:
-                raise NotImplementedError(
-                    "APIC capture does not yet support wp.copy() between non-contiguous CPU arrays "
-                    "(strided / indexed / fabric); copy the underlying contiguous arrays first or "
-                    "move the copy outside the capture."
-                )
+            # During a CPU graph capture, the native copy records an array-copy operation
+            # instead of copying.
+            apic_capture = _get_apic_capture_for_device(dest.device)
+            if apic_capture is not None:
+                _apic_track_host_copy(apic_capture, dest_nc, src_nc)
             result = runtime.core.wp_array_copy_host(dst_ptr, src_ptr, dst_type, src_type, src_elem_size)
 
         if not result:

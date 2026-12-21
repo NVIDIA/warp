@@ -764,6 +764,21 @@ WP_API bool wp_array_copy_host(void* dst, void* src, int dst_type, int src_type,
     if (!src || !dst)
         return false;
 
+    // During capture, record only -- don't execute (matches CUDA graph semantics).
+    // Python rejects the operands that recording doesn't support yet before calling here.
+    // The operands resolve without a snapshot: graphs that hold this record cannot
+    // be saved, and a strided view's region can extend past its last element.
+    if (APICState* state = wp_apic_get_recording_state()) {
+        if (elem_size <= 0
+            || !apic_record_array_copy(
+                state, /*live=*/true, dst, dst_type, src, src_type, static_cast<uint32_t>(elem_size)
+            )) {
+            wp::set_error_string("cannot record this copy during CPU graph capture");
+            return false;
+        }
+        return true;
+    }
+
     const void* src_data = NULL;
     void* dst_data = NULL;
     int src_ndim = 0;
@@ -1255,7 +1270,7 @@ WP_API bool wp_cuda_graph_update_memcpy(void* graph_exec, void* node, void* dst,
     return false;
 }
 WP_API bool wp_cuda_graph_update_memcpy_batch(
-    void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
+    void* context, void* graph_exec, void** nodes, void** dsts, void** srcs, size_t* sizes, int* kinds, int count
 )
 {
     return false;

@@ -135,6 +135,13 @@ def apic_mathdx_matmul_kernel(a: wp.array2d[float], b: wp.array2d[float], c: wp.
     wp.tile_store(c, wp.tile_matmul(tile_a, tile_b))
 
 
+@wp.struct
+class PtrFieldStruct:
+    """A struct whose field shares its name with :attr:`warp.array.ptr`."""
+
+    ptr: wp.float32
+
+
 class TestApic(unittest.TestCase):
     def test_capture_load_initializes_warp(self):
         """Call wp.capture_load() in a fresh process before Warp is initialized."""
@@ -977,6 +984,86 @@ class TestApic(unittest.TestCase):
                 finally:
                     wp_context.runtime.core.wp_apic_destroy_state(state)
 
+    def test_saveable_capture_rejects_noncontiguous_copy(self):
+        """Reject a strided or indexed copy in a saveable CPU capture, at the top level or in a branch.
+
+        Saving such a copy is not yet supported, so the copy raises before anything is recorded, and the
+        capture stays usable: an operation recorded after the rejection replays and saves. A gather through a
+        stepped index array gets this error rather than the one for non-contiguous index arrays, whose advice
+        wouldn't make the copy saveable.
+        """
+        device = wp.get_device("cpu")
+        src = wp.zeros((4, 4), dtype=wp.float32, device=device)
+        dst = wp.zeros(4, dtype=wp.float32, device=device)
+        condition = wp.array([1], dtype=wp.int32, device=device)
+        indices = wp.array(np.arange(8, dtype=np.int32), device=device)
+        sources = {"strided": src[:, 0], "stepped_index": src.flatten()[indices[::2]]}
+
+        for (name, source), nested in itertools.product(sources.items(), (False, True)):
+            with self.subTest(source=name, nested=nested), tempfile.TemporaryDirectory() as tmpdir:
+                dst.zero_()
+                with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+                    with self.assertRaisesRegex(
+                        NotImplementedError, r"\(apic=True\) does not yet support wp\.copy\(\) between non-contiguous"
+                    ):
+                        if nested:
+                            wp.capture_if(condition, on_true=partial(dst.assign, source))
+                        else:
+                            dst.assign(source)
+                    dst.fill_(1.0)
+
+                # The capture records the fill rather than running it.
+                np.testing.assert_array_equal(dst.numpy(), np.zeros(4, dtype=np.float32))
+                wp.capture_launch(capture.graph)
+                np.testing.assert_array_equal(dst.numpy(), np.ones(4, dtype=np.float32))
+                path = os.path.join(tmpdir, "fill.wrp")
+                wp.capture_save(capture.graph, path)
+                self.assertTrue(os.path.exists(path))
+
+    def test_native_save_rejects_noncontiguous_copy(self):
+        """Reject saving a live CPU graph that records a copy from a strided view, at the top level or in a branch.
+
+        Saveable captures raise before they record such a copy, so this saves live captures through the native
+        entry point, which must refuse a stream that holds the record. A launch first checks that each capture
+        records the copy where the test puts it.
+        """
+        device = wp.get_device("cpu")
+        src = wp.array(np.arange(1, 17, dtype=np.float32).reshape(4, 4), device=device)
+        dst = wp.zeros(4, dtype=wp.float32, device=device)
+        # The capture records the branch bodies whatever the condition holds; at launch, 0 skips them.
+        condition = wp.array([0], dtype=wp.int32, device=device)
+
+        for scope in ("top", "capture_if", "capture_while"):
+            with self.subTest(scope=scope), tempfile.TemporaryDirectory() as tmpdir:
+                with wp.ScopedCapture(device=device, apic=False, force_module_load=False) as capture:
+                    if scope == "capture_if":
+                        wp.capture_if(condition, on_true=partial(dst.assign, src[:, 0]))
+                    elif scope == "capture_while":
+                        wp.capture_while(condition, while_body=partial(dst.assign, src[:, 0]))
+                    else:
+                        dst.assign(src[:, 0])
+
+                dst.zero_()
+                wp.capture_launch(capture.graph)
+                expected = [1.0, 5.0, 9.0, 13.0] if scope == "top" else [0.0, 0.0, 0.0, 0.0]
+                np.testing.assert_array_equal(dst.numpy(), expected)
+
+                path = os.path.join(tmpdir, "copy.wrp")
+                saved_error_output_enabled = wp_context.runtime.core.wp_is_error_output_enabled()
+                try:
+                    wp_context.runtime.core.wp_set_error_output_enabled(False)
+                    result = wp_context.runtime.core.wp_apic_state_save(
+                        capture.graph.apic_state, path.encode("utf-8"), 0, None
+                    )
+                finally:
+                    wp_context.runtime.core.wp_set_error_output_enabled(saved_error_output_enabled)
+                self.assertFalse(result)
+                self.assertIn(
+                    "records wp.copy() between non-contiguous arrays is not yet supported",
+                    wp_context.runtime.get_error_string(),
+                )
+                self.assertFalse(os.path.exists(path))
+
     def test_capture_launch_rejects_bsr_compress_out_of_range_rows(self):
         """Reject replaying a compression whose current rows reach past the recorded block storage."""
         device = wp.get_device("cpu")
@@ -1248,6 +1335,29 @@ class TestApic(unittest.TestCase):
                     wp.capture_launch(loaded)
             finally:
                 wp_context.runtime.core.wp_set_error_output_enabled(saved_error_output_enabled)
+
+    def test_capture_tracks_record_array_with_ptr_field(self):
+        """Capture copies from a NumPy record array whose ``ptr`` field makes it look like a Warp array.
+
+        Here ``wp.array()`` converts the record array during the capture, and another array wraps it.
+        Each references the record array, which a capture must not mistake for the allocation that
+        holds the array's elements.
+        """
+        device = wp.get_device("cpu")
+        data = np.zeros(4, dtype=PtrFieldStruct.numpy_dtype())
+        data["ptr"] = [1.0, 2.0, 3.0, 4.0]
+        records = data.view(np.recarray)
+        self.assertTrue(hasattr(records, "ptr"))
+        wrapped = wp.array(records, dtype=PtrFieldStruct, device=device, copy=False)
+        wrapped_copy = wp.zeros(4, dtype=PtrFieldStruct, device=device)
+
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            converted = wp.array(records, dtype=PtrFieldStruct, device=device)
+            wp.copy(wrapped_copy, wrapped)
+
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(converted.numpy()["ptr"], [1.0, 2.0, 3.0, 4.0])
+        np.testing.assert_array_equal(wrapped_copy.numpy()["ptr"], [1.0, 2.0, 3.0, 4.0])
 
 
 def _mock_apic_cuda_export_module(directory, module_name, filename, source_data=b"// generated CUDA source\n"):
@@ -7220,14 +7330,15 @@ def test_save_load_padded_bsr_transpose_too_small(test, device):
 def test_apic_cpu_op_not_rejected_under_cuda_capture(test, device):
     """Allow unrelated CPU operations during CUDA APIC capture.
 
-    Device-scoping: the CPU-only ``NotImplementedError`` guards for
-    non-contiguous ``fill_()`` / ``wp.copy()`` are scoped to a CPU APIC capture
-    via ``apic_capture.device == array.device``. ``runtime._apic_capture`` is
+    Device-scoping: the CPU-only capture handling of non-contiguous ``fill_()`` /
+    ``wp.copy()``, which records them or raises ``NotImplementedError``, is scoped
+    to a CPU APIC capture via ``apic_capture.device == array.device``. ``runtime._apic_capture`` is
     global, so a CUDA APIC capture active on ``device`` must not falsely reject
     an unrelated CPU op."""
     base = wp.zeros(8, dtype=wp.float32, device="cpu")
     indices = wp.array([0, 2, 4, 6], dtype=wp.int32, device="cpu")
     cpu_indexed = wp.indexedarray1d(base, [indices])
+    cpu_copy = wp.zeros(4, dtype=wp.float32, device="cpu")
     cuda_arr = wp.zeros(4, dtype=wp.float32, device=device)
 
     wp.load_module(device=device)
@@ -7236,9 +7347,11 @@ def test_apic_cpu_op_not_rejected_under_cuda_capture(test, device):
         # Before the device-scoping fix this raised NotImplementedError because
         # the active CUDA capture also set runtime._apic_capture.
         cpu_indexed.fill_(1.0)
+        wp.copy(cpu_copy, cpu_indexed)
 
     wp.synchronize_device(device)
     np.testing.assert_array_equal(base.numpy()[[0, 2, 4, 6]], np.ones(4, dtype=np.float32))
+    np.testing.assert_array_equal(cpu_copy.numpy(), np.ones(4, dtype=np.float32))
 
 
 def test_apic_cpu_ops_scoped_to_capture_device(test, device):

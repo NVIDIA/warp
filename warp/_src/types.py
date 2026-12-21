@@ -4783,6 +4783,9 @@ class array(Array[DType, NDim]):
                     device="cpu",
                     copy=False,
                 )
+                # The converted data owns the source's storage: a CPU graph that records
+                # the copy must keep it alive, rather than replay from freed memory.
+                src._ref = arr
                 warp.copy(self, src)
 
     def _init_from_ptr(self, ptr, dtype, shape, strides, capacity, device, pinned, deleter):
@@ -6185,15 +6188,30 @@ class noncontiguous_array_base(Array[DType, NDim]):
 
     # return a contiguous numpy copy
     def numpy(self):
+        self._reject_host_read_during_cpu_capture("numpy()")
         # use the CUDA default stream for synchronous behaviour with other streams
         with warp.ScopedStream(self.device.null_stream):
             return self.contiguous().numpy()
 
     # returns a flattened list of items in the array as a Python list
     def list(self):
+        self._reject_host_read_during_cpu_capture("list()")
         # use the CUDA default stream for synchronous behaviour with other streams
         with warp.ScopedStream(self.device.null_stream):
             return self.contiguous().list()
+
+    def _reject_host_read_during_cpu_capture(self, op_name: str) -> None:
+        """Raise :exc:`NotImplementedError` for a host read of this array during a CPU graph capture.
+
+        A host read of a non-contiguous array reads a contiguous copy of it. A CPU graph capture records that
+        copy instead of running it, or rejects it, so the read cannot return the array's contents. Empty
+        arrays need no copy.
+        """
+        if self.size and self.device.is_cpu and warp._src.context._get_apic_capture_for_device(self.device) is not None:
+            raise NotImplementedError(
+                f"{op_name} of a wp.{type(self).__name__} is not supported during CPU graph capture, because the "
+                "capture does not run the copy that gathers its elements; read the array outside the capture."
+            )
 
     # equivalent to wrapping src data in an array and copying to self
     def assign(self, src):
