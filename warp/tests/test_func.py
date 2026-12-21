@@ -15,6 +15,7 @@ from typing import Any, get_overloads
 import numpy as np
 
 import warp as wp
+from warp._src.codegen import get_default_arg_value
 from warp.sparse import bsr_row_index
 from warp.tests.unittest_utils import *
 
@@ -222,6 +223,18 @@ def user_func_with_none_default_generic_kernel():
 
 def test_user_func_with_none_default_generic(test, device):
     wp.launch(user_func_with_none_default_generic_kernel, dim=1, device=device)
+
+
+@wp.func
+def user_func_fixedarray_none_default(x: float, a: wp.fixedarray(dtype=float, shape=4) = None) -> float:
+    return x
+
+
+def test_user_func_fixedarray_none_default(test, device):
+    # fixedarray cannot represent None: an omitted default must be rejected, not
+    # bound to uninitialized storage.
+    with test.assertRaisesRegex(TypeError, "cannot represent None"):
+        get_default_arg_value(user_func_fixedarray_none_default, "a", None)
 
     d = user_func_with_defaults(a=111)
     assert d == 345
@@ -971,6 +984,12 @@ add_function_test(
     TestFunc,
     func=test_user_func_with_none_default_generic,
     name="test_user_func_with_none_default_generic",
+    devices=devices,
+)
+add_function_test(
+    TestFunc,
+    func=test_user_func_fixedarray_none_default,
+    name="test_user_func_fixedarray_none_default",
     devices=devices,
 )
 add_kernel_test(

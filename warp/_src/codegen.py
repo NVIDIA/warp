@@ -1543,7 +1543,9 @@ def get_default_arg_value(func, name, value):
         declared = func.input_types.get(name)
         # An explicit ``None`` default keeps the declared parameter type. A type that
         # cannot represent ``None`` would bind an uninitialized value, so reject it.
-        if not warp._src.types.is_array(declared):
+        if not warp._src.types.is_array(declared) or warp._src.types.matches_array_class(
+            declared, warp._src.types.fixedarray
+        ):
             raise TypeError(
                 f"Unsupported None default for argument '{name}' of function '{func.key}': "
                 f"type {warp._src.types.type_repr(declared)} cannot represent None"
