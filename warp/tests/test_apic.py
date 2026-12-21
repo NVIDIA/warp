@@ -7829,13 +7829,13 @@ add_function_test(
     TestApic,
     "test_capture_with_mesh_refit_save_rejected",
     test_capture_with_mesh_refit_save_rejected,
-    devices=devices_with_cuda_graph_module_load,
+    devices=devices_with_graph_capture_allocation_and_cuda_graph_module_load,
 )
 add_function_test(
     TestApic,
     "test_capture_with_mesh_points_save_rejected",
     test_capture_with_mesh_points_save_rejected,
-    devices=devices_with_cuda_graph_module_load,
+    devices=devices_with_graph_capture_allocation_and_cuda_graph_module_load,
 )
 add_function_test(
     TestApic,
