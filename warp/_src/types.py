@@ -7358,7 +7358,13 @@ class Mesh:
         Args:
             points: Array of vertex positions of data type :class:`warp.vec3`.
             indices: Array of triangle indices of data type :class:`warp.int32`.
-              Should be a 1D array with shape ``(num_tris * 3)``.
+              Should be a 1D array with shape ``(num_tris * 3)``, otherwise a
+              :class:`RuntimeError` is raised. Each index must be
+              in ``[0, len(points))``. On the CPU, an out-of-range index raises a
+              :class:`RuntimeError`. On CUDA, indices are only checked when
+              ``warp.config.mode`` is ``"debug"`` and no graph capture is in
+              progress, in which case an out-of-range index raises a
+              :class:`RuntimeError` too.
             velocities: Optional array of vertex velocities of data type :class:`warp.vec3`.
             support_winding_number: If ``True``, the mesh will build additional
               data structures to support ``wp.mesh_query_point_sign_winding_number()`` queries.
@@ -7395,6 +7401,9 @@ class Mesh:
 
         if indices.ndim > 1:
             raise RuntimeError("Mesh indices should be a flattened 1d array of indices")
+
+        if indices.size % 3 != 0:
+            raise RuntimeError(f"Mesh indices length should be a multiple of 3, got {indices.size}")
 
         if groups is not None:
             if groups.dtype != int32 or not groups.is_contiguous:
@@ -7457,6 +7466,7 @@ class Mesh:
                 bvh_leaf_size,
             )
         else:
+            self._check_indices_device("create mesh")
             self.id = self.runtime.core.wp_mesh_create_device(
                 self.device.context,
                 points.__ctype__(),
@@ -7488,21 +7498,43 @@ class Mesh:
             # Suppress TypeError and AttributeError when callables become None during shutdown
             pass
 
+    def _check_indices_device(self, action):
+        """Raise on an out-of-range index on CUDA when ``warp.config.mode`` is ``"debug"``.
+
+        Reading the result back synchronizes the stream, so skip the check
+        during graph capture.
+        """
+        if warp.config.mode == "debug" and not self.device.is_capturing:
+            if not self.runtime.core.wp_mesh_check_indices_device(
+                self.device.context, self.indices.__ctype__(), len(self._points)
+            ):
+                raise RuntimeError(f"Failed to {action}: {self.runtime.get_error_string()}")
+
     def refit(self):
         """Refit the BVH to the current vertex positions and triangle indices.
 
         Call after modifying vertex positions or triangle indices in place. The
-        number of vertices and triangles must stay fixed.
+        number of vertices and triangles must stay fixed, and each index must stay
+        in ``[0, len(points))``. A refit that fails on an index can leave the mesh
+        partly refit, so fix the indices and refit again before querying it.
 
         Note:
             Under a CPU graph capture the refit is recorded and re-run on replay against the
             current ``points``. Such a graph is replay-only and cannot be serialized
             with :func:`warp.capture_save`.
+
+        Raises:
+            RuntimeError: On the CPU, if an index is out of range. Under a CPU
+                graph capture, :func:`warp.capture_launch` raises it instead. On
+                CUDA, indices are only checked when ``warp.config.mode`` is
+                ``"debug"`` and no graph capture is in progress.
         """
 
         if self.device.is_cpu:
-            self.runtime.core.wp_mesh_refit_host(self.id)
+            if not self.runtime.core.wp_mesh_refit_host(self.id):
+                raise RuntimeError(f"Failed to refit mesh: {self.runtime.get_error_string()}")
         else:
+            self._check_indices_device("refit mesh")
             if not self.runtime.core.wp_mesh_refit_device(self.id):
                 raise RuntimeError(f"Failed to refit mesh: {self.runtime.get_error_string()}")
             self.runtime.verify_cuda_device(self.device)
@@ -7590,10 +7622,13 @@ class Mesh:
 
         if self.device.is_cpu:
             self._retain_assigned_arrays(self._points, points_new)
-            self._points = points_new
-            self.runtime.core.wp_mesh_set_points_host(self.id, points_new.__ctype__())
+            succeeded = self.runtime.core.wp_mesh_set_points_host(self.id, points_new.__ctype__())
             self._release_unread_arrays()
+            if not succeeded:
+                raise RuntimeError(f"Failed to set mesh points: {self.runtime.get_error_string()}")
+            self._points = points_new
         else:
+            self._check_indices_device("set mesh points")
             if not self.runtime.core.wp_mesh_set_points_device(self.id, points_new.__ctype__()):
                 raise RuntimeError(f"Failed to set mesh points: {self.runtime.get_error_string()}")
             self._points = points_new

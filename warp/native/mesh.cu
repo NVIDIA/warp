@@ -35,6 +35,20 @@ __global__ void compute_triangle_bounds(int n, const vec3* points, const int* in
     }
 }
 
+// Debug-mode check that every triangle index addresses one of the mesh points.
+// Record the smallest position of an out-of-range index, so the host can read
+// it back and report the first one.
+__global__ void find_first_invalid_mesh_index(int n, const int* indices, int num_points, int* first_invalid)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (tid < n) {
+        const int index = indices[tid];
+        if (index < 0 || index >= num_points)
+            atomicMin(first_invalid, tid);
+    }
+}
+
 __global__ void compute_mesh_edge_lengths(int n, const vec3* points, const int* indices, float* edge_lengths)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -347,6 +361,48 @@ uint64_t wp_mesh_create_device(
     uint64_t mesh_id = (uint64_t)mesh_device;
     mesh_add_descriptor(mesh_id, mesh);
     return mesh_id;
+}
+
+int wp_mesh_check_indices_device(void* context, wp::array_t<int> indices, int num_points)
+{
+    int n = indices.shape[0];
+    if (n == 0)
+        return 1;
+
+    ContextGuard guard(context);
+
+    int* first_invalid_device = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int), "(native:mesh)");
+    if (!first_invalid_device)
+        return 0;
+    if (!wp_memcpy_h2d(WP_CURRENT_CONTEXT, first_invalid_device, &n, sizeof(int))) {
+        wp_free_device(WP_CURRENT_CONTEXT, first_invalid_device);
+        return 0;
+    }
+    wp_launch_device(
+        WP_CURRENT_CONTEXT, wp::find_first_invalid_mesh_index, n, (n, indices.data, num_points, first_invalid_device)
+    );
+
+    // CUDA doesn't promise that a copy to pageable host memory completes before
+    // it returns, so wait for the stream before reading each result.
+    void* stream = wp_cuda_stream_get_current();
+    int first_invalid = n;
+    const bool copied = wp_memcpy_d2h(WP_CURRENT_CONTEXT, &first_invalid, first_invalid_device, sizeof(int), stream)
+        && wp_cuda_stream_synchronize(stream);
+    wp_free_device(WP_CURRENT_CONTEXT, first_invalid_device);
+    if (!copied)
+        return 0;
+    if (first_invalid == n)
+        return 1;
+
+    int index = 0;
+    if (!wp_memcpy_d2h(WP_CURRENT_CONTEXT, &index, indices.data + first_invalid, sizeof(int), stream)
+        || !wp_cuda_stream_synchronize(stream))
+        return 0;
+
+    wp::set_error_string(
+        "Warp error: mesh triangle index %d at position %d is out of range [0, %d)", index, first_invalid, num_points
+    );
+    return 0;
 }
 
 void wp_mesh_destroy_device(uint64_t id)

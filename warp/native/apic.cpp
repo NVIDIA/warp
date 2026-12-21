@@ -3677,8 +3677,10 @@ static bool apic_cpu_replay_stream(
             const auto* rec = reinterpret_cast<const APICMeshUpdateRecord*>(ptr);
             // g_apic_state is null during replay, so this re-runs the real refit
             // against the replay-time points. Same entry point wp.Mesh.refit()
-            // dispatches to.
-            wp_mesh_refit_host(remap_handle(rec->mesh_id));
+            // dispatches to. A failure, such as an out-of-range index, has set
+            // the error string.
+            if (!wp_mesh_refit_host(remap_handle(rec->mesh_id)))
+                return false;
             break;
         }
 
@@ -3716,9 +3718,10 @@ static bool apic_cpu_replay_stream(
                 array.data = resolved[0];
                 array.grad = resolved[1];
             }
-            if (header->op_type == APIC_OP_MESH_SET_POINTS)
-                wp_mesh_set_points_host(remap_handle(rec->mesh_id), array);
-            else
+            if (header->op_type == APIC_OP_MESH_SET_POINTS) {
+                if (!wp_mesh_set_points_host(remap_handle(rec->mesh_id), array))
+                    return false;
+            } else
                 wp_mesh_set_velocities_host(remap_handle(rec->mesh_id), array);
             break;
         }

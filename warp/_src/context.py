@@ -7996,14 +7996,16 @@ class Runtime:
 
             self.core.wp_mesh_destroy_host.argtypes = [ctypes.c_uint64]
             self.core.wp_mesh_destroy_device.argtypes = [ctypes.c_uint64]
+            self.core.wp_mesh_check_indices_device.argtypes = [ctypes.c_void_p, warp._src.types.array_t, ctypes.c_int]
+            self.core.wp_mesh_check_indices_device.restype = ctypes.c_int
 
             self.core.wp_mesh_refit_host.argtypes = [ctypes.c_uint64]
-            self.core.wp_mesh_refit_host.restype = None
+            self.core.wp_mesh_refit_host.restype = ctypes.c_int
             self.core.wp_mesh_refit_device.argtypes = [ctypes.c_uint64]
             self.core.wp_mesh_refit_device.restype = ctypes.c_int
 
             self.core.wp_mesh_set_points_host.argtypes = [ctypes.c_uint64, warp._src.types.array_t]
-            self.core.wp_mesh_set_points_host.restype = None
+            self.core.wp_mesh_set_points_host.restype = ctypes.c_int
             self.core.wp_mesh_set_points_device.argtypes = [ctypes.c_uint64, warp._src.types.array_t]
             self.core.wp_mesh_set_points_device.restype = ctypes.c_int
 

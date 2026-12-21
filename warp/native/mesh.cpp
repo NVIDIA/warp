@@ -135,6 +135,38 @@ void bvh_refit_with_solid_angle_host(BVH& bvh, Mesh& mesh)
     bvh_refit_with_solid_angle_recursive_host(bvh, *bvh.root, mesh);
 }
 
+// Check that a triangle index addresses one of the mesh points, so that
+// computing triangle bounds never reads outside the points array.
+static inline bool mesh_check_index_host(int index, int position, int num_points)
+{
+    if (index < 0 || index >= num_points) {
+        wp::set_error_string(
+            "Warp error: mesh triangle index %d at position %d is out of range [0, %d)", index, position, num_points
+        );
+        return false;
+    }
+    return true;
+}
+
+static bool mesh_validate_indices_host(const int* indices, int num_indices, int num_points)
+{
+    // Scan without branching first, so that the compiler can vectorize the
+    // loop, and look for the bad index only when there is one. As unsigned
+    // values, negative indices compare above every valid one.
+    const unsigned int end = (unsigned int)num_points;
+    int invalid = 0;
+    for (int i = 0; i < num_indices; ++i)
+        invalid |= (unsigned int)indices[i] >= end;
+    if (!invalid)
+        return true;
+
+    for (int i = 0; i < num_indices; ++i) {
+        if (!mesh_check_index_host(indices[i], i, num_points))
+            return false;
+    }
+    return true;
+}
+
 uint64_t wp_mesh_create_host(
     array_t<wp::vec3> points,
     array_t<wp::vec3> velocities,
@@ -147,6 +179,9 @@ uint64_t wp_mesh_create_host(
     int bvh_leaf_size
 )
 {
+    if (!mesh_validate_indices_host(indices.data, num_tris * 3, num_points))
+        return 0;
+
     Mesh* m
         = new (wp_alloc_host(sizeof(Mesh), "(native:mesh)")) Mesh(points, velocities, indices, num_points, num_tris);
     const bool use_cubql = (constructor_type == BVH_CONSTRUCTOR_CUBQL);
@@ -260,18 +295,30 @@ static bool apic_capture_mesh_set_array_host(APICOpType op_type, uint64_t id, co
     return true;
 }
 
-void wp_mesh_refit_host(uint64_t id)
+// Refit without the capture hook.
+static int mesh_refit_host(Mesh* m)
 {
-    if (apic_capture_mesh_refit_host(id))
-        return;
+    const int* indices = m->indices.data;
+    const int num_points = m->num_points;
 
-    Mesh* m = (Mesh*)(id);
-
+    // Check each index as the bounds loop reads it, instead of in a separate
+    // pass over the indices. A failure leaves the bounds of the triangles
+    // before the bad one overwritten, but it returns before touching the BVH
+    // or the average edge length, and the next successful refit recomputes
+    // every bound.
     float sum = 0.0;
     for (int i = 0; i < m->num_tris; ++i) {
-        wp::vec3 p0 = m->points.data[m->indices.data[i * 3 + 0]];
-        wp::vec3 p1 = m->points.data[m->indices.data[i * 3 + 1]];
-        wp::vec3 p2 = m->points.data[m->indices.data[i * 3 + 2]];
+        const int i0 = indices[i * 3 + 0];
+        const int i1 = indices[i * 3 + 1];
+        const int i2 = indices[i * 3 + 2];
+        if (!mesh_check_index_host(i0, i * 3 + 0, num_points) || !mesh_check_index_host(i1, i * 3 + 1, num_points)
+            || !mesh_check_index_host(i2, i * 3 + 2, num_points)) {
+            return 0;
+        }
+
+        wp::vec3 p0 = m->points.data[i0];
+        wp::vec3 p1 = m->points.data[i1];
+        wp::vec3 p2 = m->points.data[i2];
 
         // compute triangle bounds
         bounds3 b;
@@ -292,25 +339,38 @@ void wp_mesh_refit_host(uint64_t id)
     } else {
         wp::bvh_refit_host(m->bvh);
     }
+
+    return 1;
 }
 
-void wp_mesh_set_points_host(uint64_t id, wp::array_t<wp::vec3> points)
+int wp_mesh_refit_host(uint64_t id)
+{
+    if (apic_capture_mesh_refit_host(id))
+        return 1;
+
+    return mesh_refit_host((Mesh*)(id));
+}
+
+int wp_mesh_set_points_host(uint64_t id, wp::array_t<wp::vec3> points)
 {
     Mesh* m = (Mesh*)(id);
     if (points.ndim != 1 || points.shape[0] != m->points.shape[0]) {
-        fprintf(
-            stderr,
-            "The new points input for wp_mesh_set_points_host does not match the shape of the original points!\n"
+        wp::set_error_string(
+            "Warp error: new points input for wp_mesh_set_points_host does not match the original points shape"
         );
-        return;
+        return 0;
     }
 
     if (apic_capture_mesh_set_array_host(APIC_OP_MESH_SET_POINTS, id, points))
-        return;
+        return 1;
+
+    // Check every index before the refit changes anything, so that a rejected
+    // assignment leaves the points and the triangle bounds as they were.
+    if (!mesh_validate_indices_host(m->indices.data, m->num_tris * 3, m->num_points))
+        return 0;
 
     m->points = points;
-
-    wp_mesh_refit_host(id);
+    return mesh_refit_host(m);
 }
 
 void wp_mesh_set_velocities_host(uint64_t id, wp::array_t<wp::vec3> velocities)
@@ -362,6 +422,7 @@ WP_API uint64_t wp_mesh_create_device(
 {
     return 0;
 }
+WP_API int wp_mesh_check_indices_device(void* context, wp::array_t<int> indices, int num_points) { return 0; }
 WP_API void wp_mesh_destroy_device(uint64_t id) { }
 WP_API int wp_mesh_refit_device(uint64_t id) { return 0; }
 WP_API int wp_mesh_set_points_device(uint64_t id, wp::array_t<wp::vec3> points) { return 0; };
