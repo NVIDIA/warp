@@ -1220,11 +1220,27 @@ class TestBuiltinsResolution(unittest.TestCase):
         self.assertAlmostEqual(float(result[3]), expected_w, places=1)
 
 
+def test_py_where(test, device):
+    """Verify wp.where() is callable at Python scope."""
+    test.assertEqual(wp.where(True, 1, 2), 1)
+    test.assertEqual(wp.where(False, 1, 2), 2)
+    test.assertEqual(wp.where(wp.bool(True), "a", "b"), "a")
+    test.assertEqual(wp.where(wp.int32(1), "a", "b"), "a")
+    test.assertEqual(wp.where(wp.int32(0), "a", "b"), "b")
+
+
 add_function_test(
     TestBuiltinsResolution,
     "test_identity_builtins_match_kernel_scope",
     test_identity_builtins_match_kernel_scope,
     devices=get_test_devices(),
+)
+
+add_function_test(
+    TestBuiltinsResolution,
+    "test_py_where",
+    test_py_where,
+    devices=None,
 )
 
 for dtype in wp._src.types.int_types:

@@ -14948,6 +14948,25 @@ add_builtin(
 )
 
 
+def where(cond, value_if_true, value_if_false):
+    """Select between two arguments at Python scope.
+
+    Args:
+        cond: Condition selecting the result.
+        value_if_true: Value returned when ``cond`` is true.
+        value_if_false: Value returned when ``cond`` is false.
+
+    Returns:
+        ``value_if_true`` if ``cond`` is true, otherwise ``value_if_false``.
+
+    Inside kernels, :func:`where` additionally enforces that both values have
+    the same Warp type, and for a Warp array condition it tests whether the
+    array is not null. At Python scope, an array condition follows the array's
+    Python truthiness instead, which differs for zero-size arrays.
+    """
+    return value_if_true if cond else value_if_false
+
+
 def array_value_func(arg_types: Mapping[str, type], arg_values: Mapping[str, Any]):
     if arg_types is None:
         return array(dtype=Scalar)
