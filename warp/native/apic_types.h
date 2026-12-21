@@ -58,6 +58,7 @@ enum APICOpType : uint32_t {
     APIC_OP_VOLUME_REBUILD = 26,  // wp_volume_*rebuild_from_*_host
     APIC_OP_VOLUME_GET_TILES = 27,  // wp_volume_get_tiles_host
     APIC_OP_VOLUME_GET_VOXELS = 28,  // wp_volume_get_voxels_host
+    APIC_OP_ARRAY_COPY = 29,  // wp_array_copy_host (strided or indexed wp.copy, live CPU graphs only)
 };
 
 // Host rebuild entry point recorded by APIC_OP_VOLUME_REBUILD.
@@ -368,6 +369,40 @@ struct APICArrayFillRecord {
     // followed by value_size bytes of inline value data
 };  // 128 bytes fixed
 static_assert(sizeof(APICArrayFillRecord) == 128, "APICArrayFillRecord must remain 128 bytes");
+
+// One operand of an APIC_OP_ARRAY_COPY record: a wp.array, contiguous or
+// strided, or a wp.indexedarray, described by the same fields as the filled
+// array of an APICArrayFillRecord. At least one operand of a copy is strided or
+// indexed. A strided array is an indexed array without index arrays. Dimension
+// d selects shape[d] elements: the indices read from its index region when
+// indices_region_id[d] >= 0, otherwise all data_shape[d] elements of the
+// underlying array. Fields past ndim are zero, and their index regions are -1.
+struct APICArrayLayout {
+    int32_t data_region_id;
+    uint8_t ndim;  // 1..APIC_MAX_DIMS
+    uint8_t flags;  // reserved, must be 0
+    uint8_t _pad[2];
+    uint64_t data_offset;  // byte offset of the underlying array's first element (index 0 in every dimension)
+    int32_t shape[APIC_MAX_DIMS];  // selected extent: the index count of an indexed dimension
+    int32_t data_shape[APIC_MAX_DIMS];  // extent of the underlying array
+    int32_t strides[APIC_MAX_DIMS];  // byte strides of the underlying array, non-negative for now
+    int32_t indices_region_id[APIC_MAX_DIMS];  // int32 index array per dimension, -1 if none
+    uint64_t indices_offset[APIC_MAX_DIMS];
+};  // 112 bytes
+static_assert(sizeof(APICArrayLayout) == 112, "APICArrayLayout must remain 112 bytes");
+
+// Copy between strided or indexed arrays (fixed size). Records a wp_array_copy_host
+// call, so replay copies the source's replay-time contents through the index arrays'
+// replay-time contents. Both operands select the same shape. Saving and loading
+// reject graphs that hold this record.
+struct APICArrayCopyRecord {
+    APICOpHeader header;  // op_type = APIC_OP_ARRAY_COPY
+    uint32_t elem_size;  // bytes per element of both operands
+    uint32_t flags;  // reserved, must be 0
+    APICArrayLayout dst;
+    APICArrayLayout src;
+};  // 240 bytes
+static_assert(sizeof(APICArrayCopyRecord) == 240, "APICArrayCopyRecord must remain 240 bytes");
 
 // In-graph allocation (fixed size)
 struct APICAllocRecord {

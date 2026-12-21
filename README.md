@@ -69,7 +69,7 @@ The easiest way to install Warp is from [PyPI](https://pypi.org/project/warp-lan
 pip install warp-lang
 ```
 
-You can also use `pip install warp-lang[examples]` to install additional dependencies for running examples and USD-related features.
+You can also use `pip install "warp-lang[examples]"` to install additional dependencies for running examples and USD-related features.
 
 For nightly builds, conda, CUDA 12 compatibility wheels, building from source, and CUDA driver requirements, see the
 [Installation Guide](https://nvidia.github.io/warp/stable/user_guide/installation.html).
@@ -93,7 +93,7 @@ covering physics simulation, geometry processing, optimization, and tile-based G
 Before running examples, install the optional example dependencies using:
 
 ```text
-pip install warp-lang[examples]
+pip install "warp-lang[examples]"
 ```
 
 Examples can be run from the command-line as follows:

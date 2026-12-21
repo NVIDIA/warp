@@ -34,7 +34,7 @@ Example Gallery
 The `warp/examples <https://github.com/NVIDIA/warp/tree/main/warp/examples>`_ directory
 contains examples covering physics simulation, geometry processing, optimization, and
 tile-based GPU programming. Install the optional dependencies with
-``pip install warp-lang[examples]`` and run them from the command line::
+``pip install "warp-lang[examples]"`` and run them from the command line::
 
     python -m warp.examples.<example_subdir>.<example>
 

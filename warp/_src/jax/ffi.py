@@ -16,7 +16,6 @@ from typing import Any
 import warp as wp
 from warp._src.codegen import _TID_MAX_EXTENT, get_full_arg_spec, make_full_qualified_name
 from warp._src.context import (
-    CudaMemcpyKind,
     _build_kernel_launch_bounds,
     _raise_cuda_launch_error,
     _resolve_launch_block_dim,
@@ -653,7 +652,6 @@ class FfiDeviceCallDesc:
         self.input_memcpy_srcs = None
         self.input_memcpy_dsts = None
         self.input_memcpy_sizes = None
-        self.input_memcpy_kinds = None
 
         # output memcpy info
         self.output_memcpy_count = 0
@@ -661,7 +659,6 @@ class FfiDeviceCallDesc:
         self.output_memcpy_srcs = None
         self.output_memcpy_dsts = None
         self.output_memcpy_sizes = None
-        self.output_memcpy_kinds = None
 
 
 class FfiCallable:
@@ -1049,6 +1046,7 @@ class FfiCallable:
                 elif self.graph_mode == JaxCallableGraphMode.WARP_STAGED:
                     if device_desc.capture is not None:
                         graph_exec = device_desc.capture.graph.graph_exec
+                        context = device_desc.capture.graph.device.context
 
                         # set source pointers for input memcpy nodes
                         memcpy_idx = 0
@@ -1063,12 +1061,13 @@ class FfiCallable:
 
                         # update all memcpy nodes
                         if not wp._src.context.runtime.core.wp_cuda_graph_update_memcpy_batch(
+                            context,
                             graph_exec,
                             device_desc.memcpy_nodes,
                             device_desc.memcpy_dsts,
                             device_desc.memcpy_srcs,
                             device_desc.memcpy_sizes,
-                            device_desc.memcpy_kinds,
+                            None,  # copy kernels
                             len(device_desc.memcpy_nodes),
                         ):
                             raise RuntimeError(
@@ -1177,7 +1176,7 @@ class FfiCallable:
                                 device_desc.input_memcpy_dsts,
                                 device_desc.input_memcpy_srcs,
                                 device_desc.input_memcpy_sizes,
-                                device_desc.input_memcpy_kinds,
+                                None,  # copy kernels
                                 device_desc.input_memcpy_count,
                                 input_memcpy_nodes,
                             ):
@@ -1195,7 +1194,7 @@ class FfiCallable:
                                 device_desc.output_memcpy_dsts,
                                 device_desc.output_memcpy_srcs,
                                 device_desc.output_memcpy_sizes,
-                                device_desc.output_memcpy_kinds,
+                                None,  # copy kernels
                                 device_desc.output_memcpy_count,
                                 output_memcpy_nodes,
                             ):
@@ -1211,20 +1210,17 @@ class FfiCallable:
                         device_desc.memcpy_srcs = (ctypes.c_void_p * num_nodes)()
                         device_desc.memcpy_dsts = (ctypes.c_void_p * num_nodes)()
                         device_desc.memcpy_sizes = (ctypes.c_size_t * num_nodes)()
-                        device_desc.memcpy_kinds = (ctypes.c_int * num_nodes)()
                         for i in range(input_memcpy_count):
                             device_desc.memcpy_nodes[i] = input_memcpy_nodes[i]
                             device_desc.memcpy_srcs[i] = device_desc.input_memcpy_srcs[i]
                             device_desc.memcpy_dsts[i] = device_desc.input_memcpy_dsts[i]
                             device_desc.memcpy_sizes[i] = device_desc.input_memcpy_sizes[i]
-                            device_desc.memcpy_kinds[i] = device_desc.input_memcpy_kinds[i]
                         for i in range(output_memcpy_count):
                             j = input_memcpy_count + i
                             device_desc.memcpy_nodes[j] = output_memcpy_nodes[i]
                             device_desc.memcpy_srcs[j] = device_desc.output_memcpy_srcs[i]
                             device_desc.memcpy_dsts[j] = device_desc.output_memcpy_dsts[i]
                             device_desc.memcpy_sizes[j] = device_desc.output_memcpy_sizes[i]
-                            device_desc.memcpy_kinds[j] = device_desc.output_memcpy_kinds[i]
 
                         # save the capture for replays
                         # TODO: we should have a way of freeing this
@@ -1285,13 +1281,11 @@ class FfiCallable:
         device_desc.input_memcpy_srcs = (ctypes.c_void_p * input_memcpy_count)()
         device_desc.input_memcpy_dsts = (ctypes.c_void_p * input_memcpy_count)()
         device_desc.input_memcpy_sizes = (ctypes.c_size_t * input_memcpy_count)()
-        device_desc.input_memcpy_kinds = (ctypes.c_int * input_memcpy_count)()
         for i in range(input_memcpy_count):
             size = input_staging_arrays[i].size * type_size_in_bytes(input_staging_arrays[i].dtype)
             device_desc.input_memcpy_srcs[i] = input_callback_arrays[i].ptr
             device_desc.input_memcpy_dsts[i] = input_staging_arrays[i].ptr
             device_desc.input_memcpy_sizes[i] = size
-            device_desc.input_memcpy_kinds[i] = CudaMemcpyKind.D2D
 
         # prepare output memcpy batch
         output_memcpy_count = len(output_staging_arrays)
@@ -1300,13 +1294,11 @@ class FfiCallable:
         device_desc.output_memcpy_srcs = (ctypes.c_void_p * output_memcpy_count)()
         device_desc.output_memcpy_dsts = (ctypes.c_void_p * output_memcpy_count)()
         device_desc.output_memcpy_sizes = (ctypes.c_size_t * output_memcpy_count)()
-        device_desc.output_memcpy_kinds = (ctypes.c_int * output_memcpy_count)()
         for i in range(output_memcpy_count):
             size = output_staging_arrays[i].size * type_size_in_bytes(output_staging_arrays[i].dtype)
             device_desc.output_memcpy_srcs[i] = output_staging_arrays[i].ptr
             device_desc.output_memcpy_dsts[i] = output_callback_arrays[i].ptr
             device_desc.output_memcpy_sizes[i] = size
-            device_desc.output_memcpy_kinds[i] = CudaMemcpyKind.D2D
 
         # hang on to the staging arrays to prevent GC
         # TODO: we should have a way of freeing this
