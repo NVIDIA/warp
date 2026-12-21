@@ -724,6 +724,9 @@ template <typename Tile, typename Op> auto tile_reduce_impl(Op f, Tile& t)
         // the barrier.
         // The redundant work is intentional: lane 0, or any sparse subset
         // of lanes, may already have returned from the logical block.
+        // Wait for every fiber to finish reading any shared tile that previously
+        // occupied this bump-allocated arena region before clearing the flags.
+        WP_TILE_SYNC();
         for (int i = 0; i < WP_TILE_BLOCK_DIM; ++i)
             has_data[i] = false;
         WP_TILE_SYNC();
@@ -829,6 +832,9 @@ auto tile_reduce_axis_impl(Op f, Tile& t, typename Tile::Type empty_identity, bo
         // operation or block.
         // Do not elect lane 0 as the initializer because it may have
         // returned while the remaining fibers continue this block.
+        // Wait for every fiber to finish reading any shared tile that previously
+        // occupied this bump-allocated arena region before clearing the flags.
+        WP_TILE_SYNC();
         for (int i = 0; i < WP_TILE_BLOCK_DIM; ++i)
             active[i] = false;
         WP_TILE_SYNC();
@@ -933,6 +939,9 @@ template <typename Tile, typename Op, typename OpTrack> auto tile_arg_reduce_imp
         // `tile_reduce_impl`. Without this, fibers that returned early in
         // the bounds-check thunk leave stale `true` flags and the combine
         // loop reads uninitialized scratch.
+        // Wait for every fiber to finish reading any shared tile that previously
+        // occupied this bump-allocated arena region before clearing the flags.
+        WP_TILE_SYNC();
         for (int i = 0; i < WP_TILE_BLOCK_DIM; ++i)
             has_data[i] = false;
         WP_TILE_SYNC();
@@ -1147,6 +1156,9 @@ template <typename TileA, typename TileB> CUDA_CALLABLE auto tile_dot(TileA& a, 
         // Zero `has_data_arr` for every slot — partial-block fibers that
         // returned early in the bounds-check thunk would otherwise leave
         // stale `true` flags. See the matching block in `tile_reduce_impl`.
+        // Wait for every fiber to finish reading any shared tile that previously
+        // occupied this bump-allocated arena region before clearing the flags.
+        WP_TILE_SYNC();
         for (int i = 0; i < WP_TILE_BLOCK_DIM; ++i)
             has_data_arr[i] = false;
         WP_TILE_SYNC();

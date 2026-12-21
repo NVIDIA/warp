@@ -1560,6 +1560,98 @@ def test_tile_reduce_vector(test, device, block_dim=TILE_DIM):
     assert_np_equal(out.numpy(), np.array([[8.0, 8.0, 8.0]]))
 
 
+SHARED_SCRATCH_BLOCK_DIM = 32
+SHARED_SCRATCH_WIDE_DIM = 2 * SHARED_SCRATCH_BLOCK_DIM
+SHARED_SCRATCH_STEPS = 3
+
+
+@wp.func
+def shared_scratch_block_total(lane: int):
+    shared = wp.tile_zeros(shape=SHARED_SCRATCH_BLOCK_DIM, dtype=wp.int64, storage="shared")
+    wp.tile_scatter_add(shared, lane, wp.int64(1), True)
+    total = wp.int64(0)
+    for k in range(SHARED_SCRATCH_BLOCK_DIM):
+        total += shared[k]
+    return total
+
+
+@wp.func
+def shared_scratch_block_total_wide(lane: int):
+    # Place entries in the upper half so multi-buffer scratch flag arrays overlap them.
+    shared = wp.tile_zeros(shape=SHARED_SCRATCH_WIDE_DIM, dtype=wp.int64, storage="shared")
+    wp.tile_scatter_add(shared, lane + SHARED_SCRATCH_BLOCK_DIM, wp.int64(1), True)
+    total = wp.int64(0)
+    for k in range(SHARED_SCRATCH_WIDE_DIM):
+        total += shared[k]
+    return total
+
+
+@wp.kernel
+def shared_scratch_after_tile_max_kernel(totals: wp.array2d[wp.int64]):
+    _block, lane = wp.tid()
+    for step in range(SHARED_SCRATCH_STEPS):
+        totals[lane, step] = shared_scratch_block_total(lane)
+        _ = wp.tile_max(wp.tile(lane))[0]
+
+
+@wp.kernel
+def shared_scratch_after_tile_reduce_axis_kernel(totals: wp.array2d[wp.int64]):
+    _block, lane = wp.tid()
+    t2d = wp.tile_zeros(shape=(2, SHARED_SCRATCH_BLOCK_DIM), dtype=int, storage="register")
+    for step in range(SHARED_SCRATCH_STEPS):
+        totals[lane, step] = shared_scratch_block_total_wide(lane)
+        _ = wp.tile_reduce(wp.add, t2d, axis=1)[0]
+
+
+@wp.kernel
+def shared_scratch_after_tile_argmax_kernel(totals: wp.array2d[wp.int64]):
+    _block, lane = wp.tid()
+    for step in range(SHARED_SCRATCH_STEPS):
+        totals[lane, step] = shared_scratch_block_total_wide(lane)
+        _ = wp.tile_argmax(wp.tile(lane))[0]
+
+
+@wp.kernel
+def shared_scratch_after_tile_dot_kernel(totals: wp.array2d[wp.int64]):
+    _block, lane = wp.tid()
+    for step in range(SHARED_SCRATCH_STEPS):
+        totals[lane, step] = shared_scratch_block_total(lane)
+        t = wp.tile(lane)
+        _ = wp.tile_dot(t, t)[0]
+
+
+@wp.kernel
+def shared_scratch_after_tile_scan_inclusive_kernel(totals: wp.array2d[wp.int64]):
+    _block, lane = wp.tid()
+    for step in range(SHARED_SCRATCH_STEPS):
+        totals[lane, step] = shared_scratch_block_total(lane)
+        _ = wp.tile_scan_inclusive(wp.tile(lane))[0]
+
+
+@wp.kernel
+def shared_scratch_after_tile_scan_exclusive_kernel(totals: wp.array2d[wp.int64]):
+    _block, lane = wp.tid()
+    for step in range(SHARED_SCRATCH_STEPS):
+        totals[lane, step] = shared_scratch_block_total(lane)
+        _ = wp.tile_scan_exclusive(wp.tile(lane))[0]
+
+
+def test_tile_reduce_scan_sync_before_scratch_reuse(test, device):
+    """Ensure CPU-block reductions, dot products, and scans do not overwrite a live shared tile."""
+    expected = np.full((SHARED_SCRATCH_BLOCK_DIM, SHARED_SCRATCH_STEPS), SHARED_SCRATCH_BLOCK_DIM, dtype=np.int64)
+    for kernel in (
+        shared_scratch_after_tile_max_kernel,
+        shared_scratch_after_tile_reduce_axis_kernel,
+        shared_scratch_after_tile_argmax_kernel,
+        shared_scratch_after_tile_dot_kernel,
+        shared_scratch_after_tile_scan_inclusive_kernel,
+        shared_scratch_after_tile_scan_exclusive_kernel,
+    ):
+        totals = wp.zeros((SHARED_SCRATCH_BLOCK_DIM, SHARED_SCRATCH_STEPS), dtype=wp.int64, device=device)
+        wp.launch_tiled(kernel, dim=1, block_dim=SHARED_SCRATCH_BLOCK_DIM, outputs=[totals], device=device)
+        np.testing.assert_array_equal(totals.numpy(), expected, err_msg=f"failed for {kernel.key}")
+
+
 devices = get_test_devices()
 cpu_devices = get_cpu_test_devices()
 
@@ -1811,6 +1903,13 @@ for name, func in (
         devices=cpu_devices,
         enable_cpu_blocks=True,
     )
+add_function_test(
+    TestTileReduce,
+    "test_tile_reduce_scan_sync_before_scratch_reuse",
+    test_tile_reduce_scan_sync_before_scratch_reuse,
+    devices=cpu_devices,
+    enable_cpu_blocks=True,
+)
 add_function_test(TestTileReduce, "test_tile_reduce_matrix", test_tile_reduce_matrix, devices=devices)
 add_function_test(
     TestTileReduce, "test_tile_reduce_matrix_single_warp", test_tile_reduce_matrix, devices=devices, block_dim=32
