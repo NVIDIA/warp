@@ -7208,6 +7208,10 @@ class Graph:
         self.capture_id = capture_id
         self.module_execs: set[ModuleExec] = set()
         self._deterministic_buffer_refs: list[Any] = []
+        # Whether deterministic scatter updates in this capture sort only a prefix
+        # sized from the emitted records (see capture_begin()). The prefix sort
+        # records conditional nodes, so the graph cannot be a Graph branch.
+        self._deterministic_sort_prefix = False
         self.graph_exec: ctypes.c_void_p | None = None
         self.graph: ctypes.c_void_p | None = None
 
@@ -14267,6 +14271,7 @@ def capture_begin(
     external: bool = False,
     apic: bool = False,
     capture_mode: CaptureMode = CaptureMode.THREAD_LOCAL,
+    deterministic_sort_prefix: bool = False,
 ):
     """Begin capture of a graph.
 
@@ -14302,6 +14307,18 @@ def capture_begin(
           :attr:`CaptureMode.RELAXED` when composing with libraries that
           may call capture-unsafe CUDA runtime APIs during the capture
           (e.g. lazy context initialization). Ignored on CPU devices.
+        deterministic_sort_prefix: Whether deterministic atomic updates in this
+          capture sort and reduce only a buffer prefix chosen on the device from
+          the records each replay emits, instead of the whole record buffer.
+          This reduces sort, reduction, and reset work when few records are
+          emitted, with results identical to an eager launch. The prefix
+          choice records conditional nodes, so the resulting graph cannot be a
+          :class:`Graph` branch of :func:`capture_if` or :func:`capture_while`;
+          pass a callable branch instead, which follows the enclosing capture's
+          setting. Requires conditional graph node support; otherwise the
+          whole buffer is sorted. Raises :class:`ValueError` with
+          ``external=True`` because adding these nodes requires Warp to own
+          the capture lifecycle. Ignored on CPU devices.
     """
     # IMPORTANT: Keep imports out of capture_begin's shared path. Some hosts retain import
     # tracebacks, which can keep large objects in caller frames alive.
@@ -14341,6 +14358,9 @@ def capture_begin(
         return
 
     # ---- CUDA capture path ----
+    if external and deterministic_sort_prefix:
+        raise ValueError("deterministic_sort_prefix=True is not supported with external=True")
+
     if force_module_load is None:
         if runtime.driver_version is not None and runtime.driver_version >= (12, 3):
             # Driver versions 12.3 and can compile modules during graph capture
@@ -14387,6 +14407,7 @@ def capture_begin(
 
     capture_id = runtime.core.wp_cuda_stream_get_capture_id(stream.cuda_stream)
     graph = Graph(device, capture_id)
+    graph._deterministic_sort_prefix = deterministic_sort_prefix
 
     # Attach APIC capture state if recording
     if apic_capture is not None:
