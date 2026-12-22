@@ -4399,8 +4399,8 @@ class array(Array[DType, NDim]):
 
         # convert shape to tuple (or leave shape=None if neither shape nor length were specified)
         if shape is not None:
-            if isinstance(shape, int):
-                shape = (shape,)
+            if isinstance(shape, (int, np.integer)):
+                shape = (int(shape),)
             else:
                 # The type of shape's elements are eventually passed onto capacity which is used to allocate memory. We
                 # explicitly enforce that shape is a tuple of (64-bit) ints to ensure that capacity is 64-bit.
@@ -5772,8 +5772,8 @@ class array(Array[DType, NDim]):
         # convert shape to tuple
         if shape is None:
             raise RuntimeError("shape parameter is required.")
-        if isinstance(shape, int):
-            shape = (shape,)
+        if isinstance(shape, (int, np.integer)):
+            shape = (int(shape),)
         elif not isinstance(shape, tuple):
             shape = tuple(shape)
 
