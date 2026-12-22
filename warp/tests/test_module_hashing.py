@@ -516,6 +516,33 @@ class TestModuleHashing(unittest.TestCase):
         self.assertEqual(len(hashes), 3)
         self.assertEqual(make(inline=False).hash_module(), make(inline=False).hash_module())
 
+    def test_tile_instantiation_replay_hashed(self):
+        """Verify a replay registered for one tile shape of a shapeless tile function reaches the hash."""
+
+        def gradient(replay_factor):
+            @wp.func
+            def times2(x: wp.tile[float]):
+                return x * 2.0
+
+            @wp.func_replay(times2)
+            def replay_times2(x: wp.tile[float, 4]):
+                return x * replay_factor
+
+            @wp.kernel(module="unique")
+            def compute(x: wp.array[float], out: wp.array[float]):
+                r = times2(wp.tile_load(x, shape=4))
+                wp.tile_store(out, wp.tile_sum(r * r))
+
+            x = wp.ones(4, dtype=float, requires_grad=True, device="cpu")
+            out = wp.zeros(1, dtype=float, requires_grad=True, device="cpu")
+            with wp.Tape() as tape:
+                wp.launch_tiled(compute, dim=[1], inputs=[x], outputs=[out], block_dim=1, device="cpu")
+            tape.backward(loss=out)
+            return x.grad.numpy()
+
+        np.testing.assert_array_equal(gradient(2.0), np.full(4, 8.0))
+        np.testing.assert_array_equal(gradient(3.0), np.full(4, 12.0))
+
     def test_unique_module_import_hash_before_explicit_init(self):
         """Verify unique-module hashing before explicit ``wp.init()``."""
         code = (
