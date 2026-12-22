@@ -7,9 +7,12 @@ import importlib.util
 import io
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import numpy as np
@@ -367,6 +370,95 @@ def test_ptx_artifact_has_no_nul(test, device):
 
 
 class TestModuleAOT(unittest.TestCase):
+    def test_unstripped_aot_generic_kernel_hash_stable_after_unload(self):
+        def make_kernel(module_name):
+            table = [1.0, 2.0, 3.0]
+
+            @wp.kernel(module=module_name, enable_backward=False)
+            def select(v: Any, output: wp.array[float]):
+                output[0] = wp.static(table[len(v)])
+
+            return select
+
+        for device in devices:
+            with self.subTest(device=device), tempfile.TemporaryDirectory() as temp_dir:
+                module_name = f"test_aot_generic_folded_static_{device.alias.replace(':', '_')}"
+                select = make_kernel(module_name)
+                wp.set_module_options({"block_dim": 1, "cpu_compiler_flags": ""}, module=select.module)
+                concrete = wp.overload(select, [wp.vec2, wp.array[float]])
+                wp.compile_aot_module(select.module, device, module_dir=temp_dir, strip_hash=False)
+                original_hash = select.module.get_module_hash()
+                select.module.unload()
+                self.assertEqual(select.module.get_module_hash(), original_hash)
+                wp.load_aot_module(select.module, device, module_dir=temp_dir, strip_hash=False)
+                executable = select.module.load(device, block_dim=1)
+                self.assertTrue(Path(executable.binary_path).resolve().is_relative_to(Path(temp_dir).resolve()))
+                output = wp.empty(1, dtype=float, device=device)
+                wp.launch(concrete, dim=1, inputs=[wp.vec2(0.0), output], device=device, block_dim=1)
+                self.assertEqual(output.numpy().tolist(), [3.0])
+                self.assertIs(select.module.load(device, block_dim=1), executable)
+                select.module.unload()
+
+    def test_stripped_aot_unique_factory_uses_resolved_identity(self):
+        script = """\
+from pathlib import Path
+import sys
+
+import warp as wp
+
+
+def make_kernel(table):
+    @wp.func(module="unique")
+    def table_sum():
+        total = 0.0
+        for index in range(2):
+            total += wp.static(table[index])
+        return total
+
+    @wp.kernel(module="unique", enable_backward=False, module_options={"block_dim": 1, "cpu_compiler_flags": ""})
+    def sum_kernel(output: wp.array[float]):
+        output[0] = table_sum()
+
+    return sum_kernel
+
+
+def load_and_check(kernel, expected):
+    wp.load_aot_module(kernel.module, "cpu", module_dir=output_dir, strip_hash=True)
+    output = wp.empty(1, dtype=float, device="cpu")
+    wp.launch(kernel, dim=1, inputs=[output], device="cpu")
+    assert output.numpy()[0] == expected, (output.numpy()[0], expected)
+
+
+action, directory = sys.argv[1:]
+output_dir = Path(directory)
+wp.init()
+if action == "compile":
+    for value in (2.0, 4.0):
+        kernel = make_kernel([1.0, value])
+        wp.compile_aot_module(kernel.module, "cpu", module_dir=output_dir, strip_hash=True)
+elif action == "reverse":
+    for value in (4.0, 2.0):
+        load_and_check(make_kernel([1.0, value]), 1.0 + value)
+else:
+    kernel = make_kernel([1.0, 2.0])
+    wp.compile_aot_module(kernel.module, "cpu", module_dir=output_dir, strip_hash=True)
+    load_and_check(make_kernel([1.0, 2.0]), 3.0)
+"""
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            script_path = root / "factory_aot.py"
+            script_path.write_text(script, encoding="utf-8")
+            for action, directory in (("compile", "variants"), ("reverse", "variants"), ("equivalent", "single")):
+                with self.subTest(action=action):
+                    result = subprocess.run(
+                        [sys.executable, str(script_path), action, str(root / directory)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_module_compile_deviceless_ptx(self):
         """Test that a module can be compiled to PTX with an explicit arch and no device.
 

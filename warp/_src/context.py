@@ -3537,9 +3537,13 @@ def _verify_library_version(lib, library_name: str, version_symbol: str, expecte
 # using get_hash().  In addition, the ModuleHasher takes care of filtering out
 # duplicate kernels for codegen (see get_unique_kernels()).
 class ModuleHasher:
-    def __init__(self, kernels, options, *, check_bindings=False):
+    def __init__(self, kernels, options, *, check_bindings=False, builder=None):
         self.check_bindings = check_bindings
         self.needs_private_declaration = False
+        self.has_deferred_statics = False
+        self.resolved_statics = builder.resolved_statics if builder is not None else {}
+        self.resolved_det_launch_metadata = None
+        self._resolved_digests = {} if builder is not None else None
         self.fallbacks = []
         # Hashing another block-size variant can change the shared Kernel.hash
         # (e.g. when deferred statics depend on tile lengths). Preserve this
@@ -3608,6 +3612,12 @@ class ModuleHasher:
 
         # save the module hash
         self.hash = ch.digest()
+        if builder is not None and options["deterministic"] != warp.config.DeterministicMode.NOT_GUARANTEED:
+            self.resolved_det_launch_metadata = {
+                kernel.get_mangled_name(kernel_hash=kernel_hash): kernel.adj.det_meta
+                for kernel_hash, kernel in self.unique_kernels.items()
+            }
+        self._resolved_digests = None
 
     def hash_unique_declaration(self, kernel: Kernel) -> bytes:
         """Add the generic kernel declaration to an otherwise empty module hash."""
@@ -3622,6 +3632,8 @@ class ModuleHasher:
 
         ch = hashlib.sha256()
         self._hash_kernel_identity(ch, kernel)
+        if self._resolved_digests is not None:
+            ch.update(self._hash_deferred_statics(kernel.adj))
 
         # Record the resolved grid_stride for launches to read. No separate salt: an explicit choice
         # rides on kernel.options, an inherited default on the "default_grid_stride" module option.
@@ -3633,6 +3645,42 @@ class ModuleHasher:
 
         return h
 
+    def _hash_deferred_statics(self, adj, *, specialized=False):
+        # Only the concrete call graph from this build contains the actual specialization inputs.
+        key = (adj, specialized)
+        if key in self._resolved_digests:
+            return self._resolved_digests[key]
+        self._resolved_digests[key] = b""
+        ch = None
+        folded = adj.resolved_static_expressions.items() if specialized else ()
+        deferred = ((source, value) for _, source, value in self.resolved_statics.get(adj, ()))
+        for source, value in itertools.chain(folded, deferred):
+            if ch is None:
+                ch = hashlib.sha256()
+            ch.update(b"static\0" + source.encode() + b"\0")
+            self._hash_static_value(ch, value, deferred=True)
+
+        for index, func in enumerate(adj.user_function_calls):
+            specialized_callee = func.generic_parent is not None or bool(getattr(func.adj, "callable_arg_values", None))
+            body = self._hash_deferred_statics(func.adj, specialized=specialized_callee)
+            grad = self._hash_deferred_statics(func.custom_grad_func.adj) if func.custom_grad_func else b""
+            replay = self._hash_deferred_statics(func.custom_replay_func.adj) if func.custom_replay_func else b""
+            if not (body or grad or replay):
+                continue
+            if ch is None:
+                ch = hashlib.sha256()
+            signature = warp._src.types.get_signature(list(func.input_types.values()))
+            ch.update(f"call\0{index}\0{func.key}\0{signature}\0".encode())
+            for name, target in getattr(func.adj, "callable_arg_values", {}).items():
+                ch.update(name.encode() + b"\0")
+                self._hash_static_value(ch, target)
+            ch.update(bytes((bool(body), bool(grad), bool(replay))))
+            ch.update(body + grad + replay)
+
+        if ch is not None:
+            self._resolved_digests[key] = ch.digest()
+        return self._resolved_digests[key]
+
     def _hash_kernel_identity(self, ch, kernel: Kernel) -> None:
         # Hash a kernel's content identity. Shared by hash_kernel() and the unique-module salt so the
         # two can't drift. Options change generated code, so fold them by value, sorted for determinism.
@@ -3642,7 +3690,8 @@ class ModuleHasher:
         ch.update(bytes(kernel.key, "utf-8"))
         for opt in sorted(kernel.options):
             ch.update(bytes(f"{opt}:{kernel.options[opt]}", "utf-8"))
-        ch.update(self.hash_adjoint(kernel.adj))
+        # Concrete kernel statics folded during specialization belong to the identity even when no build is needed.
+        ch.update(self.hash_adjoint(kernel.adj, specialized=kernel.generic_parent is not None))
         ch.update(self._hash_kernel_return_annotation(kernel))
 
     @staticmethod
@@ -3765,7 +3814,7 @@ class ModuleHasher:
 
         return ch.digest()
 
-    def hash_adjoint(self, adj: warp._src.codegen.Adjoint) -> bytes:
+    def hash_adjoint(self, adj: warp._src.codegen.Adjoint, *, specialized=False) -> bytes:
         # NOTE: We don't cache adjoint hashes, because adjoints are always unique.
         # Even instances of generic kernels and functions have unique adjoints with
         # different argument types.
@@ -3807,16 +3856,11 @@ class ModuleHasher:
             ch.update(bytes(name, "utf-8"))
             ch.update(self.get_constant_bytes(value))
 
-        # hash wp.static() expressions (declaration-time + deferred codegen-time)
-        for k, v in itertools.chain(adj.resolved_static_expressions.items(), adj.deferred_static_expressions):
+        # Deferred values can belong to a different build or specialization. Resolve them at first use.
+        self.has_deferred_statics |= adj.has_unresolved_static_expressions
+        for k, v in adj.resolved_static_expressions.items():
             ch.update(bytes(k, "utf-8"))
-            if isinstance(v, Function):
-                if v.is_builtin():
-                    ch.update(self.hash_builtin_function(v))
-                elif v not in self.functions_in_progress:
-                    ch.update(self.hash_function(v))
-            else:
-                ch.update(self.get_constant_bytes(v))
+            self._hash_static_value(ch, v, deferred=specialized)
 
         # hash referenced types
         for t in types.keys():
@@ -3866,6 +3910,23 @@ class ModuleHasher:
         value_type = type(value)
         return f"{value_type.__module__}.{value_type.__qualname__}".encode()
 
+    def _hash_static_value(self, ch, value, *, deferred=False):
+        if isinstance(value, Function):
+            if value.is_builtin():
+                ch.update(self.hash_builtin_function(value))
+            elif value not in self.functions_in_progress:
+                ch.update(self.hash_function(value))
+        elif isinstance(value, str):
+            data = value.encode()
+            ch.update(b"str\0" + len(data).to_bytes(8, "little") + data)
+        elif deferred and type(value) is float:
+            # A typed helper can consume a Python literal at higher precision than float32.
+            ch.update(b"float\0" + bytes(ctypes.c_double(value)))
+        elif deferred and type(value) is int:
+            ch.update(b"int\0" + str(value).encode() + b"\0")
+        else:
+            ch.update(self.get_constant_bytes(value))
+
     def get_constant_bytes(self, value) -> bytes:
         """Identify a captured constant by its Warp type and stored value."""
         if warp._src.types.is_struct(value):
@@ -3908,7 +3969,7 @@ class ModuleHasher:
 
 
 class ModuleBuilder:
-    def __init__(self, module, options, hasher=None, *, target: str | None = None):
+    def __init__(self, module, options, hasher=None, *, target: str | None = None, resolve_statics=False):
         # None means backend-neutral analysis, such as resolving deferred wp.static() expressions.
         self.target = target
         self.options = options
@@ -3922,7 +3983,9 @@ class ModuleBuilder:
         for kernel_hash, kernel in hasher.unique_kernels.items():
             kernel.hash = kernel_hash
 
-        self.kernels = hasher.get_unique_kernels()
+        # Provisional hashes can collide before statics are evaluated.
+        self.kernels = list(hasher.kernel_hashes) if resolve_statics else hasher.get_unique_kernels()
+        self.resolved_statics = weakref.WeakKeyDictionary(hasher.resolved_statics)
 
         # Whether the LTO-backed builtins that functions call get their adjoint LTOs, see lto_enable_backward().
         # A builder without kernels only serves to infer types.
@@ -4083,6 +4146,8 @@ class ModuleBuilder:
             raise WarpCodegenTypeError(f"'{kernel.key}': {_KERNEL_RETURN_ERROR}")
 
         kernel.adj.build(self)
+        if kernel.adj.deferred_static_expressions:
+            self.resolved_statics[kernel.adj] = tuple(kernel.adj.deferred_static_expressions)
         for var in (*kernel.adj.args, *kernel.adj.variables):
             self._collect_native_types(var.type)
         self.module._cache_kernel_tid_extent_limit(kernel, self.options["block_dim"])
@@ -4095,6 +4160,8 @@ class ModuleBuilder:
             return
         else:
             func.build(self)
+            if func.adj.deferred_static_expressions:
+                self.resolved_statics[func.adj] = tuple(func.adj.deferred_static_expressions)
             for var in (*func.adj.args, *func.adj.variables):
                 self._collect_native_types(var.type)
 
@@ -5143,7 +5210,7 @@ class Module:
         options = self.resolve_options(warp.config, block_dim=block_dim)
         hasher = ModuleHasher(self._get_live_kernels(), options, check_bindings=True)
         module_hash = hasher.hash_unique_declaration(kernel)
-        if hasher.needs_private_declaration or kernel.adj.has_unresolved_static_expressions:
+        if hasher.needs_private_declaration or hasher.has_deferred_statics:
             self._late_unique_key = kernel.key
             return None
         if hasher.fallbacks:
@@ -5161,14 +5228,8 @@ class Module:
         This function always creates a new ``ModuleHasher`` and computes the hash.
         """
         block_dim = self.options["block_dim"]
-        if self._late_unique_key is not None:
-            self.hashers.pop(block_dim, None)
-            return self.get_module_hash(block_dim)
-
-        options = self.resolve_options(warp.config)
-        self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
-        self.resolved_options[block_dim] = options
-        return self.hashers[block_dim].get_hash()
+        self.hashers.pop(block_dim, None)
+        return self.get_module_hash(block_dim)
 
     @synchronized(_codegen_lock)
     def get_module_hash(self, block_dim: int | None = None) -> bytes:
@@ -5190,8 +5251,10 @@ class Module:
             not self._builtin_fallbacks
             or any(name in namespace for namespace, names in self._builtin_fallbacks for name in names)
         )
-        if needs_validation or self.has_unresolved_static_expressions:
-            builder = ModuleBuilder(self, options | {"output_arch": None})
+        kernels = self._get_live_kernels()
+        hasher = ModuleHasher(kernels, options)
+        if needs_validation or self.has_unresolved_static_expressions or hasher.has_deferred_statics:
+            builder = ModuleBuilder(self, options | {"output_arch": None}, hasher=hasher, resolve_statics=True)
             if self._late_unique_key is not None:
                 # Registration could not see these dependencies before the helper was defined.
                 owners = {func.module for func in builder.functions}
@@ -5201,8 +5264,11 @@ class Module:
                         self.references.add(owner)
                         owner.dependents.add(self)
             self.has_unresolved_static_expressions = False
+            hasher = ModuleHasher(kernels, options, builder=builder)
+            for kernel in builder.kernels:
+                self._cache_kernel_tid_extent_limit(kernel, block_dim)
 
-        self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
+        self.hashers[block_dim] = hasher
         self.resolved_options[block_dim] = options
         return self.hashers[block_dim].get_hash()
 
@@ -5247,6 +5313,8 @@ class Module:
         hasher = self.hashers.get(block_dim)
         if hasher is None:
             return {}
+        if rebuild and hasher.resolved_det_launch_metadata is not None:
+            return hasher.resolved_det_launch_metadata
 
         builder_options = options | {"output_arch": None}
         snapshot = {}
