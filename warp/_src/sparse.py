@@ -3532,7 +3532,6 @@ def _bsr_axpy_padded_fill(
     while write >= y_beg:
         use_x = bool(False)
         use_y = bool(False)
-        col = int(0)
 
         if x_block >= x_beg and y_block >= y_beg:
             x_col = x_columns[x_block]
@@ -3540,19 +3539,14 @@ def _bsr_axpy_padded_fill(
             if x_col == y_col:
                 use_x = True
                 use_y = True
-                col = x_col
             elif x_col > y_col:
                 use_x = True
-                col = x_col
             else:
                 use_y = True
-                col = y_col
         elif x_block >= x_beg:
             use_x = True
-            col = x_columns[x_block]
         else:
             use_y = True
-            col = y_columns[y_block]
 
         value = y_values.dtype(0.0)
         if use_x:
@@ -3562,8 +3556,6 @@ def _bsr_axpy_padded_fill(
             value += beta * y_values[y_block, br, bc]
             y_block -= 1
 
-        if br == 0 and bc == 0:
-            y_columns[write] = col
         y_values[write, br, bc] = value
 
         write -= 1
@@ -3571,7 +3563,12 @@ def _bsr_axpy_padded_fill(
 
 @wp.kernel(enable_backward=False)
 def _bsr_axpy_padded_finalize(
+    x_offsets: wp.array[int],
+    x_row_counts: wp.array[int],
+    x_columns: wp.array[int],
+    y_offsets: wp.array[int],
     y_row_counts: wp.array[int],
+    y_columns: wp.array[int],
     row_block_counts: wp.array[int],
 ):
     row = wp.tid()
@@ -3580,8 +3577,39 @@ def _bsr_axpy_padded_finalize(
 
     if block_count < 0:
         y_row_counts[row] = 0
-    else:
-        y_row_counts[row] = block_count
+        return
+
+    x_beg = x_offsets[row]
+    x_block = _bsr_row_end(x_offsets, x_row_counts, row) - 1
+    y_beg = y_offsets[row]
+    y_block = _bsr_row_end(y_offsets, y_row_counts, row) - 1
+    write = int(y_beg + block_count - 1)
+
+    while write >= y_beg:
+        if x_block >= x_beg and y_block >= y_beg:
+            x_col = x_columns[x_block]
+            y_col = y_columns[y_block]
+            if x_col == y_col:
+                col = x_col
+                x_block -= 1
+                y_block -= 1
+            elif x_col > y_col:
+                col = x_col
+                x_block -= 1
+            else:
+                col = y_col
+                y_block -= 1
+        elif x_block >= x_beg:
+            col = x_columns[x_block]
+            x_block -= 1
+        else:
+            col = y_columns[y_block]
+            y_block -= 1
+
+        y_columns[write] = col
+        write -= 1
+
+    y_row_counts[row] = block_count
 
 
 class bsr_axpy_work_arrays:
@@ -3743,7 +3771,12 @@ def bsr_axpy(
             dim=y.nrow,
             device=y.device,
             inputs=[
+                x.offsets,
+                x.row_counts,
+                x.columns,
+                y.offsets,
                 y.row_counts,
+                y.columns,
                 row_block_counts,
             ],
         )
