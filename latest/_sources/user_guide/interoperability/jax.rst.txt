@@ -760,10 +760,12 @@ just focus on the differences:
   On CPU, ``JaxCallableGraphMode.JAX`` and ``JaxCallableGraphMode.NONE`` run without graph capture.
   The Warp graph modes require CUDA and raise an error on CPU.
   ``JaxCallableGraphMode.WARP`` caches captured graphs for reuse.
-  Use ``graph_cache_max`` to limit the number of cached graphs,
-  and call :func:`clear_jax_callable_graph_cache() <warp.clear_jax_callable_graph_cache>`
-  to release cached graph memory for one callable or all registered JAX callables.
-  These cache controls do not apply to the staged modes.
+  Use ``graph_cache_max`` to limit the number of cached graphs.
+  The staged modes keep their graphs and staging buffers without a limit.
+  Call :func:`clear_jax_callable_graph_cache() <warp.clear_jax_callable_graph_cache>`
+  between JAX calls to release the graphs and staging buffers of one callable or all JAX callables.
+  Pass ``graph_mode`` to release only the callables of one graph mode.
+  The next call captures again and copies the inputs omitted from ``stage_in_argnames`` again.
 - :func:`jax_kernel() <warp.jax_kernel>` and :func:`jax_callable() <warp.jax_callable>` take an optional
   ``module_preload_mode`` argument. The default, ``JaxModulePreloadMode.CURRENT_DEVICE``, preloads the module on the
   current JAX device. ``JaxModulePreloadMode.ALL_DEVICES`` preloads it on the host CPU and every supported local CUDA

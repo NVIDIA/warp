@@ -1269,10 +1269,12 @@ Benchmark both staged modes for the target workload.
 On CPU, <code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.JAX</span></code> and <code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.NONE</span></code> run without graph capture.
 The Warp graph modes require CUDA and raise an error on CPU.
 <code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.WARP</span></code> caches captured graphs for reuse.
-Use <code class="docutils literal notranslate"><span class="pre">graph_cache_max</span></code> to limit the number of cached graphs,
-and call <a class="reference internal" href="../../api_reference/_generated/warp.clear_jax_callable_graph_cache.html#warp.clear_jax_callable_graph_cache" title="warp.clear_jax_callable_graph_cache"><code class="xref py py-func docutils literal notranslate"><span class="pre">clear_jax_callable_graph_cache()</span></code></a>
-to release cached graph memory for one callable or all registered JAX callables.
-These cache controls do not apply to the staged modes.</p>
+Use <code class="docutils literal notranslate"><span class="pre">graph_cache_max</span></code> to limit the number of cached graphs.
+The staged modes keep their graphs and staging buffers without a limit.
+Call <a class="reference internal" href="../../api_reference/_generated/warp.clear_jax_callable_graph_cache.html#warp.clear_jax_callable_graph_cache" title="warp.clear_jax_callable_graph_cache"><code class="xref py py-func docutils literal notranslate"><span class="pre">clear_jax_callable_graph_cache()</span></code></a>
+between JAX calls to release the graphs and staging buffers of one callable or all JAX callables.
+Pass <code class="docutils literal notranslate"><span class="pre">graph_mode</span></code> to release only the callables of one graph mode.
+The next call captures again and copies the inputs omitted from <code class="docutils literal notranslate"><span class="pre">stage_in_argnames</span></code> again.</p>
 </li>
 <li><p><a class="reference internal" href="../../api_reference/_generated/warp.jax_kernel.html#warp.jax_kernel" title="warp.jax_kernel"><code class="xref py py-func docutils literal notranslate"><span class="pre">jax_kernel()</span></code></a> and <a class="reference internal" href="../../api_reference/_generated/warp.jax_callable.html#warp.jax_callable" title="warp.jax_callable"><code class="xref py py-func docutils literal notranslate"><span class="pre">jax_callable()</span></code></a> take an optional
 <code class="docutils literal notranslate"><span class="pre">module_preload_mode</span></code> argument. The default, <code class="docutils literal notranslate"><span class="pre">JaxModulePreloadMode.CURRENT_DEVICE</span></code>, preloads the module on the

@@ -514,11 +514,23 @@
 <h1>warp.clear_jax_callable_graph_cache<a class="headerlink" href="#warp-clear-jax-callable-graph-cache" title="Link to this heading">#</a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="warp.clear_jax_callable_graph_cache">
-<span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">clear_jax_callable_graph_cache</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">callable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/jax/ffi.py#L1926-L1935"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.clear_jax_callable_graph_cache" title="Link to this definition">#</a></dt>
-<dd><p>Clear the graph cache of the given callable or all callables if <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p>
+<span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">clear_jax_callable_graph_cache</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">callable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">graph_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/jax/ffi.py#L1928-L1977"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.clear_jax_callable_graph_cache" title="Link to this definition">#</a></dt>
+<dd><p>Release the graphs that Warp captured for JAX callables.</p>
+<p>Releases the graphs cached in <code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.WARP</span></code> mode, and the graphs and staging
+buffers kept in <code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.WARP_STAGED</span></code> and <code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.WARP_STAGED_EX</span></code>
+modes. Graphs that JAX captures in <code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.JAX</span></code> mode are not affected.</p>
+<p>Before releasing staging buffers, Warp synchronizes the CUDA devices that use them. Call this
+between JAX calls, not from another thread while a JAX callable may run. The next call
+captures a graph again, and in the staged modes copies the inputs omitted from
+<code class="docutils literal notranslate"><span class="pre">stage_in_argnames</span></code> again.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>callable</strong> (<em>FfiCallable</em><em> | </em><em>None</em>)</p>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>callable</strong> (<em>FfiCallable</em><em> | </em><em>None</em>) – The callable returned by <a class="reference internal" href="warp.jax_callable.html#warp.jax_callable" title="warp.jax_callable"><code class="xref py py-func docutils literal notranslate"><span class="pre">jax_callable()</span></code></a> to clear,
+or <code class="docutils literal notranslate"><span class="pre">None</span></code> to clear all JAX callables.</p></li>
+<li><p><strong>graph_mode</strong> (<a class="reference internal" href="warp.JaxCallableGraphMode.html#warp.JaxCallableGraphMode" title="warp._src.jax.ffi.JaxCallableGraphMode"><em>JaxCallableGraphMode</em></a><em> | </em><em>None</em>) – Clear only the callables created with this graph mode, or <code class="docutils literal notranslate"><span class="pre">None</span></code> to clear
+the callables of all graph modes.</p></li>
+</ul>
 </dd>
 </dl>
 </dd></dl>
