@@ -1539,6 +1539,20 @@ def get_default_arg_value(func, name, value):
         # function arguments.
         return value
 
+    if value is None and func.func is not None and func.input_types.get(name) is not None:
+        declared = func.input_types.get(name)
+        # An explicit ``None`` default keeps the declared parameter type. A type that
+        # cannot represent ``None`` would bind an uninitialized value, so reject it.
+        if not warp._src.types.is_array(declared) or warp._src.types.matches_array_class(
+            declared, warp._src.types.fixedarray
+        ):
+            raise TypeError(
+                f"Unsupported None default for argument '{name}' of function '{func.key}': "
+                f"type {warp._src.types.type_repr(declared)} cannot represent None"
+            )
+        # The function body receives a ``None`` constant of that type.
+        return Var(None, type=declared, constant=None)
+
     return Var(None, type=type(value), constant=value)
 
 
@@ -1550,7 +1564,12 @@ def bind_call_arg_nodes(func, call_node):
     except TypeError:
         return {}
 
-    default_args = {k: v for k, v in func.defaults.items() if k not in bound_args.arguments and v is not None}
+    default_args = {
+        k: v
+        for k, v in func.defaults.items()
+        if k not in bound_args.arguments
+        and (v is not None or (func.func is not None and func.input_types.get(k) is not None))
+    }
     apply_defaults(bound_args, default_args)
     return bound_args.arguments
 
@@ -3149,7 +3168,8 @@ class Adjoint:
             default_vars = {
                 k: get_default_arg_value(func, k, v)
                 for k, v in func.defaults.items()
-                if k not in bound_args.arguments and v is not None
+                if k not in bound_args.arguments
+                and (v is not None or (func.func is not None and func.input_types.get(k) is not None))
             }
             apply_defaults(bound_args, default_vars)
 
