@@ -10,6 +10,7 @@ import inspect
 import linecache
 import math
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -2586,6 +2587,886 @@ class TestCodeGen(unittest.TestCase):
         adj = codegen.Adjoint(contains_truncating_string)
         self.assertEqual(adj.tree.body[0].name, "contains_truncating_string")
         self.assertEqual(adj.source, textwrap.dedent(inspect.getsource(contains_truncating_string)))
+
+    def _load_module_level_function(self, source, name):
+        """Execute ``source`` from a new temporary file and return its function ``name``.
+
+        A module-level function is the kind whose parse is deferred: a function nested in a test
+        parses when it is declared. Each call compiles a new code object, so no source shared
+        with an earlier declaration is reused.
+        """
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        path = os.path.join(tmpdir.name, "fixture.py")
+        self.addCleanup(linecache.cache.pop, path, None)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(source)
+        namespace = {"__file__": path, "__name__": "fixture"}
+        exec(compile(source, path, "exec"), namespace)
+        return namespace[name]
+
+    def _load_truncating_function(self, body):
+        """Load a module-level function whose fast source slice is truncated.
+
+        The function has the shape of ``contains_truncating_string``. Its parse is deferred to the
+        first use, where the fallback recovers the full source.
+        """
+        return self._load_module_level_function(f'def truncating():\n    return """\n{body}\n"""\n', "truncating")
+
+    def test_source_settles_before_tree_is_read(self):
+        """Read the source of an adjoint not parsed yet: it is the recovered source, not the truncated slice."""
+        func = self._load_truncating_function("not indented past the def")
+        expected = textwrap.dedent(inspect.getsource(func))
+
+        adj = codegen.Adjoint(func)
+
+        self.assertEqual(adj.source, expected)
+        self.assertEqual(adj.fun_lineno, func.__code__.co_firstlineno)
+        self.assertEqual(adj.source_lines, expected.splitlines())
+        self.assertEqual(adj.tree.body[0].name, "truncating")
+
+    def test_fallback_uses_lines_read_at_declaration(self):
+        """Recover a truncated slice from the file as declared, even if the file changed before the first parse."""
+        func = self._load_truncating_function("as declared")
+        adj = codegen.Adjoint(func)
+
+        # Rewrite the file with a body of another length, so the line cache sees the change.
+        path = func.__code__.co_filename
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('def truncating():\n    return """\nas edited after the declaration\n"""\n')
+        linecache.checkcache(path)
+
+        self.assertEqual(adj.tree.body[0].name, "truncating")
+        self.assertIn("as declared", adj.source)
+        self.assertNotIn("as edited", adj.source)
+
+    def test_exec_function_raises_at_declaration(self):
+        """Raise when declaring a function whose source can't be read, not when it is first used."""
+        namespace = {"__name__": "exec_fixture", "wp": wp}
+        exec(compile("def generated(x: float):\n    return x\n", "<generated>", "exec"), namespace)
+
+        with self.assertRaisesRegex(RuntimeError, "exec"):
+            wp.func(module="test_exec_function_raises_at_declaration")(namespace["generated"])
+
+    def test_unparsable_source_raises_at_declaration(self):
+        """Raise when declaring a function whose dedented source can't parse, not when it is first used."""
+
+        # The string's second line, at column 0, leaves nothing for dedent to remove. A
+        # docstring would not do: formatters reindent docstrings.
+        def unparsable(x: float):
+            s = """first line
+second line at column 0"""
+            return x
+
+        with self.assertRaises(IndentationError):
+            codegen.Adjoint(unparsable)
+        with self.assertRaises(IndentationError):
+            wp.func(module="test_unparsable_source_raises_at_declaration")(unparsable)
+
+    def test_unparsable_tail_raises_at_declaration(self):
+        """Raise when declaring a function whose last statement continues at column 0, past the fast slice."""
+
+        # The fast slice stops at the line at column 0, so it dedents cleanly, but ends inside the
+        # string or the call: the full function can't dedent.
+        def unparsable_string(x: float):
+            y = x
+            """
+note at column 0
+"""
+
+        def unparsable_call(x: float):
+            wp.printf("""value
+""")
+
+        # The quotes inside the first string even the count of triple quotes in the slice.
+        def unparsable_after_quoted_quotes(x: float):
+            wp.printf('"""')
+            """
+note at column 0
+"""
+
+        with self.assertRaises(IndentationError):
+            codegen.Adjoint(unparsable_string)
+        with self.assertRaises(IndentationError):
+            codegen.Adjoint(unparsable_call)
+        with self.assertRaises(IndentationError):
+            codegen.Adjoint(unparsable_after_quoted_quotes)
+        with self.assertRaises(IndentationError):
+            wp.kernel(module="test_codegen_unparsable_tail_raises_at_declaration")(unparsable_after_quoted_quotes)
+
+    def test_lambda_raises_at_declaration(self):
+        """Raise when declaring a lambda as a kernel, not when it is first launched."""
+        # A lambda's source is the statement that holds it, which doesn't define a function.
+        with self.assertRaises(AttributeError):
+            wp.kernel(module="test_codegen_lambda_raises_at_declaration")(lambda a: None)
+
+    def test_nested_function_parses_at_declaration(self):
+        """Parse a nested function when it is declared, once for all the kernels that a factory declares from it."""
+
+        def make_kernel(scale, module_name):
+            def scale_all(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = a[i] * scale
+
+            return wp.kernel(module=module_name)(scale_all)
+
+        with mock.patch.object(ast, "parse", wraps=ast.parse) as parse:
+            kernel_1 = make_kernel(1.0, "test_codegen_nested_function_parses_at_declaration_1")
+            self.assertEqual(parse.call_count, 1)
+
+            kernel_2 = make_kernel(2.0, "test_codegen_nested_function_parses_at_declaration_2")
+            self.assertEqual(parse.call_count, 1)
+
+            kernel_1.module.get_module_hash()
+            kernel_2.module.get_module_hash()
+            self.assertEqual(parse.call_count, 1)
+
+    def test_wrapper_retargeted_before_first_parse_keeps_declared_body(self):
+        """Keep the body a kernel was declared with when its wrapper is retargeted before the first parse."""
+        source = textwrap.dedent(
+            """\
+            import functools
+
+            import warp as wp
+
+
+            def write_one(out: wp.array[int]):
+                out[0] = 1
+
+
+            def write_two(out: wp.array[int]):
+                out[0] = 2
+
+
+            @functools.wraps(write_one)
+            def operation(out: wp.array[int]):
+                write_one(out)
+            """
+        )
+        operation = self._load_module_level_function(source, "operation")
+        kernel = wp.kernel(module="test_codegen_wrapper_retargeted_before_first_parse_keeps_declared_body")(operation)
+
+        # Retarget the wrapper in place, as IPython's autoreload does when the file is edited.
+        operation.__wrapped__ = operation.__globals__["write_two"]
+
+        self.assertEqual(kernel.adj.tree.body[0].name, "write_one")
+        self.assertIn("out[0] = 1", kernel.adj.source)
+        self.assertNotIn("out[0] = 2", kernel.adj.source)
+
+        out = wp.zeros(1, dtype=int, device="cpu")
+        wp.launch(kernel, dim=1, inputs=[out], device="cpu")
+        self.assertEqual(out.numpy()[0], 1)
+
+    def test_assignment_before_parse_is_kept(self):
+        """Keep a value assigned to an adjoint's source fields before its source is first parsed."""
+        source = "def assigned(x: float):\n    return x\n"
+
+        # A fresh function for each field, so each assignment happens before the parse.
+        adj = codegen.Adjoint(self._load_module_level_function(source, "assigned"))
+        adj.source = "def assigned(x: float):\n    return x + 1.0\n"
+        self.assertEqual(adj.tree.body[0].name, "assigned")
+        self.assertEqual(adj.source, "def assigned(x: float):\n    return x + 1.0\n")
+
+        adj = codegen.Adjoint(self._load_module_level_function(source, "assigned"))
+        adj.fun_lineno = 99
+        self.assertEqual(adj.tree.body[0].name, "assigned")
+        self.assertEqual(adj.fun_lineno, 99)
+
+        adj = codegen.Adjoint(self._load_module_level_function(source, "assigned"))
+        adj.source_lines = ["custom"]
+        self.assertEqual(adj.tree.body[0].name, "assigned")
+        self.assertEqual(adj.source_lines, ["custom"])
+
+    def test_declaration_does_not_parse(self):
+        """Parse a module-level function and kernel on the first hash, once each, however often they are declared."""
+        module_name = "test_codegen_declaration_does_not_parse"
+        source = textwrap.dedent(
+            """\
+            import warp as wp
+
+
+            def double(x: float):
+                return x * 2.0
+
+
+            def double_all(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = double(a[i])
+            """
+        )
+        double_all = self._load_module_level_function(source, "double_all")
+
+        with mock.patch.object(ast, "parse", wraps=ast.parse) as parse:
+            double_all.__globals__["double"] = wp.func(module=module_name)(double_all.__globals__["double"])
+            kernel = wp.kernel(module=module_name)(double_all)
+            redeclared = wp.kernel(module=f"{module_name}_redeclared")(double_all)
+            self.assertEqual(parse.call_count, 0)
+
+            kernel.module.get_module_hash()
+            self.assertEqual(parse.call_count, 2)
+
+            kernel.module.mark_modified()
+            kernel.module.get_module_hash()
+            self.assertEqual(parse.call_count, 2)
+
+            # A second declaration of the same function shares its parse.
+            redeclared.module.get_module_hash()
+            self.assertEqual(parse.call_count, 2)
+
+    def test_dependency_scan_runs_on_first_hash(self):
+        """Scan a declaration for the modules it calls on the first hash that reaches it."""
+        source = textwrap.dedent(
+            """\
+            import warp as wp
+
+
+            def add_one(x: float):
+                return x + 1.0
+
+
+            def add_one_twice(x: float):
+                return add_one(x) * 2.0
+
+
+            def apply(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = add_one_twice(a[i])
+            """
+        )
+        apply = self._load_module_level_function(source, "apply")
+        fixture = apply.__globals__
+
+        add_one = wp.func(module="test_codegen_dependency_scan_runs_on_first_hash_c")(fixture["add_one"])
+        fixture["add_one"] = add_one
+        add_one_twice = wp.func(module="test_codegen_dependency_scan_runs_on_first_hash_b")(fixture["add_one_twice"])
+        fixture["add_one_twice"] = add_one_twice
+        kernel = wp.kernel(module="test_codegen_dependency_scan_runs_on_first_hash_a")(apply)
+
+        self.assertEqual(kernel.module.references, set())
+        self.assertEqual(add_one_twice.module.references, set())
+
+        kernel.module.get_module_hash()
+
+        self.assertIn(add_one_twice.module, kernel.module.references)
+        self.assertIn(add_one.module, add_one_twice.module.references)
+
+    def test_static_still_evaluated_at_declaration(self):
+        """Evaluate ``wp.static()`` when the kernel is declared, although its source is parsed later."""
+        value = 1.0
+
+        def read_static(a: wp.array[float]):
+            a[0] = wp.static(value)
+
+        kernel = wp.kernel(module="test_codegen_static_still_evaluated_at_declaration")(read_static)
+        value = 2.0  # rebinds the closure's cell after the declaration
+
+        a = wp.zeros(1, dtype=float, device="cpu")
+        wp.launch(kernel, dim=1, inputs=[a], device="cpu")
+
+        self.assertEqual(a.numpy()[0], 1.0)
+
+    def test_generic_kernel_dependency_scanned_on_first_hash(self):
+        """Scan a generic kernel for the modules it calls, although the hash covers only its overloads."""
+        source = textwrap.dedent(
+            """\
+            from typing import Any
+
+            import warp as wp
+
+
+            def apply(a: wp.array[Any]):
+                i = wp.tid()
+                a[i] = a.dtype(add_one(float(a[i])))
+            """
+        )
+
+        def add_one(x: float):
+            return x + 1.0
+
+        add_one = wp.func(module="test_codegen_generic_kernel_dependency_scanned_on_first_hash_b")(add_one)
+
+        apply = self._load_module_level_function(source, "apply")
+        apply.__globals__["add_one"] = add_one
+        kernel = wp.kernel(module="test_codegen_generic_kernel_dependency_scanned_on_first_hash_a")(apply)
+        wp.overload(kernel, [wp.array[wp.float32]])
+        self.assertEqual(kernel.module.references, set())
+
+        kernel.module.get_module_hash()
+
+        self.assertIn(add_one.module, kernel.module.references)
+
+    def _add_python_modules(self, *suffixes):
+        """Add an empty Python module to ``sys.modules`` for each suffix, named after the test.
+
+        Each stands for a user's file. They are removed, with their Warp modules, when the test ends.
+        """
+        python_modules = []
+        for suffix in suffixes:
+            name = f"{self._testMethodName}_{suffix}"
+            python_module = types.ModuleType(name)
+            python_module.__loader__ = object()
+            sys.modules[name] = python_module
+            self.addCleanup(sys.modules.pop, name, None)
+            self.addCleanup(wp._src.context.user_modules.pop, name, None)
+            python_modules.append(python_module)
+        return python_modules
+
+    @staticmethod
+    def _declare_in(python_module, func, reloads=False):
+        """Declare ``func`` as a Warp function of ``python_module``, as a reload of its file would if ``reloads``."""
+        if reloads:
+            # What Warp takes for a reload: a declaration in a module whose loader changed.
+            python_module.__loader__ = object()
+        func.__module__ = python_module.__name__
+        return wp.func(func)
+
+    def _declare_kernel_in(self, python_module, *statements, **names):
+        """Declare a module-level kernel in ``python_module``, with ``names`` bound in its globals.
+
+        It takes the array ``a``, and its body is ``i = wp.tid()`` followed by ``statements``.
+        """
+        body = "".join(f"    {statement}\n" for statement in statements)
+        source = f"import warp as wp\n\n\ndef apply(a: wp.array[float]):\n    i = wp.tid()\n{body}"
+        apply = self._load_module_level_function(source, "apply")
+        apply.__globals__.update(names)
+        apply.__module__ = python_module.__name__
+        return wp.kernel(apply)
+
+    def test_reload_keeps_module_whose_loaded_code_does_not_call_it(self):
+        """Keep a module loaded on a reload when only a declaration never hashed calls into the reloaded one."""
+        module_a, module_b = self._add_python_modules("a", "b")
+
+        def add_one(x: float):
+            return x + 1.0
+
+        # ``add_one_unused`` calls into the second module, but no kernel calls it, so no hash reaches it.
+        source = "def add_one_unused(x: float):\n    return add_one(x)\n"
+        add_one_unused = self._load_module_level_function(source, "add_one_unused")
+        add_one_unused.__globals__["add_one"] = self._declare_in(module_b, add_one)
+        self._declare_in(module_a, add_one_unused)
+        kernel = self._declare_kernel_in(module_a, "a[i] = 1.0")
+
+        a = wp.zeros(1, dtype=float, device="cpu")
+        wp.launch(kernel, dim=1, inputs=[a], device="cpu")
+        self.assertTrue(kernel.module.execs)
+
+        def add_two(x: float):
+            return x + 2.0
+
+        self._declare_in(module_b, add_two, reloads=True)
+
+        # The loaded code doesn't call into the reloaded module, so it stays loaded and still runs.
+        self.assertTrue(kernel.module.execs)
+        b = wp.zeros(1, dtype=float, device="cpu")
+        wp.launch(kernel, dim=1, inputs=[b], device="cpu")
+        self.assertEqual(b.numpy()[0], 1.0)
+
+    def test_reload_follows_bindings_at_first_hash(self):
+        """Unload, on a reload, a module whose kernel calls into the reloaded one through a later binding."""
+        module_a, module_b, module_c = self._add_python_modules("a", "b", "c")
+
+        def identity(x: float):
+            return x
+
+        self._declare_in(module_c, identity)
+        kernel = self._declare_kernel_in(module_a, "a[i] = helper(a[i])", helper=None)
+
+        # Reload an unrelated module before the kernel's first hash, while its callee is unbound:
+        # the kernel must not be scanned then.
+        def identity_again(x: float):
+            return x
+
+        self._declare_in(module_c, identity_again, reloads=True)
+
+        # Bound after the kernel is declared, as an import placed late to break a cycle would be.
+        def add_one(x: float):
+            return x + 1.0
+
+        kernel.func.__globals__["helper"] = self._declare_in(module_b, add_one)
+
+        a = wp.zeros(1, dtype=float, device="cpu")
+        wp.launch(kernel, dim=1, inputs=[a], device="cpu")
+        self.assertTrue(kernel.module.execs)
+
+        def add_two(x: float):
+            return x + 2.0
+
+        self._declare_in(module_b, add_two, reloads=True)
+
+        self.assertFalse(kernel.module.execs)
+
+    def test_reload_restores_helper_missing_at_first_hash(self):
+        """Build a kernel again once a reload restores the helper that its module lacked at the first hash."""
+        module_a, module_b = self._add_python_modules("a", "b")
+
+        def add_one(x: float):
+            return x + 1.0
+
+        module_b.add_one = self._declare_in(module_b, add_one)
+        kernel = self._declare_kernel_in(module_a, "a[i] = helper.add_one(a[i])", helper=module_b)
+
+        # Reload the helper's module with the function renamed.
+        del module_b.add_one
+
+        def add_uno(x: float):
+            return x + 1.0
+
+        module_b.add_uno = self._declare_in(module_b, add_uno, reloads=True)
+
+        a = wp.zeros(1, dtype=float, device="cpu")
+        with self.assertRaises(codegen.WarpCodegenAttributeError):
+            wp.launch(kernel, dim=1, inputs=[a], device="cpu")
+
+        # Reload it again with the name restored.
+        def add_one_again(x: float):
+            return x + 1.0
+
+        module_b.add_one = self._declare_in(module_b, add_one_again, reloads=True)
+
+        wp.launch(kernel, dim=1, inputs=[a], device="cpu")
+        self.assertEqual(a.numpy()[0], 1.0)
+
+    def test_dependency_scan_records_module_missing_a_local_binding(self):
+        """Depend on the module that a kernel-local binding reads a function from, even while it lacks that function."""
+        module_a, module_b = self._add_python_modules("a", "b")
+
+        # The helper's module declares a function, so its Warp module exists, but not ``add_one``.
+        def add_two(x: float):
+            return x + 2.0
+
+        add_two = self._declare_in(module_b, add_two)
+        kernel = self._declare_kernel_in(module_a, "f = helper.add_one", "a[i] = f(a[i])", helper=module_b)
+        self.assertEqual(kernel.module.references, set())
+
+        kernel.module.get_module_hash()
+
+        self.assertEqual(kernel.module.references, {add_two.module})
+        self.assertEqual(set(add_two.module.dependents), {kernel.module})
+
+    def test_dependency_scan_skips_module_named_on_the_way_to_a_value(self):
+        """Don't depend on a module that a dotted name only passes through to reach a value."""
+        module_a, module_b = self._add_python_modules("a", "b")
+
+        # The helper's module declares a function, so its Warp module exists, and holds the value read.
+        def add_two(x: float):
+            return x + 2.0
+
+        add_two = self._declare_in(module_b, add_two)
+        module_b.SCALE = 2.0
+        package = types.ModuleType("package")
+        package.helper = module_b
+        kernel = self._declare_kernel_in(module_a, "a[i] = package.helper.SCALE", package=package)
+
+        kernel.module.get_module_hash()
+
+        self.assertEqual(kernel.module.references, set())
+        self.assertEqual(set(add_two.module.dependents), set())
+
+    def _write_package(self, package, sources):
+        """Write a package with a module per source, importable until the test ends, and return its folder's parent."""
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        os.mkdir(os.path.join(tmpdir.name, package))
+        for stem, source in sources.items():
+            with open(os.path.join(tmpdir.name, package, f"{stem}.py"), "w", encoding="utf-8") as f:
+                f.write(textwrap.dedent(source))
+            name = package if stem == "__init__" else f"{package}.{stem}"
+            self.addCleanup(sys.modules.pop, name, None)
+            self.addCleanup(wp._src.context.user_modules.pop, name, None)
+        sys.path.insert(0, tmpdir.name)
+        self.addCleanup(sys.path.remove, tmpdir.name)
+        return tmpdir.name
+
+    def test_kernel_registered_during_first_hash_is_built(self):
+        """Build a kernel that a lookup made by its module's first hash registers in that module."""
+        package = "test_codegen_kernel_registered_during_first_hash_is_built"
+        module_name = f"{package}_shared"
+        self.addCleanup(wp._src.context.user_modules.pop, module_name, None)
+        # Looking up ``increment`` imports the file that also registers ``fill`` in the same module.
+        self._write_package(
+            package,
+            {
+                "__init__": """\
+                    def __getattr__(name):
+                        if name == "increment":
+                            from .extra import increment
+
+                            return increment
+                        raise AttributeError(name)
+                    """,
+                "extra": f"""\
+                    import warp as wp
+
+
+                    @wp.func(module="{module_name}")
+                    def increment(x: int):
+                        return x + 1
+
+
+                    @wp.kernel(module="{module_name}")
+                    def fill(out: wp.array[int]):
+                        out[0] = 7
+                    """,
+                "user": f"""\
+                    import warp as wp
+
+                    import {package}
+
+
+                    @wp.kernel(module="{module_name}")
+                    def apply(out: wp.array[int]):
+                        out[0] = {package}.increment(0)
+                    """,
+            },
+        )
+
+        user = importlib.import_module(f"{package}.user")
+        out = wp.zeros(1, dtype=int, device="cpu")
+        wp.launch(user.apply, dim=1, inputs=[out], device="cpu")
+        self.assertEqual(out.numpy()[0], 1)
+
+        extra = importlib.import_module(f"{package}.extra")
+        wp.launch(extra.fill, dim=1, inputs=[out], device="cpu")
+        self.assertEqual(out.numpy()[0], 7)
+
+    def test_function_declared_on_every_lookup_is_hashed(self):
+        """Hash and run a kernel whose callee is declared anew on every lookup: the hash doesn't retry forever."""
+        module_name = "test_codegen_function_declared_on_every_lookup_is_hashed"
+        source = textwrap.dedent(
+            f"""\
+            import warp as wp
+
+
+            class Operations:
+                @property
+                def scale(self):
+                    @wp.func(module="{module_name}")
+                    def scale(x: float) -> float:
+                        return x * 2.0
+
+                    return scale
+
+
+            operations = Operations()
+
+
+            def apply(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = operations.scale(a[i])
+            """
+        )
+        apply = self._load_module_level_function(source, "apply")
+        kernel = wp.kernel(module=module_name)(apply)
+        create_hasher = wp._src.context.ModuleHasher.__init__
+        attempts = []
+
+        def count_attempts(hasher, *args, **kwargs):
+            attempts.append(None)
+            if len(attempts) > 100:
+                # Fail where a hash that never settles would hang.
+                raise AssertionError("the module hash doesn't settle")
+            return create_hasher(hasher, *args, **kwargs)
+
+        a = wp.ones(4, dtype=float, device="cpu")
+        with mock.patch.object(wp._src.context.ModuleHasher, "__init__", count_attempts):
+            wp.launch(kernel, dim=4, inputs=[a], device="cpu")
+
+        self.assertEqual(a.numpy().tolist(), [2.0, 2.0, 2.0, 2.0])
+
+    def test_overload_declared_during_first_hash_is_hashed(self):
+        """Hash an overload that a lookup declares after the first hash already folded in its function."""
+        package = "test_codegen_overload_declared_during_first_hash_is_hashed"
+        # Looking up ``ext`` imports the file that adds an overload to ``base.f``. The kernel's
+        # first statement hashes ``base.f`` before ``helper`` looks ``ext`` up.
+        self._write_package(
+            package,
+            {
+                "__init__": """\
+                    import importlib
+
+
+                    def __getattr__(name):
+                        if name == "ext":
+                            return importlib.import_module(".ext", __name__)
+                        raise AttributeError(name)
+                    """,
+                "base": """\
+                    import warp as wp
+
+
+                    @wp.func
+                    def f(x: float) -> float:
+                        return x + 1.0
+                    """,
+                "ext": """\
+                    import warp as wp
+
+                    from .base import f
+
+
+                    @wp.func
+                    def f(x: int) -> int:
+                        return x + 10
+
+
+                    @wp.func
+                    def g(x: int) -> int:
+                        return x * 0
+                    """,
+                "user": f"""\
+                    import warp as wp
+
+                    import {package}
+                    from {package} import base
+
+
+                    @wp.func
+                    def helper(x: int) -> int:
+                        return base.f(x) + {package}.ext.g(x)
+
+
+                    @wp.kernel
+                    def apply(a: wp.array[float], b: wp.array[int]):
+                        i = wp.tid()
+                        a[i] = base.f(a[i])
+                        b[i] = helper(b[i])
+                    """,
+            },
+        )
+
+        user = importlib.import_module(f"{package}.user")
+        module = user.apply.module
+
+        first_hash = module.get_module_hash()
+        module.mark_modified()
+        complete_hash = module.get_module_hash()
+        self.assertEqual(first_hash, complete_hash)
+
+        a = wp.zeros(1, dtype=float, device="cpu")
+        b = wp.zeros(1, dtype=int, device="cpu")
+        wp.launch(user.apply, dim=1, inputs=[a, b], device="cpu")
+        self.assertEqual(a.numpy()[0], 1.0)
+        self.assertEqual(b.numpy()[0], 10)
+
+    def test_first_hash_declares_no_instance_of_function_called_from_generic_function(self):
+        """Hash a kernel that calls a generic function: the generic function that this one calls gets no instance.
+
+        The kernel's call has constant arguments, so the hash can tell their types and declares
+        the instance that the call resolves to. The hash covers the generic function, not that
+        instance, so the call that the instance makes stays unresolved until a build. Looking
+        names up before the hash must not resolve it either.
+        """
+        module_name = "test_codegen_first_hash_declares_no_instance_of_function_called_from_generic_function"
+        source = textwrap.dedent(
+            f"""\
+            from typing import Any
+
+            import warp as wp
+
+            SHIFT = 2
+
+
+            @wp.func(module="{module_name}")
+            def inner(x: float, shift: Any):
+                return x + float(shift)
+
+
+            @wp.func(module="{module_name}")
+            def outer(x: float, shift: Any):
+                return inner(x, shift)
+
+
+            @wp.kernel(module="{module_name}")
+            def apply(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = outer(1.0, SHIFT)
+            """
+        )
+        apply = self._load_module_level_function(source, "apply")
+        outer = apply.func.__globals__["outer"]
+        inner = apply.func.__globals__["inner"]
+
+        apply.module.get_module_hash()
+
+        self.assertEqual(len(outer.user_overloads), 1)
+        self.assertEqual(inner.user_overloads, {})
+
+        a = wp.zeros(2, dtype=float, device="cpu")
+        wp.launch(apply, dim=2, inputs=[a], device="cpu")
+        self.assertEqual(a.numpy().tolist(), [3.0, 3.0])
+
+    def _launch_while_importing(self, package, user_source, binds_late=False):
+        """Launch a kernel for the first time while a thread imports a module that the kernel refers to.
+
+        The module is ``package.sub``, which ``package`` imports on first access. Its import takes
+        2 s, then declares a ``module="unique"`` kernel, which takes the code generation lock.
+        ``user_source`` declares the kernel ``apply``. It runs in a child process, which is killed
+        at a time limit, since a deadlock here would hold that lock for every later test. Return
+        what the child printed last: the array that the kernel wrote.
+        """
+        root = self._write_package(
+            package,
+            {
+                "__init__": """\
+                    import importlib
+
+
+                    def __getattr__(name):
+                        if name == "sub":
+                            return importlib.import_module(".sub", __name__)
+                        raise AttributeError(name)
+                    """,
+                "sub": """\
+                    import time
+
+                    import warp as wp
+
+                    time.sleep(2.0)
+
+
+                    @wp.func
+                    def add_one(x: float) -> float:
+                        return x + 1.0
+
+
+                    @wp.kernel(module="unique")
+                    def fill(a: wp.array[float]):
+                        a[0] = 3.0
+                    """,
+            },
+        )
+        with open(os.path.join(root, "user.py"), "w", encoding="utf-8") as f:
+            f.write(user_source)
+        bind = f"import user\nuser.package = importlib.import_module({package!r})\n" if binds_late else ""
+        with open(os.path.join(root, "main.py"), "w", encoding="utf-8") as f:
+            f.write(
+                "import importlib\n"
+                "import threading\n"
+                "import time\n"
+                "\n"
+                "import warp as wp\n"
+                "\n"
+                "wp.config.quiet = True\n"
+                "wp.init()\n"
+                f"{bind}"
+                f'thread = threading.Thread(target=importlib.import_module, args=("{package}.sub",), daemon=True)\n'
+                "thread.start()\n"
+                "time.sleep(0.5)  # the import now holds its lock\n"
+                "import user\n"
+                "\n"
+                'a = wp.zeros(2, dtype=float, device="cpu")\n'
+                'wp.launch(user.apply, dim=2, inputs=[a], device="cpu")\n'
+                "thread.join()\n"
+                "print(a.numpy().tolist())\n"
+            )
+        env = dict(os.environ)
+        warp_root = os.path.dirname(os.path.dirname(os.path.abspath(wp.__file__)))
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (warp_root, env.get("PYTHONPATH"))))
+        try:
+            result = subprocess.run(
+                [sys.executable, os.path.join(root, "main.py")],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                cwd=root,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("the kernel's thread and the import wait for each other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()[-1]
+
+    def test_first_launch_waits_for_import_of_module_named_in_kernel(self):
+        """Launch a kernel while another thread imports a module that the kernel's body refers to."""
+        package = "test_codegen_first_launch_waits_for_import_of_module_named_in_kernel"
+        user_source = textwrap.dedent(
+            f"""\
+            import {package}
+            import warp as wp
+
+
+            @wp.kernel
+            def apply(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = {package}.sub.add_one(a[i])
+            """
+        )
+
+        printed = self._launch_while_importing(package, user_source)
+
+        self.assertEqual(printed, "[1.0, 1.0]")
+
+    def test_first_launch_waits_for_import_of_module_named_in_helper(self):
+        """Launch a kernel while another thread imports a module that a function it calls refers to."""
+        package = "test_codegen_first_launch_waits_for_import_of_module_named_in_helper"
+        user_source = textwrap.dedent(
+            f"""\
+            import {package}
+            import warp as wp
+
+
+            @wp.func
+            def helper(x: float) -> float:
+                return {package}.sub.add_one(x)
+
+
+            @wp.kernel
+            def apply(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = helper(a[i])
+            """
+        )
+
+        printed = self._launch_while_importing(package, user_source)
+
+        self.assertEqual(printed, "[1.0, 1.0]")
+
+    def test_first_launch_waits_for_import_of_module_bound_after_declaration(self):
+        """Launch a kernel while another thread imports a module that it refers to through a name bound late."""
+        package = "test_codegen_first_launch_waits_for_import_of_module_bound_after_declaration"
+        user_source = textwrap.dedent(
+            """\
+            import warp as wp
+
+            package = None  # bound once the kernel is declared, so its declaration can't look it up
+
+
+            @wp.kernel
+            def apply(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = package.sub.add_one(a[i])
+            """
+        )
+
+        printed = self._launch_while_importing(package, user_source, binds_late=True)
+
+        self.assertEqual(printed, "[1.0, 1.0]")
+
+    def test_unique_kernel_declaration_waits_for_import_of_module_named_in_helper(self):
+        """Declare a ``module="unique"`` kernel while another thread imports a module that a function it calls refers to."""
+        package = "test_codegen_unique_kernel_declaration_waits_for_import_of_module_named_in_helper"
+        user_source = textwrap.dedent(
+            f"""\
+            import {package}
+            import warp as wp
+
+
+            @wp.func
+            def helper(x: float) -> float:
+                return {package}.sub.add_one(x)
+
+
+            @wp.kernel(module="unique")
+            def apply(a: wp.array[float]):
+                i = wp.tid()
+                a[i] = helper(a[i])
+            """
+        )
+
+        printed = self._launch_while_importing(package, user_source)
+
+        self.assertEqual(printed, "[1.0, 1.0]")
 
     def test_extract_function_source_refreshes_stale_linecache(self):
         """Reject stale line-cache content during fast source extraction.

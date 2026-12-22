@@ -3102,6 +3102,8 @@ _late_modules: weakref.WeakValueDictionary[str, Module] = weakref.WeakValueDicti
 _late_module_ids = itertools.count()
 _late_module_lock = threading.RLock()
 _cpu_exec_ids = itertools.count()
+# Counts the calls to Module.mark_modified() on any module, so that a hash can tell whether it is already stale.
+_modification_count = 0
 
 
 def _lookup_registered_module(name: str) -> Module | None:
@@ -3181,7 +3183,8 @@ def _get_module(name: str, qualname: str | None = None) -> Module:
             def unload_recursive(module, visited):
                 module.unload()
                 visited.add(module)
-                for d in module.dependents:
+                # A copy: another thread's first launch can add a dependent meanwhile.
+                for d in tuple(module.dependents):
                     if d not in visited:
                         unload_recursive(d, visited)
 
@@ -3566,6 +3569,9 @@ class ModuleHasher:
         # generic kernels are hashed via their instantiated overloads
         for kernel in kernels:
             if kernel.is_generic:
+                # Hashing covers only the overloads, never the generic kernel's own adjoint, so run
+                # the dependency scan that its registration deferred here.
+                kernel.adj.run_pending_reference_scans()
                 for ovl in kernel.overloads.values():
                     old_hash = ovl.hash
                     ovl.hash = self.hash_kernel(ovl, default_grid_stride)
@@ -4936,7 +4942,7 @@ class Module:
             self.has_unresolved_static_expressions = True
 
         if not self.defer_reference_scan:
-            self._find_references(kernel.adj)
+            kernel.adj.schedule_reference_scan(self)
 
         # for a reload of module on next launch
         self.mark_modified()
@@ -4999,7 +5005,7 @@ class Module:
         if func.adj.has_unresolved_static_expressions:
             self.has_unresolved_static_expressions = True
 
-        self._find_references(func.adj)
+        func.adj.schedule_reference_scan(self)
 
         # for a reload of module on next launch
         self.mark_modified()
@@ -5053,6 +5059,16 @@ class Module:
                 self.references.add(ref)
                 ref.dependents.add(self)
 
+        def add_ref_to_python_module(python_module):
+            # A lookup that stops at a Python module found it without the function looked up, as
+            # after a reload of a file where the function was renamed. Depend on that module's
+            # Warp module, so that the reload that brings the function back unloads this module,
+            # which then builds again on its next launch.
+            name = warp._src.module_registry.resolve_module_name(python_module.__name__)
+            ref = user_modules.get(name)
+            if ref is not None:
+                add_ref(ref)
+
         callable_arg_values = getattr(adj, "callable_arg_values", None) or {}
         syntax = adj.syntax()
         local_variables = syntax.assigned_name_ids
@@ -5076,6 +5092,8 @@ class Module:
                     # if this is a user-defined function, add a module reference
                     if isinstance(func, warp._src.context.Function) and func.module is not None:
                         add_ref(func.module)
+                    elif isinstance(func, types.ModuleType):
+                        add_ref_to_python_module(func)
 
                     if isinstance(func, warp._src.context.Function) and not func.is_builtin():
                         # Function targets can come from arguments or defaults;
@@ -5117,7 +5135,10 @@ class Module:
                             # most dotted names are built-ins and types of the Warp namespace
                             obj = getattr(warp, rest, None)
                         else:
-                            obj, _ = adj.resolve_static_expression(node, eval_types=False)
+                            obj, path = adj.resolve_static_expression(node, eval_types=False)
+                            if isinstance(obj, types.ModuleType) and obj is adj.resolve_path(path[:-1]):
+                                # the lookup stopped at a module that lacks the last name
+                                add_ref_to_python_module(obj)
                     if isinstance(obj, GradWrapper):
                         obj = obj.func
                     if isinstance(obj, Function) and obj.module is not None:
@@ -5131,7 +5152,94 @@ class Module:
             if isinstance(arg.type, warp._src.codegen.Struct) and arg.type.module is not None:
                 add_ref(arg.type.module)
 
-    @synchronized(_codegen_lock)
+    def _look_up_names(self, kernels, *, check_bindings: bool = False) -> None:
+        """Look up every name referenced by ``kernels`` and by the functions they call.
+
+        A lookup can run code, such as the import behind a package's lazy attribute, and that
+        code can wait for ``_codegen_lock``, as the declaration of a ``module="unique"`` kernel
+        does. A thread that looked such a name up while holding that lock would deadlock with
+        the one that imports. So the first lookup of each name runs here, before the hash takes
+        the lock, once per function. Nothing found here is kept: the hash looks every name up
+        again.
+
+        This visits the functions that :class:`ModuleHasher` hashes. It declares nothing: unlike
+        the hash, it doesn't resolve calls, only the names in them.
+        """
+        stack = []
+        for kernel in kernels:
+            # the hash scans a generic kernel for its dependencies, and hashes its overloads
+            stack.append(kernel.adj)
+            stack.extend(overload.adj for overload in kernel.overloads.values())
+
+        # Marked only once every function reachable from them is done too, so that another
+        # thread never skips a function whose callees are still being looked up here.
+        visited = set()
+        followed = set()  # the functions whose overloads were added to the stack
+        while stack:
+            adj = stack.pop()
+            if adj._names_looked_up or adj in visited:
+                continue
+            visited.add(adj)
+            try:
+                syntax = adj.syntax(check_bindings=check_bindings)
+            except Exception:
+                # a source that can't be parsed raises from the hash
+                continue
+
+            names = syntax.external_names
+            if names is None:
+                # Kept with the syntax, which the adjoints of one source share: a factory declares
+                # the same kernel many times. The function that a call runs, and those it takes
+                # as arguments, are among the names, so the calls themselves are left out.
+                local_variables = syntax.assigned_name_ids
+                arg_names = adj.arg_types
+                names = []
+                for node, key in syntax.references:
+                    if key is None or type(node) is ast.Call:
+                        continue
+                    root, _, rest = key.partition(".")
+                    if root not in local_variables and root not in arg_names:
+                        names.append((node, key, root, rest))
+                names = syntax.external_names = tuple(names)
+
+            warp_roots = {}  # per root name of a dotted path, whether it is the Warp namespace
+            found = [*adj.resolved_static_expressions.values()]
+            for node, key, root, rest in names:
+                try:
+                    if not rest:
+                        found.append(adj.resolve_external_reference(key))
+                    else:
+                        in_warp = warp_roots.get(root)
+                        if in_warp is None:
+                            in_warp = warp_roots[root] = adj.resolve_external_reference(root) is warp
+                        if not in_warp or "." in rest:
+                            # a name of the Warp namespace runs no code of the user's
+                            found.append(adj.resolve_static_expression(node, eval_types=False)[0])
+                except Exception:
+                    # the name may not be defined yet
+                    pass
+
+            while found:
+                obj = found.pop()
+                func = obj.func if isinstance(obj, GradWrapper) else obj
+                if not isinstance(func, Function) or func.is_builtin() or func in followed:
+                    continue
+                followed.add(func)
+                for overload in (func.user_overloads | func.user_templates).values():
+                    if overload.generic_parent is not None:
+                        # an instance of a generic function: the hash covers the generic one
+                        continue
+                    stack.append(overload.adj)
+                    # a parameter's default can be a function, which a call that omits it runs
+                    found.extend(overload.defaults.values())
+                    if overload.custom_grad_func:
+                        stack.append(overload.custom_grad_func.adj)
+                    if overload.custom_replay_func:
+                        stack.append(overload.custom_replay_func.adj)
+
+        for adj in visited:
+            adj._names_looked_up = True
+
     def _get_unique_declaration_hash(self, kernel):
         """Choose whether a unique declaration can reuse a registered kernel.
 
@@ -5139,38 +5247,60 @@ class Module:
         share within the same Python globals, but its artifact key must wait for
         the build. Fully bound declarations use the content hash directly.
         """
-        block_dim = self.options["block_dim"]
-        options = self.resolve_options(warp.config, block_dim=block_dim)
-        hasher = ModuleHasher(self._get_live_kernels(), options, check_bindings=True)
-        module_hash = hasher.hash_unique_declaration(kernel)
-        if hasher.needs_private_declaration or kernel.adj.has_unresolved_static_expressions:
-            self._late_unique_key = kernel.key
-            return None
-        if hasher.fallbacks:
-            self._builtin_fallbacks = hasher.fallbacks
-            self._late_unique_key = kernel.key
-            return module_hash
-        self.hashers[block_dim] = hasher
-        self.resolved_options[block_dim] = options
-        return module_hash
+        # the module was created for this declaration: it holds no other kernel
+        self._look_up_names((kernel,), check_bindings=True)
 
-    @synchronized(_codegen_lock)
+        with _codegen_lock:
+            block_dim = self.options["block_dim"]
+            options = self.resolve_options(warp.config, block_dim=block_dim)
+            hasher = ModuleHasher(self._get_live_kernels(), options, check_bindings=True)
+            module_hash = hasher.hash_unique_declaration(kernel)
+            if hasher.needs_private_declaration or kernel.adj.has_unresolved_static_expressions:
+                self._late_unique_key = kernel.key
+                return None
+            if hasher.fallbacks:
+                self._builtin_fallbacks = hasher.fallbacks
+                self._late_unique_key = kernel.key
+                return module_hash
+            self.hashers[block_dim] = hasher
+            self.resolved_options[block_dim] = options
+            return module_hash
+
     def hash_module(self) -> bytes:
         """Get the hash of the module for the current block_dim.
 
         This function always creates a new ``ModuleHasher`` and computes the hash.
         """
-        block_dim = self.options["block_dim"]
-        if self._late_unique_key is not None:
-            self.hashers.pop(block_dim, None)
-            return self.get_module_hash(block_dim)
+        self._look_up_names(self._get_live_kernels())
 
-        options = self.resolve_options(warp.config)
-        self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
-        self.resolved_options[block_dim] = options
-        return self.hashers[block_dim].get_hash()
+        with _codegen_lock:
+            block_dim = self.options["block_dim"]
+            if self._late_unique_key is not None:
+                self.hashers.pop(block_dim, None)
+                return self.get_module_hash(block_dim)
 
-    @synchronized(_codegen_lock)
+            hasher, options = self._create_hasher()
+            self.hashers[block_dim] = hasher
+            self.resolved_options[block_dim] = options
+            return hasher.get_hash()
+
+    def _create_hasher(self, block_dim: int | None = None) -> tuple[ModuleHasher, dict]:
+        """Hash the module's kernels for a block_dim variant, and return the hasher with its options.
+
+        A lookup made while hashing can run code that declares kernels or functions, as a package's
+        lazy attribute does: in this module, which the hash then misses, or in another one, after
+        the hash folded in what that one declared before. So hash again when any module changed
+        meanwhile. A lookup that declares something on every access never settles, so the last of
+        a few attempts stands.
+        """
+        for _ in range(3):
+            modification_count = _modification_count
+            options = self.resolve_options(warp.config, block_dim=block_dim)
+            hasher = ModuleHasher(self._get_live_kernels(), options)
+            if _modification_count == modification_count:
+                break
+        return hasher, options
+
     def get_module_hash(self, block_dim: int | None = None) -> bytes:
         """Get the hash of the module for a block_dim variant.
 
@@ -5180,31 +5310,36 @@ class Module:
         if block_dim is None:
             block_dim = self.options["block_dim"]
 
-        if block_dim in self.hashers and not self.has_unresolved_static_expressions:
-            return self.hashers[block_dim].get_hash()
+        if block_dim not in self.hashers:
+            self._look_up_names(self._get_live_kernels())
 
-        options = self.resolve_options(warp.config, block_dim=block_dim)
-        # If all implicit builtins still resolve as at declaration, ordinary
-        # hashing suffices. A shadowing definition introduces a late dependency.
-        needs_validation = self._late_unique_key is not None and (
-            not self._builtin_fallbacks
-            or any(name in namespace for namespace, names in self._builtin_fallbacks for name in names)
-        )
-        if needs_validation or self.has_unresolved_static_expressions:
-            builder = ModuleBuilder(self, options | {"output_arch": None})
-            if self._late_unique_key is not None:
-                # Registration could not see these dependencies before the helper was defined.
-                owners = {func.module for func in builder.functions}
-                owners.update(struct.module for struct in builder.structs)
-                for owner in owners:
-                    if owner is not None and owner is not self:
-                        self.references.add(owner)
-                        owner.dependents.add(self)
-            self.has_unresolved_static_expressions = False
+        with _codegen_lock:
+            if block_dim in self.hashers and not self.has_unresolved_static_expressions:
+                return self.hashers[block_dim].get_hash()
 
-        self.hashers[block_dim] = ModuleHasher(self._get_live_kernels(), options)
-        self.resolved_options[block_dim] = options
-        return self.hashers[block_dim].get_hash()
+            options = self.resolve_options(warp.config, block_dim=block_dim)
+            # If all implicit builtins still resolve as at declaration, ordinary
+            # hashing suffices. A shadowing definition introduces a late dependency.
+            needs_validation = self._late_unique_key is not None and (
+                not self._builtin_fallbacks
+                or any(name in namespace for namespace, names in self._builtin_fallbacks for name in names)
+            )
+            if needs_validation or self.has_unresolved_static_expressions:
+                builder = ModuleBuilder(self, options | {"output_arch": None})
+                if self._late_unique_key is not None:
+                    # Registration could not see these dependencies before the helper was defined.
+                    owners = {func.module for func in builder.functions}
+                    owners.update(struct.module for struct in builder.structs)
+                    for owner in owners:
+                        if owner is not None and owner is not self:
+                            self.references.add(owner)
+                            owner.dependents.add(self)
+                self.has_unresolved_static_expressions = False
+
+            hasher, options = self._create_hasher(block_dim)
+            self.hashers[block_dim] = hasher
+            self.resolved_options[block_dim] = options
+            return hasher.get_hash()
 
     def _cache_kernel_tid_extent_limit(self, kernel: Kernel, block_dim: int) -> None:
         """Cache exact ``wp.tid()`` metadata from the kernel's latest build."""
@@ -5903,6 +6038,9 @@ class Module:
         self.unload()
 
     def mark_modified(self):
+        global _modification_count
+        _modification_count += 1
+
         # clear hash data
         self.hashers = {}
         self.resolved_options = {}
