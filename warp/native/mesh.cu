@@ -3,6 +3,8 @@
 
 #include "warp.h"
 
+#include "apic.h"
+#include "apic_internal.h"
 #include "bvh.h"
 #include "cuda_util.h"
 #include "error.h"
@@ -479,8 +481,16 @@ static bool mesh_refit_device(wp::Mesh& m, wp::Mesh* mesh_device, bool update_po
 int wp_mesh_refit_device(uint64_t id)
 {
     wp::Mesh m;
-    if (mesh_get_descriptor(id, m))
+    if (mesh_get_descriptor(id, m)) {
+        ContextGuard guard(m.context);
+
+        // Native CUDA graph nodes replay this update in-process, but the APIC
+        // stream cannot reconstruct it. Record the operation so saving rejects it.
+        if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM))
+            apic_record_mesh_refit(state, id);
+
         return mesh_refit_device(m, reinterpret_cast<wp::Mesh*>(id), /*update_points=*/false);
+    }
 
     wp::set_error_string("Warp error: invalid mesh id");
     return 0;
@@ -496,6 +506,16 @@ int wp_mesh_set_points_device(uint64_t id, wp::array_t<wp::vec3> points)
             );
             return 0;
         }
+
+        // Check for a recording capture on the mesh's device, where the update is enqueued, not
+        // on whichever device is current.
+        ContextGuard guard(m.context);
+
+        // Record that the assignment happened, so that saving rejects the graph, and leave the
+        // array out of the record. Registering its buffer would make a later save read the
+        // buffer, which may be released by then if a branch body that assigned it was discarded.
+        if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM))
+            apic_record_mesh_set_array(state, APIC_OP_MESH_SET_POINTS, id, nullptr, nullptr, 0, 0, 0);
 
         m.points = points;
         if (!mesh_refit_device(m, reinterpret_cast<wp::Mesh*>(id), /*update_points=*/true))
@@ -522,9 +542,14 @@ void wp_mesh_set_velocities_device(uint64_t id, wp::array_t<wp::vec3> velocities
             return;
         }
 
+        // As for points: check on the mesh's device and record the operation only, without the
+        // array.
+        ContextGuard guard(m.context);
+        if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM))
+            apic_record_mesh_set_array(state, APIC_OP_MESH_SET_VELOCITIES, id, nullptr, nullptr, 0, 0, 0);
+
         m.velocities = velocities;
 
-        ContextGuard guard(m.context);
         wp::Mesh* mesh_device = (wp::Mesh*)id;
         wp_memcpy_h2d(WP_CURRENT_CONTEXT, &mesh_device->velocities, &m.velocities, sizeof(m.velocities));
         mesh_set_descriptor(id, m);

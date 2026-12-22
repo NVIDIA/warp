@@ -2865,50 +2865,65 @@ static bool apic_live_only_op_name(uint32_t op_type, const char** op_name, const
     }
 }
 
-// Returns the op_type of the first operation in `data` whose replay depends on a
-// process-local handle -- BVH refit/rebuild (a live BVH pointer), a HashGrid
-// update (a live grid_id), or a child graph (a live APICState) -- or that saving
-// does not support yet, such as a non-contiguous array copy, or 0 if the stream
-// is fully serializable. Recurses into capture_if / capture_while branch bodies.
-// Deriving non-serializability from the finalized stream, rather than from a flag
-// set eagerly when an op is recorded, means an op that a branch body discards when
-// it unwinds no longer blocks a later save. Callers validate the stream first, so
-// record sizes and nested operation counts are trusted here.
-static uint32_t apic_stream_first_nonserializable_op(const uint8_t* data, uint32_t operation_count)
+// Returns the op_type of the first operation in `data` that `matches` accepts, or 0 if there
+// is none. Recurses into capture_if / capture_while branch bodies. Callers validate the stream
+// first, so record sizes and nested operation counts are trusted here.
+static uint32_t apic_stream_first_op(const uint8_t* data, uint32_t operation_count, bool (*matches)(uint32_t op_type))
 {
     const uint8_t* ptr = data;
     for (uint32_t i = 0; i < operation_count; ++i) {
         const auto* header = reinterpret_cast<const APICOpHeader*>(ptr);
-        switch (header->op_type) {
-        case APIC_OP_BVH_REFIT:
-        case APIC_OP_BVH_REBUILD:
-        case APIC_OP_HASH_GRID_UPDATE:
-        case APIC_OP_CHILD_GRAPH:
-        case APIC_OP_MESH_REFIT:
-        case APIC_OP_MESH_SET_POINTS:
-        case APIC_OP_MESH_SET_VELOCITIES:
-        case APIC_OP_VOLUME_REBUILD:
-        case APIC_OP_VOLUME_GET_TILES:
-        case APIC_OP_VOLUME_GET_VOXELS:
-        case APIC_OP_ARRAY_COPY:
+        if (matches(header->op_type))
             return header->op_type;
-        case APIC_OP_IF:
-        case APIC_OP_WHILE: {
+        if (header->op_type == APIC_OP_IF || header->op_type == APIC_OP_WHILE) {
             const auto* rec = reinterpret_cast<const APICCondRecord*>(ptr);
             const uint8_t* branch_a = ptr + sizeof(APICCondRecord);
             const uint8_t* branch_b = branch_a + rec->branch_a_size;
-            if (uint32_t op = apic_stream_first_nonserializable_op(branch_a, rec->branch_a_op_count))
+            if (uint32_t op = apic_stream_first_op(branch_a, rec->branch_a_op_count, matches))
                 return op;
-            if (uint32_t op = apic_stream_first_nonserializable_op(branch_b, rec->branch_b_op_count))
+            if (uint32_t op = apic_stream_first_op(branch_b, rec->branch_b_op_count, matches))
                 return op;
-            break;
-        }
-        default:
-            break;
         }
         ptr += header->total_size;
     }
     return 0;
+}
+
+static bool apic_op_is_nonserializable(uint32_t op_type)
+{
+    switch (op_type) {
+    case APIC_OP_BVH_REFIT:
+    case APIC_OP_BVH_REBUILD:
+    case APIC_OP_HASH_GRID_UPDATE:
+    case APIC_OP_CHILD_GRAPH:
+    case APIC_OP_MESH_REFIT:
+    case APIC_OP_MESH_SET_POINTS:
+    case APIC_OP_MESH_SET_VELOCITIES:
+    case APIC_OP_VOLUME_REBUILD:
+    case APIC_OP_VOLUME_GET_TILES:
+    case APIC_OP_VOLUME_GET_VOXELS:
+    case APIC_OP_ARRAY_COPY:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool apic_op_is_mesh_array_assignment(uint32_t op_type)
+{
+    return op_type == APIC_OP_MESH_SET_POINTS || op_type == APIC_OP_MESH_SET_VELOCITIES;
+}
+
+// Returns the op_type of the first operation in `data` whose replay depends on a
+// process-local handle -- BVH refit/rebuild (a live BVH pointer), a HashGrid
+// update (a live grid_id), or a child graph (a live APICState) -- or that saving
+// does not support yet, such as a non-contiguous array copy, or 0 if the stream
+// is fully serializable. Deriving non-serializability from the finalized stream,
+// rather than from a flag set eagerly when an op is recorded, means an op that a
+// branch body discards when it unwinds no longer blocks a later save.
+static uint32_t apic_stream_first_nonserializable_op(const uint8_t* data, uint32_t operation_count)
+{
+    return apic_stream_first_op(data, operation_count, apic_op_is_nonserializable);
 }
 
 // ============================================================================
@@ -4091,16 +4106,30 @@ bool wp_apic_state_save(APICState* state, const char* path, int target_arch, voi
     // actionable error instead of writing a .wrp that crashes at replay. The
     // check scans the finalized stream, so ops discarded by branch-capture
     // unwinding do not count.
-    const uint32_t nonserializable_op
+    uint32_t nonserializable_op
         = apic_stream_first_nonserializable_op(state->operation_stream.data(), state->operation_count);
+    // A CUDA capture of a mesh array assignment records a copy of the mesh descriptor from the
+    // host stack of that call, so replaying the graph in-process is not an alternative to offer.
+    // Report such an assignment wherever it sits in the stream: the errors for the operations
+    // that can precede it recommend in-process replay.
+    bool cuda_mesh_assignment = false;
+    if (device_type == APIC_DEVICE_CUDA) {
+        if (const uint32_t assignment = apic_stream_first_op(
+                state->operation_stream.data(), state->operation_count, apic_op_is_mesh_array_assignment
+            )) {
+            nonserializable_op = assignment;
+            cuda_mesh_assignment = true;
+        }
+    }
     const char* live_only_op;
     const char* handle_kind;
     if (apic_live_only_op_name(nonserializable_op, &live_only_op, &handle_kind)) {
         wp::set_error_string(
             "Warp APIC error: Cannot serialize a captured graph that records %s: the %s handle is process-local and "
-            "cannot be "
-            "saved to a .wrp. Replay the captured graph in-process instead of saving it.",
-            live_only_op, handle_kind
+            "cannot be saved to a .wrp. %s",
+            live_only_op, handle_kind,
+            cuda_mesh_assignment ? "Make the assignment before the capture instead."
+                                 : "Replay the captured graph in-process instead of saving it."
         );
         return false;
     }
