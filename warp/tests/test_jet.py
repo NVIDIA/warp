@@ -475,6 +475,39 @@ class TestJetSpace(unittest.TestCase):
             jet_module._register("sin", misnamed_sine)
         self.assertEqual(len(sin.overloads), before)
 
+    def test_grad_rejects_jet_return(self):
+        """wp.grad() refuses a function returning a jet instead of seeding only its value field."""
+        J1 = wp.JetSpace((wp.float32,))
+        J1_2ND = wp.JetSpace2((wp.float32,))
+
+        @wp.func
+        def cube(x: Any):
+            return x * x * x
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def first_order(out: wp.array[float]):
+            out[0] = wp.grad(cube)(J1.seed(2.0)).value
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def second_order(out: wp.array[float]):
+            out[0] = wp.grad(cube)(J1_2ND.seed(2.0)).value
+
+        J_MAT_2ND = wp.JetSpace2((wp.mat22,))
+
+        @wp.func
+        def double(m: Any):
+            return m + m
+
+        @wp.kernel(module="unique", enable_backward=False)
+        def second_order_matrix(out: wp.array[float]):
+            adj = wp.grad(double)(J_MAT_2ND.seed(wp.identity(n=2, dtype=float)))
+
+        out = wp.zeros(1, dtype=float, device="cpu")
+        for kernel in (first_order, second_order, second_order_matrix):
+            with self.subTest(kernel=kernel.key):
+                with self.assertRaisesRegex(wp.WarpCodegenError, "would seed only the jet's value field"):
+                    wp.launch(kernel, dim=1, outputs=[out], device="cpu")
+
     def test_jet_space_rejects_bad_width(self):
         """Check that a non-positive width is rejected."""
         with self.assertRaises(ValueError):

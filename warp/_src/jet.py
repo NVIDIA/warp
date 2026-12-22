@@ -102,6 +102,15 @@ from warp._src.types import float_types, matrix, quaternion, type_is_quaternion,
 _CACHE = {}
 _CACHE2 = {}
 
+# ids of the jet structs of every space created so far, so that wp.grad() can refuse a
+# jet-valued return instead of seeding only its value field.
+_JET_TYPE_IDS = set()
+
+
+def is_jet_type(t) -> bool:
+    """Whether ``t`` is a jet type of a space created by :func:`JetSpace` or :func:`JetSpace2`."""
+    return id(t) in _JET_TYPE_IDS
+
 
 def _range_safe_compute_type(dtype):
     """Return the type a ``dtype`` jet space computes squares and sums of squares in.
@@ -2662,6 +2671,8 @@ def _make_jet_space(width: int, dtype):
     _register("svd2", jet_svd2)
     _register("eig3", jet_eig3)
 
+    _JET_TYPE_IDS.update(id(t) for t in (JetScalar, JetVec2, JetVec3, JetMat22, JetMat33, JetMat32, JetMat23, JetQuat))
+
     return SimpleNamespace(
         width=width,
         dtype=dtype,
@@ -4324,6 +4335,16 @@ def _make_jet_space2(width: int, dtype):
     from warp._src.jet_matrix import make_matrix_types  # noqa: PLC0415
 
     matrices = make_matrix_types(width, dtype, Jet2Scalar, Jet2Vec2, Jet2Vec3, vec2_constant, vec3_constant)
+    _JET_TYPE_IDS.update(
+        id(t)
+        for t in (
+            Jet2Scalar,
+            Jet2Vec2,
+            Jet2Vec3,
+            Jet2Quat,
+            *(matrices[k] for k in ("mat22", "mat23", "mat32", "mat33")),
+        )
+    )
     return SimpleNamespace(
         width=width,
         dtype=dtype,
