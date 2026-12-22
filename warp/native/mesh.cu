@@ -272,12 +272,14 @@ uint64_t wp_mesh_create_device(
     int support_winding_number,
     int constructor_type,
     int* groups,
-    int bvh_leaf_size
+    int bvh_leaf_size,
+    wp::array_t<int> triangle_neighbors
 )
 {
     ContextGuard guard(context);
 
     wp::Mesh mesh(points, velocities, indices, num_points, num_tris);
+    mesh.triangle_neighbors = triangle_neighbors;
     const bool use_cubql = (constructor_type == BVH_CONSTRUCTOR_CUBQL);
 
     mesh.context = context ? context : wp_cuda_context_get_current();

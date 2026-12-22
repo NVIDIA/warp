@@ -121,7 +121,8 @@ WP_API uint64_t wp_mesh_create_host(
     int support_winding_number,
     int constructor_type,
     int* groups,
-    int bvh_leaf_size
+    int bvh_leaf_size,
+    wp::array_t<int> triangle_neighbors
 );
 WP_API void wp_mesh_destroy_host(uint64_t id);
 WP_API int wp_mesh_refit_host(uint64_t id);
@@ -136,7 +137,8 @@ WP_API uint64_t wp_mesh_create_device(
     int support_winding_number,
     int constructor_type,
     int* groups,
-    int bvh_leaf_size
+    int bvh_leaf_size,
+    wp::array_t<int> triangle_neighbors
 );
 WP_API int wp_mesh_check_indices_device(void* context, wp::array_t<int> indices, int num_points);
 WP_API void wp_mesh_destroy_device(uint64_t id);

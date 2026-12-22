@@ -111,9 +111,39 @@ bool wp_apic_register_mesh(APICState* state, uint64_t mesh_id)
     }
 
     // Device mesh: check-if-registered and register device arrays (cudaMemcpy D2H).
-    for (const auto& rec : state->mesh_records) {
-        if (rec.original_ptr == mesh_id)
+    for (auto& rec : state->mesh_records) {
+        if (rec.original_ptr != mesh_id)
+            continue;
+        // A saved mesh with adjacency must be one that existed: the adjacency describes
+        // the indices saved with it, and the indices refer to the points saved with them.
+        // Each save takes a new snapshot of any of these arrays that is also a kernel
+        // argument, so take a new snapshot of all of them here.
+        if (rec.triangle_neighbors_region_id == 0)
             return true;
+        // An array assigned to the mesh since the last save has a region of its own, so
+        // find the region of each array again. A larger snapshot belongs to an array that
+        // starts with the mesh's data. This save has already copied that array, so leave
+        // it whole.
+        auto refresh = [&](uint32_t& region_id, uint64_t size, uint32_t element_size, const void* data) {
+            region_id
+                = wp_apic_register_memory_region_by_ptr(state, reinterpret_cast<uint64_t>(data), size, element_size);
+            const auto region = state->memory_regions.find(region_id);
+            if (region != state->memory_regions.end() && region->second.size > size)
+                return true;
+            return apic_register_region_from_device(state, region_id, size, element_size, data);
+        };
+        const uint64_t points_size = mesh.num_points * sizeof(wp::vec3);
+        const uint64_t indices_size = mesh.num_tris * (3 * sizeof(int));
+        if (!refresh(rec.points_region_id, points_size, sizeof(wp::vec3), mesh.points.data))
+            return false;
+        if (rec.velocities_region_id != 0 && mesh.velocities.data
+            && !refresh(rec.velocities_region_id, points_size, sizeof(wp::vec3), mesh.velocities.data))
+            return false;
+        if (!refresh(rec.indices_region_id, indices_size, sizeof(int), mesh.indices.data))
+            return false;
+        return apic_register_region_from_device(
+            state, rec.triangle_neighbors_region_id, indices_size, sizeof(int), mesh.triangle_neighbors.data
+        );
     }
 
     bool ok = true;
@@ -139,6 +169,12 @@ bool wp_apic_register_mesh(APICState* state, uint64_t mesh_id)
             = register_region(reinterpret_cast<uint64_t>(mesh.velocities.data), vel_size, sizeof(wp::vec3));
     }
 
+    uint32_t triangle_neighbors_region_id = 0;
+    if (mesh.triangle_neighbors.data) {
+        triangle_neighbors_region_id
+            = register_region(reinterpret_cast<uint64_t>(mesh.triangle_neighbors.data), indices_size, sizeof(int));
+    }
+
     // A D2H snapshot of one of the mesh arrays failed; abort before recording the
     // mesh so capture_save fails loudly instead of saving a mesh missing its data.
     if (!ok)
@@ -154,6 +190,7 @@ bool wp_apic_register_mesh(APICState* state, uint64_t mesh_id)
     rec.indices_region_id = indices_region_id;
     rec.velocities_region_id = velocities_region_id;
     rec.original_ptr = mesh_id;
+    rec.triangle_neighbors_region_id = triangle_neighbors_region_id;
 
     state->mesh_records.push_back(rec);
     return true;

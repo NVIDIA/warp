@@ -1446,9 +1446,38 @@ bool apic_register_cpu_mesh(APICState* state, uint64_t mesh_id)
     if (!state || mesh_id == 0)
         return true;
 
-    for (const auto& rec : state->mesh_records) {
-        if (rec.original_ptr == mesh_id)
-            return true;
+    for (auto& rec : state->mesh_records) {
+        if (rec.original_ptr != mesh_id)
+            continue;
+        // A saved mesh with adjacency must be one that existed: the adjacency describes
+        // the indices saved with it, and the indices refer to the points saved with them.
+        // Each save takes a new snapshot of any of these arrays that is also a kernel
+        // argument, so take a new snapshot of all of them here.
+        wp::Mesh mesh;
+        if (rec.triangle_neighbors_region_id != 0 && wp::mesh_get_descriptor_host(mesh_id, mesh)) {
+            // An array assigned to the mesh since the last save has a region of its own,
+            // so find the region of each array again. A larger snapshot belongs to an
+            // array that starts with the mesh's data. This save has already copied that
+            // array, so leave it whole.
+            auto refresh = [&](uint32_t& region_id, uint64_t size, uint32_t element_size, const void* data) {
+                region_id = wp_apic_register_memory_region_by_ptr(
+                    state, reinterpret_cast<uint64_t>(data), size, element_size
+                );
+                const auto region = state->memory_regions.find(region_id);
+                if (region == state->memory_regions.end() || region->second.size <= size)
+                    wp_apic_register_memory_region(state, region_id, size, element_size, data);
+            };
+            const uint64_t points_size = mesh.num_points * sizeof(wp::vec3);
+            const uint64_t indices_size = mesh.num_tris * (3 * sizeof(int));
+            refresh(rec.points_region_id, points_size, sizeof(wp::vec3), mesh.points.data);
+            if (rec.velocities_region_id != 0 && mesh.velocities.data)
+                refresh(rec.velocities_region_id, points_size, sizeof(wp::vec3), mesh.velocities.data);
+            refresh(rec.indices_region_id, indices_size, sizeof(int), mesh.indices.data);
+            wp_apic_register_memory_region(
+                state, rec.triangle_neighbors_region_id, indices_size, sizeof(int), mesh.triangle_neighbors.data
+            );
+        }
+        return true;
     }
 
     wp::Mesh mesh;
@@ -1479,6 +1508,16 @@ bool apic_register_cpu_mesh(APICState* state, uint64_t mesh_id)
         wp_apic_register_memory_region(state, velocities_region_id, vel_size, sizeof(wp::vec3), mesh.velocities.data);
     }
 
+    uint32_t triangle_neighbors_region_id = 0;
+    if (mesh.triangle_neighbors.data) {
+        triangle_neighbors_region_id = wp_apic_register_memory_region_by_ptr(
+            state, reinterpret_cast<uint64_t>(mesh.triangle_neighbors.data), indices_size, sizeof(int)
+        );
+        wp_apic_register_memory_region(
+            state, triangle_neighbors_region_id, indices_size, sizeof(int), mesh.triangle_neighbors.data
+        );
+    }
+
     APICMeshRecord rec = {};
     rec.num_points = mesh.num_points;
     rec.num_tris = mesh.num_tris;
@@ -1489,6 +1528,7 @@ bool apic_register_cpu_mesh(APICState* state, uint64_t mesh_id)
     rec.indices_region_id = indices_region_id;
     rec.velocities_region_id = velocities_region_id;
     rec.original_ptr = mesh_id;
+    rec.triangle_neighbors_region_id = triangle_neighbors_region_id;
 
     state->mesh_records.push_back(rec);
     return true;
@@ -2019,6 +2059,10 @@ bool apic_parse_memory_regions(const uint8_t* data, size_t size, APICGraph* grap
 bool apic_create_meshes(APICGraph* graph)
 {
     for (const APICMeshRecord& rec : graph->mesh_records) {
+        if (rec.num_points < 0 || rec.num_tris < 0 || rec.num_tris > INT_MAX / 3) {
+            wp::set_error_string("Warp APIC error: invalid mesh vertex or triangle count");
+            return false;
+        }
         auto points_it = graph->regions.find(rec.points_region_id);
         auto indices_it = graph->regions.find(rec.indices_region_id);
 
@@ -2054,16 +2098,34 @@ bool apic_create_meshes(APICGraph* graph)
             }
         }
 
+        wp::array_t<int> triangle_neighbors = {};
+        if (rec.triangle_neighbors_region_id != 0) {
+            const size_t neighbors_size = size_t(rec.num_tris) * 3 * sizeof(int);
+            const auto neighbors_it = graph->regions.find(rec.triangle_neighbors_region_id);
+            if (neighbors_it == graph->regions.end() || !neighbors_it->second.ptr
+                || neighbors_it->second.size < neighbors_size || !neighbors_it->second.has_initial_data) {
+                wp::set_error_string(
+                    "Warp APIC error: mesh triangle adjacency region %u is missing, undersized, or uninitialized",
+                    rec.triangle_neighbors_region_id
+                );
+                return false;
+            }
+            triangle_neighbors.data = static_cast<int*>(neighbors_it->second.ptr);
+            triangle_neighbors.shape[0] = rec.num_tris * 3;
+            triangle_neighbors.strides[0] = sizeof(int);
+            triangle_neighbors.ndim = 1;
+        }
+
         uint64_t new_mesh_id;
         if (graph->device_type == APIC_DEVICE_CPU) {
             new_mesh_id = wp_mesh_create_host(
                 points, velocities, indices, rec.num_points, rec.num_tris, rec.support_winding_number,
-                rec.bvh_constructor, nullptr, rec.bvh_leaf_size
+                rec.bvh_constructor, nullptr, rec.bvh_leaf_size, triangle_neighbors
             );
         } else {
             new_mesh_id = wp_mesh_create_device(
                 graph->cuda_context, points, velocities, indices, rec.num_points, rec.num_tris,
-                rec.support_winding_number, rec.bvh_constructor, nullptr, rec.bvh_leaf_size
+                rec.support_winding_number, rec.bvh_constructor, nullptr, rec.bvh_leaf_size, triangle_neighbors
             );
         }
 

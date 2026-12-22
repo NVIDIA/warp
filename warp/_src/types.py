@@ -7422,12 +7422,14 @@ class Mesh:
         "points": _Var("points", array(dtype=vec3)),
         "velocities": _Var("velocities", array(dtype=vec3)),
         "indices": _Var("indices", array(dtype=int32)),
+        "triangle_neighbors": _Var("triangle_neighbors", array(dtype=int32)),
     }
 
     def __new__(cls, *args, **kwargs):
         instance = super().__new__(cls)
         instance.id = None
         instance._capture_retained_arrays = []
+        instance._triangle_neighbors = None
         return instance
 
     def __init__(
@@ -7439,6 +7441,7 @@ class Mesh:
         bvh_constructor: BvhConstructor | str | None = None,
         bvh_leaf_size: int | None = None,
         groups: array | None = None,
+        support_sign_normal_with_topology: builtins.bool = False,
     ):
         """Class representing a triangle mesh.
 
@@ -7472,6 +7475,14 @@ class Mesh:
             groups: Optional array of triangle group indices of data type :class:`warp.int32`. Any ``int32`` value
               is a valid group index, negative values included.
               Should be a 1D array with shape ``(num_tris)``.
+            support_sign_normal_with_topology: Build triangle adjacency for
+              :func:`warp.geometry.mesh_query_point_sign_normal_with_topology`. Requires indexed,
+              consistently oriented, vertex- and edge-manifold triangles. Coincident
+              vertices with different indices are not welded. Adjacency uses three
+              ``int32`` values per triangle. After changing triangle indices, call
+              ``refit(rebuild_topology=True)`` to refresh adjacency.
+              Captured queries support CPU/CUDA graph replay and serialization with
+              :func:`warp.capture_save` and :func:`warp.capture_load`.
 
         Raises:
             NotImplementedError: If called during CPU graph capture, which cannot record the build. Build the mesh
@@ -7515,6 +7526,14 @@ class Mesh:
         :func:`warp.mesh_query_point_sign_winding_number` requires."""
         self.runtime = warp._src.context.runtime
 
+        self.support_sign_normal_with_topology = support_sign_normal_with_topology
+        """Whether the mesh was built with the triangle adjacency that
+        :func:`warp.geometry.mesh_query_point_sign_normal_with_topology` requires."""
+        self._triangle_neighbors = None
+        if support_sign_normal_with_topology:
+            # filled in once the indices have been checked with the creation of the native mesh
+            self._triangle_neighbors = warp.empty(indices.size, dtype=int32, device=self.device)
+
         if bvh_constructor is None:
             if self.device.is_cpu:
                 bvh_constructor = BvhConstructor.SAH
@@ -7539,6 +7558,11 @@ class Mesh:
             elif bvh_leaf_size < 1:
                 raise ValueError(f"bvh_leaf_size must be greater than or equal to 1, current value: {bvh_leaf_size}")
 
+        # one empty descriptor stands in for every optional array that is absent
+        empty_arg = array().__ctype__() if not velocities or self._triangle_neighbors is None else None
+        velocities_arg = velocities.__ctype__() if velocities else empty_arg
+        neighbors_arg = self._triangle_neighbors.__ctype__() if self._triangle_neighbors is not None else empty_arg
+
         if self.device.is_cpu:
             if bvh_constructor == BvhConstructor.LBVH:
                 log_warning(
@@ -7548,7 +7572,7 @@ class Mesh:
 
             self.id = self.runtime.core.wp_mesh_create_host(
                 points.__ctype__(),
-                velocities.__ctype__() if velocities else array().__ctype__(),
+                velocities_arg,
                 indices.__ctype__(),
                 len(points),
                 int(indices.size // 3),
@@ -7556,13 +7580,14 @@ class Mesh:
                 bvh_constructor,
                 ctypes.c_void_p(groups.ptr) if groups else ctypes.c_void_p(0),
                 bvh_leaf_size,
+                neighbors_arg,
             )
         else:
             self._check_indices_device("create mesh")
             self.id = self.runtime.core.wp_mesh_create_device(
                 self.device.context,
                 points.__ctype__(),
-                velocities.__ctype__() if velocities else array().__ctype__(),
+                velocities_arg,
                 indices.__ctype__(),
                 len(points),
                 int(indices.size // 3),
@@ -7570,10 +7595,13 @@ class Mesh:
                 bvh_constructor,
                 ctypes.c_void_p(groups.ptr) if groups else ctypes.c_void_p(0),
                 bvh_leaf_size,
+                neighbors_arg,
             )
 
         if not self.id:
             raise RuntimeError(f"Failed to create mesh: {self.runtime.get_error_string()}")
+
+        self._refit_topology()
 
     def __del__(self):
         if not self.id:
@@ -7602,18 +7630,31 @@ class Mesh:
             ):
                 raise RuntimeError(f"Failed to {action}: {self.runtime.get_error_string()}")
 
-    def refit(self):
+    def refit(self, *, rebuild_topology: builtins.bool = False):
         """Refit the BVH to the current vertex positions and triangle indices.
 
         Call after modifying vertex positions or triangle indices in place. The
         number of vertices and triangles must stay fixed, and each index must stay
         in ``[0, len(points))``. A refit that fails on an index can leave the mesh
         partly refit, so fix the indices and refit again before querying it.
+        Position-only updates preserve triangle adjacency. For meshes constructed with
+        ``support_sign_normal_with_topology=True``, pass ``rebuild_topology=True``
+        after changing triangle indices, including changes to face or corner order.
+
+        Args:
+            rebuild_topology: Rebuild stored triangle adjacency from the current
+                indices. Has no effect on meshes without topology support. BVH
+                bounds and any winding-number data are updated regardless.
 
         Note:
             Under a CPU graph capture the refit is recorded and re-run on replay against the
             current ``points``. Such a graph is replay-only and cannot be serialized
             with :func:`warp.capture_save`.
+
+            Rebuilding the adjacency allocates memory, so capturing
+            ``refit(rebuild_topology=True)`` on a CUDA device requires the
+            device's memory pool to be enabled, see
+            :func:`warp.set_mempool_enabled`.
 
         Raises:
             RuntimeError: On the CPU, if an index is out of range. Under a CPU
@@ -7630,6 +7671,19 @@ class Mesh:
             if not self.runtime.core.wp_mesh_refit_device(self.id):
                 raise RuntimeError(f"Failed to refit mesh: {self.runtime.get_error_string()}")
             self.runtime.verify_cuda_device(self.device)
+        # The refit checks the indices, so rebuild the adjacency from them afterwards.
+        if rebuild_topology:
+            self._refit_topology()
+
+    def _refit_topology(self):
+        if self._triangle_neighbors is not None:
+            from warp._src.geometry.delaunay import tri_tri_adjacency  # noqa: PLC0415
+
+            neighbors = tri_tri_adjacency(
+                self.indices.reshape((-1, 3)), vertex_count=len(self.points), return_neighbor_edge_indices=False
+            )
+            # Keep the native descriptor and captured queries pointing at the same allocation.
+            warp.copy(self._triangle_neighbors, neighbors.flatten())
 
     def _retain_assigned_arrays(self, current, new):
         """Keep the arrays an assignment swaps alive while the native mesh can still read them.
@@ -7671,16 +7725,19 @@ class Mesh:
 
         This property is read-only, because the mesh keeps reading the array it was
         constructed with. Modify the array in place and call :meth:`refit` before
-        querying. The array's shape must remain unchanged. Construct a new mesh to
-        use a different index array.
+        querying. For meshes with topology support, use
+        ``refit(rebuild_topology=True)`` after index edits. The array's shape must
+        remain unchanged. Construct a new mesh to use a different index array.
         """
         return self._indices
 
     @indices.setter
     def indices(self, value):
+        # a mesh with topology support must rebuild its adjacency from the edited indices
+        refit = "refit(rebuild_topology=True)" if self._triangle_neighbors is not None else "refit()"
         raise AttributeError(
             "Mesh.indices is read-only because the mesh keeps reading the array it was constructed with. "
-            "Edit that array in place and call refit(), or construct a new Mesh."
+            f"Edit that array in place and call {refit}, or construct a new Mesh."
         )
 
     @property
@@ -7691,6 +7748,8 @@ class Mesh:
         but :meth:`refit` must be called manually after such modifications. Alternatively, assigning a new array
         to this property is also supported. The new array must have the same shape as the original, and once assigned,
         The :class:`Mesh` will automatically perform a refit operation based on the new vertex positions.
+        Assigning points preserves triangle adjacency. If triangle indices also changed,
+        call ``refit(rebuild_topology=True)`` on meshes with topology support before querying.
 
         Under a CPU graph capture, an assignment is recorded and applied on each replay, in capture order, followed by
         the refit. The property returns the new array immediately, but kernels see it only once the graph is

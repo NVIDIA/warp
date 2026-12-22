@@ -176,7 +176,8 @@ uint64_t wp_mesh_create_host(
     int support_winding_number,
     int constructor_type,
     int* groups,
-    int bvh_leaf_size
+    int bvh_leaf_size,
+    wp::array_t<int> triangle_neighbors
 )
 {
     if (!mesh_validate_indices_host(indices.data, num_tris * 3, num_points))
@@ -184,6 +185,7 @@ uint64_t wp_mesh_create_host(
 
     Mesh* m
         = new (wp_alloc_host(sizeof(Mesh), "(native:mesh)")) Mesh(points, velocities, indices, num_points, num_tris);
+    m->triangle_neighbors = triangle_neighbors;
     const bool use_cubql = (constructor_type == BVH_CONSTRUCTOR_CUBQL);
 
     m->lowers = static_cast<vec3*>(wp_alloc_host(sizeof(vec3) * num_tris, "(native:mesh)"));
@@ -417,7 +419,8 @@ WP_API uint64_t wp_mesh_create_device(
     int support_winding_number,
     int constructor_type,
     int* groups,
-    int bvh_leaf_size
+    int bvh_leaf_size,
+    wp::array_t<int> triangle_neighbors
 )
 {
     return 0;

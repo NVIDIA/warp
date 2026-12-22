@@ -2089,7 +2089,7 @@ Important CPU graph behavior and current limitations:
   replay. :func:`wp.capture_save() <warp.capture_save>` rejects graphs containing
   mesh refits or assignments to :attr:`Mesh.points <warp.Mesh.points>` or
   :attr:`Mesh.velocities <warp.Mesh.velocities>`. Queries against a mesh prepared
-  before capture can be saved.
+  before capture can be saved, including meshes with triangle adjacency.
 - :meth:`wp.Bvh.refit() <warp.Bvh.refit>`,
   :meth:`wp.Bvh.rebuild() <warp.Bvh.rebuild>`, :meth:`wp.Volume.rebuild() <warp.Volume.rebuild>`,
   :meth:`Volume.get_tiles() <warp.Volume.get_tiles>`, and
@@ -2131,7 +2131,7 @@ API Capture: Saving and Loading Graphs
     surface, the C ``wp_apic_*`` API, and the recorded operation set are all
     subject to change without a formal deprecation cycle. The writer and loader
     must use the same Warp version. The current writer and reader use format
-    version 20, which adds records for strided and indexed array fills.
+    version 21, which adds mesh triangle adjacency.
     Recapture graphs saved with earlier formats.
 
 The APIC operation stream lets Warp serialize a supported captured graph to
@@ -2616,7 +2616,9 @@ options, controls, and platform-specific notes.
 Current limitations of API Capture:
 
 - Only :class:`wp.Mesh <warp.Mesh>` object handles are serialized.
-  Refits and assignments to mesh points or velocities
+  Mesh triangle adjacency is saved and restored when present, so queries using
+  :func:`wp.geometry.mesh_query_point_sign_normal_with_topology() <warp.geometry.mesh_query_point_sign_normal_with_topology>`
+  can replay after loading. Refits and assignments to mesh points or velocities
   inside the captured graph cannot be saved on either CPU or CUDA.
   Serialization of :class:`wp.Volume <warp.Volume>`, :class:`wp.Bvh <warp.Bvh>`, and
   :class:`wp.HashGrid <warp.HashGrid>` resources is not yet supported.
@@ -2794,6 +2796,75 @@ hit face and barycentric coordinates, which can be passed to
 
     [[0.25 0.25 0.  ]]
 
+For indexed manifold meshes, enable topology-based pseudonormal signing when
+constructing the mesh. The closest-point query then gathers only the faces
+incident to its selected face, edge, or vertex, without a geometric epsilon.
+Normals and corner angles are computed at query time.
+
+Triangles that meet at a vertex must use the same vertex index. A mesh whose
+triangles each have their own copies of their vertices (a triangle soup) has no
+shared edges, and the query returns incorrect signs for it without a diagnostic.
+Weld coincident vertices before constructing such a mesh. Inside/outside signs
+also require a closed, nonintersecting surface whose faces are consistently
+wound counterclockwise when seen from outside. A mesh wound the other way gives
+the opposite signs.
+
+Sliver triangles can still produce incorrect signs: floating-point cancellation
+in the single-precision closest-feature calculation can select the wrong feature,
+even on an otherwise valid closed mesh. Topology-based accumulation does not
+remove this numerical limitation.
+
+.. testcode::
+
+    topology_points = wp.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=wp.vec3)
+    topology_indices = wp.array([0, 2, 1, 0, 3, 2, 0, 1, 3, 1, 2, 3], dtype=wp.int32)
+    topology_mesh = wp.Mesh(topology_points, topology_indices, support_sign_normal_with_topology=True)
+    topology_signs = wp.zeros(1)
+
+    @wp.kernel
+    def topology_sign_example(mesh_id: wp.handle, signs: wp.array[float]):
+        query = wp.geometry.mesh_query_point_sign_normal_with_topology(mesh_id, wp.vec3(0.1, 0.1, 0.1), 10.0)
+        if query.result:
+            signs[0] = query.sign
+
+    wp.launch(topology_sign_example, 1, inputs=[topology_mesh.id, topology_signs])
+    print(topology_signs.numpy())
+
+.. testoutput::
+
+    [-1.]
+
+After changing vertex positions in place, call ``topology_mesh.refit()``. After
+changing triangle indices in place, including face or corner order, call
+``topology_mesh.refit(rebuild_topology=True)`` before querying:
+
+.. testcode::
+
+    topology_mesh.points.assign([[0, 0, 0], [2, 0, 0], [0, 1, 0], [0, 0, 1]])
+    topology_mesh.refit()
+    topology_mesh.indices.assign([0, 3, 2, 0, 1, 3, 1, 2, 3, 0, 2, 1])
+    topology_mesh.refit(rebuild_topology=True)
+    wp.launch(topology_sign_example, 1, inputs=[topology_mesh.id, topology_signs])
+    print(topology_signs.numpy())
+
+.. testoutput::
+
+    [-1.]
+
+Assigning a new array to ``topology_mesh.points`` refits the mesh and keeps its
+adjacency, so index edits still need ``refit(rebuild_topology=True)``. Vertex and
+triangle counts must stay fixed, and ``mesh.indices`` is read-only: edit its
+contents in place, or construct a new mesh to use a different index array.
+
+A graph that queries a mesh prepared before the capture can be saved and loaded
+on CPU and CUDA. A graph that records a refit can be replayed but not saved. A
+graph that records an assignment to mesh points or velocities can be replayed on
+CPU; on CUDA, make the assignment before the capture. The limitations listed
+under :ref:`cpu_graphs` and :ref:`apic_save_load` have the details.
+
+The sign test is also available without a mesh, in single and double precision,
+as :func:`wp.geometry.pseudonormal_sign() <warp.geometry.pseudonormal_sign>`.
+
 The result object returned by :func:`wp.mesh_query_ray() <warp._src.lang.mesh_query_ray>` exposes the hit distance,
 face normal, face index, and barycentric coordinates:
 
@@ -2834,7 +2905,8 @@ face normal, face index, and barycentric coordinates:
 Users may update mesh vertex positions at runtime by modifying the points buffer,
 then calling :meth:`Mesh.refit()` to update bounds in the existing BVH.
 Triangle indices may also be modified in place while preserving vertex and triangle
-counts, followed by :meth:`Mesh.refit()`. ``mesh.indices`` is
+counts. After index edits, call ``mesh.refit(rebuild_topology=True)`` to refresh
+both the BVH bounds and any stored triangle adjacency. ``mesh.indices`` is
 read-only; construct a new :class:`Mesh` to replace the index buffer or change
 the vertex or triangle count.
 
