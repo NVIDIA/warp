@@ -271,6 +271,9 @@ class FfiKernel:
         self.launch_id = 0
         self.launch_descriptors = {}
 
+        # modules launched into graphs captured by JAX, see ffi_callback()
+        self.jax_graph_module_execs = set()
+
         in_out_argnames_list = in_out_argnames or []
         in_out_argnames = set(in_out_argnames_list)
         if len(in_out_argnames_list) != len(in_out_argnames):
@@ -594,6 +597,11 @@ class FfiKernel:
                 # of a cryptic native CUDA error (configured block_dim, max_blocks=0 below)
                 _validate_cluster_launch(hooks.cluster_dim, launch_bounds.size, block_dim, 0)
 
+                # JAX can capture this launch into a graph that it replays without calling back,
+                # so keep the module loaded even if it gets reloaded later
+                if wp._src.context.runtime.core.wp_cuda_stream_is_capturing(stream):
+                    self.jax_graph_module_execs.add(module_exec)
+
                 # launch the kernel (cluster_dim is cached on the hooks at load time)
                 if wp._src.context.runtime.core.wp_cuda_launch_kernel(
                     device.context,
@@ -695,6 +703,10 @@ class FfiCallable:
         # LRU cache of graphs captured by Warp
         self._graph_cache_max = graph_cache_max
         self.captures = collections.OrderedDict()
+
+        # resources used by graphs captured by JAX, see ffi_callback()
+        self.jax_graph_module_execs = set()
+        self.jax_graph_buffers = []
 
         # Selective staging: None means copy all, else copy only specified
         self.stage_in_argnames = set(stage_in_argnames) if stage_in_argnames else None
@@ -1112,8 +1124,10 @@ class FfiCallable:
                         with wp.ScopedCapture(external=True) as capture:
                             self.func(*arg_list)
 
-                        # keep a reference to the capture object to prevent required modules getting unloaded
-                        call_desc.for_device(device_ordinal).capture = capture
+                        # JAX owns the captured graph. It can capture the same call more than once and
+                        # replay any of those graphs without calling back, so retain what they all use.
+                        self.jax_graph_module_execs.update(capture.graph.module_execs)
+                        self.jax_graph_buffers.extend(capture.graph._deterministic_buffer_refs)
 
                     elif self.graph_mode == JaxCallableGraphMode.WARP:
                         # capturing with WARP
@@ -1953,7 +1967,8 @@ def clear_jax_callable_graph_cache(callable: FfiCallable | None = None, graph_mo
     if graph_mode is not None:
         callables = [c for c in callables if c.graph_mode == graph_mode]
 
-    # In JAX mode, a call's state keeps the modules of a graph that JAX owns loaded, so it stays.
+    # In JAX mode, the callable retains the resources of the graphs that JAX owns, which JAX can
+    # replay at any time, so they stay.
     staged_calls = [
         call_desc for c in callables if c.graph_mode in _STAGED_GRAPH_MODES for call_desc in c.call_descriptors.values()
     ]

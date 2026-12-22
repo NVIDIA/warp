@@ -4,6 +4,7 @@
 import concurrent.futures
 import contextlib
 import ctypes
+import gc
 import io
 import os
 import socket
@@ -1445,6 +1446,67 @@ def test_ffi_jax_callable_graph_replay_skips_module_load(test, device):
                         jax.block_until_ready(y)
 
                 assert_np_equal(np.asarray(y), 2.0 * np.arange(32, dtype=np.float32))
+
+
+# in its own module, so that reloading it does not affect other tests
+@wp.kernel(module="unique")
+def jax_graph_scale_kernel(a: wp.array[float], b: wp.array[float]):
+    i = wp.tid()
+    b[i] = 2.0 * a[i]
+
+
+def jax_graph_scale_func(a: wp.array[float], b: wp.array[float]):
+    wp.launch(jax_graph_scale_kernel, dim=a.shape, inputs=[a], outputs=[b])
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_graph_retains_modules(test, device):
+    """Test that graphs captured by JAX keep their Warp modules loaded across a module reload.
+
+    JAX replays the graphs it captured without calling back into Warp, so the module executables
+    those graphs launch from must stay loaded after the module is reloaded, including when JAX
+    captures the same call again.
+    """
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+
+    module = jax_graph_scale_kernel.module
+    num_calls = 8  # JAX only captures a graph when a function has enough operations
+    data = np.arange(32, dtype=np.float32)
+    expected = data * 2.0**num_calls
+
+    for jax_scale in (wp.jax_kernel(jax_graph_scale_kernel), wp.jax_callable(jax_graph_scale_func)):
+        with test.subTest(type(jax_scale).__name__):
+
+            @jax.jit
+            def run(x, jax_scale=jax_scale):
+                for _ in range(num_calls):
+                    (x,) = jax_scale(x)
+                return x
+
+            # JAX captures its graph after a warm-up run
+            inputs = [jax.device_put(data, jax_device)]
+            for _ in range(3):
+                assert_np_equal(np.asarray(run(inputs[0])), expected)
+
+            (module_exec,) = [e for (context, _), e in module.execs.items() if context == device.context]
+            module_exec_ref = weakref.ref(module_exec)
+            del module_exec
+
+            # the graph that JAX captured still launches kernels from the old module
+            module.unload()
+            gc.collect()
+            test.assertIsNotNone(module_exec_ref())
+
+            # a different input buffer makes JAX capture the calls again, now using the reloaded module
+            for _ in range(2):
+                inputs.append(jax.device_put(data, jax_device))
+                assert_np_equal(np.asarray(run(inputs[-1])), expected)
+
+            # capturing again must not release the old module, which the first graph still uses
+            gc.collect()
+            wp.synchronize_device(device)
+            test.assertIsNotNone(module_exec_ref())
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
@@ -3524,6 +3586,7 @@ else:
             test_ffi_jax_callable_graph_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
             test_ffi_jax_callable_graph_shapes,
+            test_ffi_jax_graph_retains_modules,
             test_ffi_jax_callable_staged_allocation_types,
             test_ffi_jax_callable_staged_ex_without_inputs,
             test_ffi_jax_cuda_requires_cuda_support,
