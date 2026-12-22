@@ -2085,13 +2085,16 @@ Important CPU graph behavior and current limitations:
   the sparse status during a live CUDA graph capture (it requires a device-to-host
   readback) or during CPU graph capture (a recorded status update is applied only
   on replay). Read the status after replay instead.
+- :meth:`wp.Mesh.refit() <warp.Mesh.refit>` supports in-process CPU and CUDA graph
+  replay. :func:`wp.capture_save() <warp.capture_save>` rejects graphs containing
+  mesh refits or assignments to :attr:`Mesh.points <warp.Mesh.points>` or
+  :attr:`Mesh.velocities <warp.Mesh.velocities>`. Queries against a mesh prepared
+  before capture can be saved.
 - :meth:`wp.Bvh.refit() <warp.Bvh.refit>`,
-  :meth:`wp.Bvh.rebuild() <warp.Bvh.rebuild>`, :meth:`wp.Mesh.refit() <warp.Mesh.refit>`,
-  assignments to :attr:`Mesh.points <warp.Mesh.points>` or
-  :attr:`Mesh.velocities <warp.Mesh.velocities>`, :meth:`wp.Volume.rebuild() <warp.Volume.rebuild>`,
+  :meth:`wp.Bvh.rebuild() <warp.Bvh.rebuild>`, :meth:`wp.Volume.rebuild() <warp.Volume.rebuild>`,
   :meth:`Volume.get_tiles() <warp.Volume.get_tiles>`, and
   :meth:`Volume.get_voxels() <warp.Volume.get_voxels>` have APIC records only for live
-  CPU graphs. Their BVH, mesh, or volume handle is process-local, so
+  CPU graphs. Their BVH or volume handle is process-local, so
   :func:`wp.capture_save() <warp.capture_save>` rejects a graph that records
   any of these operations.
 - Recorded operations take effect only when the graph is launched. For example,
@@ -2613,6 +2616,8 @@ options, controls, and platform-specific notes.
 Current limitations of API Capture:
 
 - Only :class:`wp.Mesh <warp.Mesh>` object handles are serialized.
+  Refits and assignments to mesh points or velocities
+  inside the captured graph cannot be saved on either CPU or CUDA.
   Serialization of :class:`wp.Volume <warp.Volume>`, :class:`wp.Bvh <warp.Bvh>`, and
   :class:`wp.HashGrid <warp.HashGrid>` resources is not yet supported.
   Passing a nonzero ID for one of these resources as a scalar ``wp.handle`` argument

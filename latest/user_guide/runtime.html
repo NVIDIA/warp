@@ -2565,13 +2565,16 @@ region.</p></li>
 the sparse status during a live CUDA graph capture (it requires a device-to-host
 readback) or during CPU graph capture (a recorded status update is applied only
 on replay). Read the status after replay instead.</p></li>
+<li><p><a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Mesh.refit()</span></code></a> supports in-process CPU and CUDA graph
+replay. <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a> rejects graphs containing
+mesh refits or assignments to <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.points</span></code></a> or
+<a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.velocities</span></code></a>. Queries against a mesh prepared
+before capture can be saved.</p></li>
 <li><p><a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.refit" title="warp.Bvh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.refit()</span></code></a>,
-<a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.rebuild" title="warp.Bvh.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.rebuild()</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Mesh.refit()</span></code></a>,
-assignments to <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.points</span></code></a> or
-<a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.velocities</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.rebuild" title="warp.Volume.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Volume.rebuild()</span></code></a>,
+<a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.rebuild" title="warp.Bvh.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.rebuild()</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.rebuild" title="warp.Volume.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Volume.rebuild()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_tiles" title="warp.Volume.get_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_tiles()</span></code></a>, and
 <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_voxels" title="warp.Volume.get_voxels"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_voxels()</span></code></a> have APIC records only for live
-CPU graphs. Their BVH, mesh, or volume handle is process-local, so
+CPU graphs. Their BVH or volume handle is process-local, so
 <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a> rejects a graph that records
 any of these operations.</p></li>
 <li><p>Recorded operations take effect only when the graph is launched. For example,
@@ -3030,6 +3033,8 @@ options, controls, and platform-specific notes.</p>
 <p>Current limitations of API Capture:</p>
 <ul class="simple">
 <li><p>Only <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Mesh</span></code></a> object handles are serialized.
+Refits and assignments to mesh points or velocities
+inside the captured graph cannot be saved on either CPU or CUDA.
 Serialization of <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Volume</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a>, and
 <a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a> resources is not yet supported.
 Passing a nonzero ID for one of these resources as a scalar <code class="docutils literal notranslate"><span class="pre">wp.handle</span></code> argument
