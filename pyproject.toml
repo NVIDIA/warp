@@ -333,6 +333,9 @@ iy = "iy"
 iz = "iz"
 lod = "lod"
 nd = "nd"
+# Perspective-n-point ("PnP") and bundle adjustment ("BA"), in warp.optim.least_squares examples
+pn = "pn"
+ba = "ba"
 setp = "setp"
 transformd = "transformd"
 
