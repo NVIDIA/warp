@@ -218,7 +218,7 @@ class XLA_FFI_Args(ctypes.Structure):
         ("extension_start", ctypes.POINTER(XLA_FFI_Extension_Base)),
         ("size", ctypes.c_int64),
         ("types", ctypes.POINTER(ctypes.c_int)),  # XLA_FFI_ArgType*
-        ("args", ctypes.POINTER(ctypes.c_void_p)),
+        ("args", ctypes.POINTER(ctypes.POINTER(XLA_FFI_Buffer))),  # buffers are the only argument type
     )
 
 
@@ -235,7 +235,7 @@ class XLA_FFI_Rets(ctypes.Structure):
         ("extension_start", ctypes.POINTER(XLA_FFI_Extension_Base)),
         ("size", ctypes.c_int64),
         ("types", ctypes.POINTER(ctypes.c_int)),  # XLA_FFI_RetType*
-        ("rets", ctypes.POINTER(ctypes.c_void_p)),
+        ("rets", ctypes.POINTER(ctypes.POINTER(XLA_FFI_Buffer))),  # buffers are the only return type
     )
 
 

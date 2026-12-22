@@ -467,10 +467,10 @@ class FfiKernel:
                 launch_desc = self.launch_descriptors[launch_id]
 
                 num_inputs = call_frame.contents.args.size
-                inputs = ctypes.cast(call_frame.contents.args.args, ctypes.POINTER(ctypes.POINTER(XLA_FFI_Buffer)))
+                inputs = call_frame.contents.args.args
 
                 num_outputs = call_frame.contents.rets.size
-                outputs = ctypes.cast(call_frame.contents.rets.rets, ctypes.POINTER(ctypes.POINTER(XLA_FFI_Buffer)))
+                outputs = call_frame.contents.rets.rets
 
                 if num_inputs != self.num_inputs:
                     return create_invalid_argument_ffi_error(
@@ -621,19 +621,22 @@ class FfiCallDesc:
     def __init__(self, static_inputs):
         self.static_inputs = static_inputs
 
-        # state for each CUDA device the call runs on
+        # state for each CUDA device the call runs on, and in the staged modes for each set of array shapes
         self.device_descs = {}
 
-    def for_device(self, device_ordinal):
+    def for_device(self, device_ordinal, shape_hash=None):
         """Return this call's state on one CUDA device.
 
         The same call can run on several devices in one process, for example under ``jax.pmap`` or
-        ``jax.shard_map``. Each device needs its own graph capture and staging buffers.
+        ``jax.shard_map``, and with several array shapes, for example when ``jax.vmap`` batches a
+        function that is already traced. In the staged modes, each combination needs its own graph
+        capture and staging buffers, so they pass the hash of the array shapes.
         """
-        device_desc = self.device_descs.get(device_ordinal)
+        key = (device_ordinal, shape_hash)
+        device_desc = self.device_descs.get(key)
         if device_desc is None:
             device_desc = FfiDeviceCallDesc()
-            self.device_descs[device_ordinal] = device_desc
+            self.device_descs[key] = device_desc
         return device_desc
 
 
@@ -743,6 +746,9 @@ class FfiCallable:
                     " in_out arguments should be placed before output-only arguments."
                 )
 
+            if arg_idx >= self.num_inputs and not arg.is_array:
+                raise TypeError("All output arguments must be arrays")
+
             # map each argument index to FFI input/output buffer indices
             # (including in-out arguments)
             if arg_idx < self.num_inputs:
@@ -759,11 +765,15 @@ class FfiCallable:
         self.input_args = self.args[: self.num_inputs]  # includes in-out args
         self.output_args = self.args[self.num_inputs :]  # pure output args
 
-        # Buffer indices for array arguments in callback.
-        # In-out buffers are the same pointers in the XLA call frame,
-        # so we only include them for inputs and skip them for outputs.
-        self.array_input_indices = [i for i, arg in enumerate(self.input_args) if arg.is_array]
-        self.array_output_indices = list(range(self.num_in_out, self.num_outputs))
+        # Number of dimensions of each input buffer, then of each output buffer, when the call is not
+        # batched, for hashing the array buffers in the callback. Negative values mark buffers to
+        # skip: buffers that are not arrays, and in-out buffers as outputs, which are the same
+        # pointers as inputs in the XLA call frame.
+        self.buffer_ndims = (ctypes.c_int * (self.num_inputs + self.num_outputs))(
+            *[arg.jax_ndim if arg.is_array else -1 for arg in self.input_args],
+            *[-1] * self.num_in_out,
+            *[arg.jax_ndim for arg in self.output_args],
+        )
 
         # Build input output aliases.
         out_id = 0
@@ -915,15 +925,15 @@ class FfiCallable:
                 # A more general but slower approach is this:
                 #   attrs = decode_attrs(call_frame.contents.attrs)
                 #   call_id = int(attrs["call_id"])
-                attr = ctypes.cast(call_frame.contents.attrs.attrs[0], ctypes.POINTER(XLA_FFI_Scalar)).contents
-                call_id = ctypes.cast(attr.value, ctypes.POINTER(ctypes.c_int64)).contents.value
+                attr = XLA_FFI_Scalar.from_address(call_frame.contents.attrs.attrs[0])
+                call_id = ctypes.c_int64.from_address(attr.value).value
                 call_desc = self.call_descriptors[call_id]
 
                 num_inputs = call_frame.contents.args.size
-                inputs = ctypes.cast(call_frame.contents.args.args, ctypes.POINTER(ctypes.POINTER(XLA_FFI_Buffer)))
+                inputs = call_frame.contents.args.args
 
                 num_outputs = call_frame.contents.rets.size
-                outputs = ctypes.cast(call_frame.contents.rets.rets, ctypes.POINTER(ctypes.POINTER(XLA_FFI_Buffer)))
+                outputs = call_frame.contents.rets.rets
 
                 if num_inputs != self.num_inputs:
                     return create_invalid_argument_ffi_error(
@@ -975,13 +985,19 @@ class FfiCallable:
                 cuda_stream = get_stream_from_callframe(call_frame.contents)
                 device_ordinal = get_device_ordinal_from_callframe(call_frame.contents)
                 device = wp.get_cuda_device(device_ordinal)
-                device_desc = call_desc.for_device(device_ordinal)
+
+                # A graph is only valid for the array shapes it was captured with, which are the buffer
+                # shapes with the batch dimensions rolled into one. The buffer hash also covers the
+                # data pointers.
+                shape_hash = ctypes.c_uint64()
+                buffer_hash = ctypes.c_uint64()
+                wp._src.context.runtime.core.wp_xla_ffi_hash_buffers(
+                    call_frame, self.buffer_ndims, shape_hash, buffer_hash
+                )
 
                 if self.graph_mode == JaxCallableGraphMode.WARP:
                     # check if we already captured an identical call
-                    ip = [inputs[i].contents.data for i in self.array_input_indices]
-                    op = [outputs[i].contents.data for i in self.array_output_indices]
-                    capture_key = hash((device_ordinal, call_id, *ip, *op))
+                    capture_key = (device_ordinal, call_id, buffer_hash.value)
                     capture = self.captures.get(capture_key)
 
                     # launch existing graph
@@ -997,6 +1013,7 @@ class FfiCallable:
                         return
 
                 elif self.graph_mode == JaxCallableGraphMode.WARP_STAGED_EX:
+                    device_desc = call_desc.for_device(device_ordinal, shape_hash.value)
                     if device_desc.capture is not None:
                         graph_exec = device_desc.capture.graph.graph_exec
                         context = device_desc.capture.graph.device.context
@@ -1044,6 +1061,7 @@ class FfiCallable:
                         return
 
                 elif self.graph_mode == JaxCallableGraphMode.WARP_STAGED:
+                    device_desc = call_desc.for_device(device_ordinal, shape_hash.value)
                     if device_desc.capture is not None:
                         graph_exec = device_desc.capture.graph.graph_exec
                         context = device_desc.capture.graph.device.context
@@ -1094,7 +1112,7 @@ class FfiCallable:
                             self.func(*arg_list)
 
                         # keep a reference to the capture object to prevent required modules getting unloaded
-                        device_desc.capture = capture
+                        call_desc.for_device(device_ordinal).capture = capture
 
                     elif self.graph_mode == JaxCallableGraphMode.WARP:
                         # capturing with WARP

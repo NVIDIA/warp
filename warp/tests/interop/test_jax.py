@@ -3,6 +3,7 @@
 
 import concurrent.futures
 import contextlib
+import ctypes
 import io
 import os
 import socket
@@ -1829,6 +1830,37 @@ def test_ffi_jax_callable_shard_map_graph_modes(test, device):
                 assert_np_equal(np.asarray(y), 2.0 * scale * np.asarray(x))
 
 
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_graph_shapes(test, device):
+    """Run one traced call with several buffer shapes by batching a function that is already traced."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    values = np.arange(8, dtype=np.float32) + 1.0
+    small_batch = np.stack([values, values + 10.0, values + 20.0])
+    large_batch = np.stack([values + i for i in range(5)])
+
+    for graph_mode in wp.JaxCallableGraphMode:
+        with test.subTest(graph_mode=graph_mode):
+            callback = wp.jax_callable(double_func, graph_mode=graph_mode)
+            double = jax.jit(lambda a, callback=callback: callback(a)[0])
+            batched_double = jax.vmap(double)
+
+            # each shape is run twice to also replay its graph
+            for _ in range(2):
+                for batch in (small_batch, large_batch):
+                    a = jax.device_put(values, jax_device)
+                    assert_np_equal(np.asarray(double(a)), 2.0 * values)
+                    a = jax.device_put(batch, jax_device)
+                    assert_np_equal(np.asarray(batched_double(a)), 2.0 * batch)
+
+            # batch layouts that reach the function as the same array share a graph
+            nested_double = jax.vmap(batched_double)
+            for layout in ((2, 3), (3, 2)):
+                batch = np.stack([values + i for i in range(6)]).reshape(*layout, -1)
+                a = jax.device_put(batch, jax_device)
+                assert_np_equal(np.asarray(nested_double(a)), 2.0 * batch)
+
+
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
 def test_ffi_jax_kernel_autodiff_simple(test, device):
     jax = _import_jax()
@@ -2767,6 +2799,14 @@ def test_bf16_interop_jax(test, device):
 
 
 class TestJax(unittest.TestCase):
+    def setUp(self):
+        # tests that wrap the same function get the same callable, so each one starts with empty graph caches
+        wp.clear_jax_callable_graph_cache()
+
+    def tearDown(self):
+        # release the graphs that the test captured
+        wp.clear_jax_callable_graph_cache()
+
     def _get_jax_cpu_device(self):
         jax = _import_jax()
         try:
@@ -2896,6 +2936,66 @@ class TestJax(unittest.TestCase):
         )
 
         self.assertIs(jax_func.graph_mode, wp.JaxCallableGraphMode.WARP)
+
+    @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+    def test_ffi_scalar_output(self):
+        """Test that declaring a scalar output raises, since only inputs can be scalars."""
+        # the scalar argument ``s`` becomes the first output
+        with self.assertRaisesRegex(TypeError, "All output arguments must be arrays"):
+            wp.jax_kernel(scale_kernel, num_outputs=2)
+
+        with self.assertRaisesRegex(TypeError, "All output arguments must be arrays"):
+            wp.jax_callable(scale_func, num_outputs=3)
+
+    def test_xla_ffi_hash_buffers(self):
+        """Test hashing the array buffers of an XLA FFI call by shape and by data pointer."""
+        from warp._src.jax.xla_ffi import XLA_FFI_Buffer, XLA_FFI_CallFrame  # noqa: PLC0415
+
+        wp.init()
+        runtime = wp._src.context.runtime
+
+        def hash_buffers(shapes, ndims, pointers):
+            dims = [(ctypes.c_int64 * len(shape))(*shape) for shape in shapes]
+            buffers = [
+                ctypes.pointer(XLA_FFI_Buffer(data=pointer, rank=len(shape), dims=d))
+                for shape, pointer, d in zip(shapes, pointers, dims, strict=True)
+            ]
+
+            # the first buffer is the input of the call, the others are its outputs
+            call_frame = XLA_FFI_CallFrame()
+            call_frame.args.size = 1
+            call_frame.args.args = (ctypes.POINTER(XLA_FFI_Buffer) * 1)(*buffers[:1])
+            call_frame.rets.size = len(buffers) - 1
+            call_frame.rets.rets = (ctypes.POINTER(XLA_FFI_Buffer) * (len(buffers) - 1))(*buffers[1:])
+
+            buffer_ndims = (ctypes.c_int * len(buffers))(*ndims)
+            shape_hash = ctypes.c_uint64()
+            buffer_hash = ctypes.c_uint64()
+            runtime.core.wp_xla_ffi_hash_buffers(ctypes.addressof(call_frame), buffer_ndims, shape_hash, buffer_hash)
+            return shape_hash.value, buffer_hash.value
+
+        rows = hash_buffers([(48,), (8,)], [1, 1], [0x1000, 0x2000])
+
+        # batch dimensions are rolled into the first array dimension
+        for batch_shape in ((6, 8), (2, 3, 8), (3, 2, 8)):
+            self.assertEqual(hash_buffers([batch_shape, (8,)], [1, 1], [0x1000, 0x2000]), rows)
+
+        # another shape with the same number of elements
+        other_shape = hash_buffers([(8,), (48,)], [1, 1], [0x1000, 0x2000])
+        self.assertNotEqual(other_shape[0], rows[0])
+        self.assertNotEqual(other_shape[1], rows[1])
+        self.assertNotEqual(hash_buffers([(4, 6)], [2], [0x1000])[0], hash_buffers([(6, 4)], [2], [0x1000])[0])
+
+        # another data pointer
+        other_pointer = hash_buffers([(48,), (8,)], [1, 1], [0x1000, 0x3000])
+        self.assertEqual(other_pointer[0], rows[0])
+        self.assertNotEqual(other_pointer[1], rows[1])
+
+        # buffers with a negative number of dimensions are skipped
+        self.assertEqual(
+            hash_buffers([(48,), (7,)], [1, -1], [0x1000, 0x2000]),
+            hash_buffers([(48,), (9, 9)], [1, -1], [0x1000, 0x3000]),
+        )
 
     @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
     def test_ffi_jax_module_load_failure(self):
@@ -3387,6 +3487,7 @@ else:
         cuda_only_jax_tests = (
             test_ffi_jax_callable_graph_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
+            test_ffi_jax_callable_graph_shapes,
             test_ffi_jax_callable_staged_allocation_types,
             test_ffi_jax_callable_staged_ex_without_inputs,
             test_ffi_jax_cuda_requires_cuda_support,

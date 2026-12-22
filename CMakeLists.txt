@@ -207,6 +207,7 @@ endfunction()
 
 set(WARP_CPP_SOURCES
     warp/native/warp.cpp
+    warp/native/xla_ffi.cpp
     warp/native/bvh.cpp
     warp/native/bvh_cubql.cpp
     warp/native/scan.cpp

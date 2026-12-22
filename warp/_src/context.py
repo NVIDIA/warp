@@ -7249,6 +7249,14 @@ class Runtime:
             self.core.wp_alloc_tracker_get_live_count.argtypes = []
             self.core.wp_alloc_tracker_get_live_count.restype = ctypes.c_int
 
+            self.core.wp_xla_ffi_hash_buffers.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_uint64),
+                ctypes.POINTER(ctypes.c_uint64),
+            ]
+            self.core.wp_xla_ffi_hash_buffers.restype = None
+
             self.core.wp_memset_host.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
             self.core.wp_memset_host.restype = ctypes.c_bool
             self.core.wp_memset_device.argtypes = [
