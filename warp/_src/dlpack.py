@@ -464,8 +464,13 @@ def _unpack_array(dlt: DLTensor, dtype=None):
             f"Incompatible data types: DLPack {_dtype_name(dlt.dtype)} and Warp {warp._src.types.type_repr(dtype)}"
         )
 
+    # DLPack places element (0, ..., 0) at data + byte_offset; a null data pointer stays null
+    ptr = dlt.data
+    if ptr is not None:
+        ptr += dlt.byte_offset
+
     a = warp._src.types.array(
-        ptr=dlt.data, dtype=dtype, shape=shape, strides=strides, copy=False, device=device, pinned=pinned
+        ptr=ptr, dtype=dtype, shape=shape, strides=strides, copy=False, device=device, pinned=pinned
     )
 
     return a
