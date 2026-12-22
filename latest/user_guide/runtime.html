@@ -2569,7 +2569,7 @@ on replay). Read the status after replay instead.</p></li>
 replay. <a class="reference internal" href="../api_reference/_generated/warp.capture_save.html#warp.capture_save" title="warp.capture_save"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.capture_save()</span></code></a> rejects graphs containing
 mesh refits or assignments to <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.points" title="warp.Mesh.points"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.points</span></code></a> or
 <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.velocities" title="warp.Mesh.velocities"><code class="xref py py-attr docutils literal notranslate"><span class="pre">Mesh.velocities</span></code></a>. Queries against a mesh prepared
-before capture can be saved.</p></li>
+before capture can be saved, including meshes with triangle adjacency.</p></li>
 <li><p><a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.refit" title="warp.Bvh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.refit()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh.rebuild" title="warp.Bvh.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Bvh.rebuild()</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.rebuild" title="warp.Volume.rebuild"><code class="xref py py-meth docutils literal notranslate"><span class="pre">wp.Volume.rebuild()</span></code></a>,
 <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume.get_tiles" title="warp.Volume.get_tiles"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Volume.get_tiles()</span></code></a>, and
@@ -2608,7 +2608,7 @@ undefined behavior.</p></li>
 surface, the C <code class="docutils literal notranslate"><span class="pre">wp_apic_*</span></code> API, and the recorded operation set are all
 subject to change without a formal deprecation cycle. The writer and loader
 must use the same Warp version. The current writer and reader use format
-version 20, which adds records for strided and indexed array fills.
+version 21, which adds mesh triangle adjacency.
 Recapture graphs saved with earlier formats.</p>
 </div>
 <p>The APIC operation stream lets Warp serialize a supported captured graph to
@@ -3033,7 +3033,9 @@ options, controls, and platform-specific notes.</p>
 <p>Current limitations of API Capture:</p>
 <ul class="simple">
 <li><p>Only <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Mesh</span></code></a> object handles are serialized.
-Refits and assignments to mesh points or velocities
+Mesh triangle adjacency is saved and restored when present, so queries using
+<a class="reference internal" href="../api_reference/_generated/warp.geometry.mesh_query_point_sign_normal_with_topology.html#warp.geometry.mesh_query_point_sign_normal_with_topology" title="warp.geometry.mesh_query_point_sign_normal_with_topology"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.geometry.mesh_query_point_sign_normal_with_topology()</span></code></a>
+can replay after loading. Refits and assignments to mesh points or velocities
 inside the captured graph cannot be saved on either CPU or CUDA.
 Serialization of <a class="reference internal" href="../api_reference/_generated/warp.Volume.html#warp.Volume" title="warp.Volume"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Volume</span></code></a>, <a class="reference internal" href="../api_reference/_generated/warp.Bvh.html#warp.Bvh" title="warp.Bvh"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.Bvh</span></code></a>, and
 <a class="reference internal" href="../api_reference/_generated/warp.HashGrid.html#warp.HashGrid" title="warp.HashGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">wp.HashGrid</span></code></a> resources is not yet supported.
@@ -3199,6 +3201,64 @@ hit face and barycentric coordinates, which can be passed to
 <div class="highlight-none notranslate"><div class="highlight"><pre><span></span>[[0.25 0.25 0.  ]]
 </pre></div>
 </div>
+<p>For indexed manifold meshes, enable topology-based pseudonormal signing when
+constructing the mesh. The closest-point query then gathers only the faces
+incident to its selected face, edge, or vertex, without a geometric epsilon.
+Normals and corner angles are computed at query time.</p>
+<p>Triangles that meet at a vertex must use the same vertex index. A mesh whose
+triangles each have their own copies of their vertices (a triangle soup) has no
+shared edges, and the query returns incorrect signs for it without a diagnostic.
+Weld coincident vertices before constructing such a mesh. Inside/outside signs
+also require a closed, nonintersecting surface whose faces are consistently
+wound counterclockwise when seen from outside. A mesh wound the other way gives
+the opposite signs.</p>
+<p>Sliver triangles can still produce incorrect signs: floating-point cancellation
+in the single-precision closest-feature calculation can select the wrong feature,
+even on an otherwise valid closed mesh. Topology-based accumulation does not
+remove this numerical limitation.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">topology_points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
+<span class="n">topology_indices</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+<span class="n">topology_mesh</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">(</span><span class="n">topology_points</span><span class="p">,</span> <span class="n">topology_indices</span><span class="p">,</span> <span class="n">support_sign_normal_with_topology</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">topology_signs</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+
+<span class="nd">@wp</span><span class="o">.</span><span class="n">kernel</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">topology_sign_example</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span> <span class="n">signs</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
+    <span class="n">query</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">mesh_query_point_sign_normal_with_topology</span><span class="p">(</span><span class="n">mesh_id</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">),</span> <span class="mf">10.0</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">query</span><span class="o">.</span><span class="n">result</span><span class="p">:</span>
+        <span class="n">signs</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">query</span><span class="o">.</span><span class="n">sign</span>
+
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">topology_sign_example</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">topology_mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">topology_signs</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">topology_signs</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>[-1.]
+</pre></div>
+</div>
+<p>After changing vertex positions in place, call <code class="docutils literal notranslate"><span class="pre">topology_mesh.refit()</span></code>. After
+changing triangle indices in place, including face or corner order, call
+<code class="docutils literal notranslate"><span class="pre">topology_mesh.refit(rebuild_topology=True)</span></code> before querying:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">topology_mesh</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">assign</span><span class="p">([[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">]])</span>
+<span class="n">topology_mesh</span><span class="o">.</span><span class="n">refit</span><span class="p">()</span>
+<span class="n">topology_mesh</span><span class="o">.</span><span class="n">indices</span><span class="o">.</span><span class="n">assign</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">])</span>
+<span class="n">topology_mesh</span><span class="o">.</span><span class="n">refit</span><span class="p">(</span><span class="n">rebuild_topology</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">wp</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span><span class="n">topology_sign_example</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">topology_mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">topology_signs</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">topology_signs</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>
+</pre></div>
+</div>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>[-1.]
+</pre></div>
+</div>
+<p>Assigning a new array to <code class="docutils literal notranslate"><span class="pre">topology_mesh.points</span></code> refits the mesh and keeps its
+adjacency, so index edits still need <code class="docutils literal notranslate"><span class="pre">refit(rebuild_topology=True)</span></code>. Vertex and
+triangle counts must stay fixed, and <code class="docutils literal notranslate"><span class="pre">mesh.indices</span></code> is read-only: edit its
+contents in place, or construct a new mesh to use a different index array.</p>
+<p>A graph that queries a mesh prepared before the capture can be saved and loaded
+on CPU and CUDA. A graph that records a refit can be replayed but not saved. A
+graph that records an assignment to mesh points or velocities can be replayed on
+CPU; on CUDA, make the assignment before the capture. The limitations listed
+under <a class="reference internal" href="#cpu-graphs"><span class="std std-ref">CPU Graphs</span></a> and <a class="reference internal" href="#apic-save-load"><span class="std std-ref">API Capture: Saving and Loading Graphs</span></a> have the details.</p>
+<p>The sign test is also available without a mesh, in single and double precision,
+as <a class="reference internal" href="../api_reference/_generated/warp.geometry.pseudonormal_sign.html#warp.geometry.pseudonormal_sign" title="warp.geometry.pseudonormal_sign"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.geometry.pseudonormal_sign()</span></code></a>.</p>
 <p>The result object returned by <a class="reference internal" href="../language_reference/_generated/warp.mesh_query_ray.html#warp._src.lang.mesh_query_ray" title="warp._src.lang.mesh_query_ray"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.mesh_query_ray()</span></code></a> exposes the hit distance,
 face normal, face index, and barycentric coordinates:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">ray_origins</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([(</span><span class="mf">0.25</span><span class="p">,</span> <span class="mf">0.25</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda:0"</span><span class="p">)</span>
@@ -3233,7 +3293,8 @@ face normal, face index, and barycentric coordinates:</p>
 <p>Users may update mesh vertex positions at runtime by modifying the points buffer,
 then calling <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Mesh.refit()</span></code></a> to update bounds in the existing BVH.
 Triangle indices may also be modified in place while preserving vertex and triangle
-counts, followed by <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh.refit" title="warp.Mesh.refit"><code class="xref py py-meth docutils literal notranslate"><span class="pre">Mesh.refit()</span></code></a>. <code class="docutils literal notranslate"><span class="pre">mesh.indices</span></code> is
+counts. After index edits, call <code class="docutils literal notranslate"><span class="pre">mesh.refit(rebuild_topology=True)</span></code> to refresh
+both the BVH bounds and any stored triangle adjacency. <code class="docutils literal notranslate"><span class="pre">mesh.indices</span></code> is
 read-only; construct a new <a class="reference internal" href="../api_reference/_generated/warp.Mesh.html#warp.Mesh" title="warp.Mesh"><code class="xref py py-class docutils literal notranslate"><span class="pre">Mesh</span></code></a> to replace the index buffer or change
 the vertex or triangle count.</p>
 </section>
