@@ -1245,7 +1245,7 @@ Graphs are generally desirable, since they can greatly improve the application p
 which may be used as a subgraph in an enclosing capture.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.WARP</span></code> lets Warp capture the graph.
 For a given compiled call, Warp reuses a captured graph
-when the input and output buffer addresses match those of an earlier invocation.
+when the input and output buffer addresses and shapes match those of an earlier invocation.
 Use this mode when the callable cannot be used as a subgraph,
 such as when it uses conditional graph nodes.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">JaxCallableGraphMode.WARP_STAGED</span></code> captures a Warp graph against stable staging buffers.
@@ -1257,7 +1257,10 @@ but submits the input and output copies outside the graph.</p></li>
 Use this mode if the callable performs operations that are not allowed during graph capture,
 such as host synchronization.</p></li>
 </ul>
-<p>Staged modes use extra device memory for their staging buffers.
+<p>A compiled call can run with buffers of several shapes,
+for example when <a class="reference external" href="https://docs.jax.dev/en/latest/_autosummary/jax.vmap.html#jax.vmap" title="(in JAX)"><code class="xref py py-func docutils literal notranslate"><span class="pre">jax.vmap()</span></code></a> batches a function that is already compiled.
+Warp captures a graph for each set of shapes, and the staged modes also allocate staging buffers for each.
+Staged modes use extra device memory for their staging buffers.
 By default, every non-empty array input is copied into a staging buffer
 and every non-empty array output is copied back on each call.
 Use <code class="docutils literal notranslate"><span class="pre">stage_in_argnames</span></code> and <code class="docutils literal notranslate"><span class="pre">stage_out_argnames</span></code> to restrict these per-call copies to a non-empty subset.
