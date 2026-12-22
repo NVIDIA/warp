@@ -83,7 +83,7 @@ Warp does not define for ``vec2``.
 # which evaluates them against module globals. Deferred annotations would turn
 # them into strings that no longer resolve.
 
-import itertools
+import hashlib
 import linecache
 import numbers
 import operator
@@ -2736,8 +2736,6 @@ _SLOT_SUMMARY = "scalar, vec2, vec3, quat, mat22, mat33, mat32 and mat23"
 # _CACHE2 and are shared by every layout of the same width and dtype.
 _CACHE_LAYOUT = {}
 
-_GENERATED_IDS = itertools.count()
-
 
 class _JetNamespace(SimpleNamespace):
     """Namespace of a jet space that explains the helpers it deliberately lacks."""
@@ -2856,6 +2854,14 @@ def _grad_assignment(kind: str, component: int, column: int, value: str, var: st
     return f"{var}[{component}, {column}] = {value}"
 
 
+def _slot_layout_id(kinds: tuple[str, ...], width: int, dtype, second_order: bool) -> str:
+    """Return a deterministic identifier suffix for one jet slot layout."""
+    order = 2 if second_order else 1
+    layout = ",".join(kinds)
+    digest = hashlib.sha256(f"{order}:{dtype.__name__}:{width}:{layout}".encode()).hexdigest()[:12]
+    return f"o{order}_{dtype.__name__}_w{width}_{digest}"
+
+
 def _build_slot_helpers(base, kinds, width: int, dtype, second_order: bool, include_directional: bool):
     """Generate ``seed`` (and ``directional``) for one slot layout.
 
@@ -2868,7 +2874,7 @@ def _build_slot_helpers(base, kinds, width: int, dtype, second_order: bool, incl
     silently zero the reverse-over-forward derivatives these helpers exist to
     support.
     """
-    uid = next(_GENERATED_IDS)
+    layout_id = _slot_layout_id(kinds, width, dtype, second_order)
     nslots = len(kinds)
 
     natives = tuple(_native_slot_type(kind, dtype) for kind in kinds)
@@ -2896,7 +2902,7 @@ def _build_slot_helpers(base, kinds, width: int, dtype, second_order: bool, incl
         return "    return " + ", ".join(f"j{s}" for s in range(nslots))
 
     # seed: component k of every slot gets its own unit direction.
-    lines = ["@wp.func", f"def jet_seed_{uid}({', '.join(value_params)}):"]
+    lines = ["@wp.func", f"def jet_seed_{layout_id}({', '.join(value_params)}):"]
     offset = 0
     for s, kind in enumerate(kinds):
         components = _slot_components(kind)
@@ -2917,7 +2923,7 @@ def _build_slot_helpers(base, kinds, width: int, dtype, second_order: bool, incl
     lines.append(returns())
 
     total = offset
-    seed = _define_generated(f"jet_seed_{uid}", "\n".join(lines) + "\n", namespace) if total == width else None
+    seed = _define_generated(f"jet_seed_{layout_id}", "\n".join(lines) + "\n", namespace) if total == width else None
 
     directional = None
     if include_directional:
@@ -2926,7 +2932,7 @@ def _build_slot_helpers(base, kinds, width: int, dtype, second_order: bool, incl
         # direction q.
         direction_params = [f"d{q * nslots + s}: Native_{s}" for q in range(width) for s in range(nslots)]
 
-        lines = ["@wp.func", f"def jet_directional_{uid}({', '.join(value_params + direction_params)}):"]
+        lines = ["@wp.func", f"def jet_directional_{layout_id}({', '.join(value_params + direction_params)}):"]
         for s, kind in enumerate(kinds):
             lines.append(f"    c{s} = Grad_{kind}()")
             for q in range(width):
@@ -2935,7 +2941,7 @@ def _build_slot_helpers(base, kinds, width: int, dtype, second_order: bool, incl
                     lines.append("    " + _grad_assignment(kind, k, q, access, f"c{s}"))
             lines.append(construct(s))
         lines.append(returns())
-        directional = _define_generated(f"jet_directional_{uid}", "\n".join(lines) + "\n", namespace)
+        directional = _define_generated(f"jet_directional_{layout_id}", "\n".join(lines) + "\n", namespace)
 
     return seed, directional, natives, total
 
