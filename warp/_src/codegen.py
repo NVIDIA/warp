@@ -4383,12 +4383,18 @@ class Adjoint:
         adj.add_forward(f"{output.emit()} = {first.emit()};")
 
         for expr in node.values[1:]:
+            # Snapshot the running result before evaluating this operand so the
+            # reverse pass guards the operand's adjoint with the entry condition
+            # rather than the value overwritten by the operand itself.
+            cond = adj.add_var(builtins.bool)
+            adj.add_forward(f"{cond.emit()} = {output.emit()};")
+
             # Guard: only evaluate next operand if short-circuit condition holds
             if is_and:
-                adj.add_forward(f"if ({output.emit()}) {{")
+                adj.add_forward(f"if ({cond.emit()}) {{")
                 adj.add_reverse("}")
             else:
-                adj.add_forward(f"if (!{output.emit()}) {{")
+                adj.add_forward(f"if (!{cond.emit()}) {{")
                 adj.add_reverse("}")
             adj.indent()
 
@@ -4400,9 +4406,9 @@ class Adjoint:
             adj.dedent()
             adj.add_forward("}")
             if is_and:
-                adj.add_reverse(f"if ({output.emit()}) {{")
+                adj.add_reverse(f"if ({cond.emit()}) {{")
             else:
-                adj.add_reverse(f"if (!{output.emit()}) {{")
+                adj.add_reverse(f"if (!{cond.emit()}) {{")
 
         return output
 
