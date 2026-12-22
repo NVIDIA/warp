@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+import weakref
 from functools import cache, partial
 from typing import Any
 from unittest import mock
@@ -1288,6 +1289,40 @@ def test_ffi_jax_callable_cache_stage_argnames(test, device):
             in_out_argnames=["b", "a"],
         )
         test.assertIsNot(ordered, permuted)
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
+def test_ffi_jax_callable_clear_staged(test, device):
+    """Clearing a staged callable releases its staging buffers, and the next call captures again."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    values = np.arange(8, dtype=np.float32)
+
+    # the function runs only during capture, where it receives the staging buffers
+    staging_buffers = []
+
+    def double(a: wp.array[float], b: wp.array[float]):
+        staging_buffers.append(weakref.ref(a))
+        double_func(a, b)
+
+    for graph_mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
+        with test.subTest(graph_mode=graph_mode):
+            staging_buffers.clear()
+            callback = wp.jax_callable(double, graph_mode=graph_mode)
+            run = jax.jit(lambda a, callback=callback: callback(a)[0])
+
+            # clear one callable, then all callables of one graph mode
+            for i, clear_args in enumerate(({"callable": callback}, {"graph_mode": graph_mode})):
+                a = jax.device_put(values + i, jax_device)
+                assert_np_equal(np.asarray(run(a)), 2.0 * (values + i))
+                test.assertEqual(len(staging_buffers), i + 1)
+
+                # another graph mode leaves this callable alone
+                wp.clear_jax_callable_graph_cache(graph_mode=wp.JaxCallableGraphMode.WARP)
+                test.assertIsNotNone(staging_buffers[i]())
+
+                wp.clear_jax_callable_graph_cache(**clear_args)
+                test.assertIsNone(staging_buffers[i]())
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
@@ -3485,6 +3520,7 @@ else:
 
     if jax_cuda_candidate_devices and jax.__version_info__ >= (0, 5, 0):
         cuda_only_jax_tests = (
+            test_ffi_jax_callable_clear_staged,
             test_ffi_jax_callable_graph_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
             test_ffi_jax_callable_graph_shapes,

@@ -645,6 +645,7 @@ class FfiDeviceCallDesc:
         self.capture = None
 
         # staging arrays
+        self.device = None  # device that holds the staging arrays
         self.input_staging_arrays = None  # inputs copied on each call
         self.output_staging_arrays = None  # outputs copied on each call
         self.static_staging_arrays = None  # arrays copied only once
@@ -1132,7 +1133,7 @@ class FfiCallable:
                         wp_memcpy_batch = wp._src.context.runtime.core.wp_memcpy_batch
 
                         # prepare staging arrays and memcpy info
-                        self._prepare_staging(arg_list, device_desc)
+                        self._prepare_staging(arg_list, device_desc, device)
 
                         # copy inputs to staging arrays (including in-out arrays)
                         if not wp_memcpy_batch(
@@ -1166,8 +1167,7 @@ class FfiCallable:
                                 f"Failed to run output memcpy batch: {wp._src.context.runtime.get_error_string()}"
                             )
 
-                        # save the capture for replays
-                        # TODO: we should have a way of freeing this
+                        # save the capture for replays until clear_jax_callable_graph_cache() releases it
                         device_desc.capture = capture
 
                     elif self.graph_mode == JaxCallableGraphMode.WARP_STAGED:
@@ -1177,7 +1177,7 @@ class FfiCallable:
                         )
 
                         # prepare staging arrays and memcpy info
-                        self._prepare_staging(arg_list, device_desc)
+                        self._prepare_staging(arg_list, device_desc, device)
 
                         # prepare graph memcpy nodes
                         input_memcpy_count = device_desc.input_memcpy_count
@@ -1240,8 +1240,7 @@ class FfiCallable:
                             device_desc.memcpy_dsts[j] = device_desc.output_memcpy_dsts[i]
                             device_desc.memcpy_sizes[j] = device_desc.output_memcpy_sizes[i]
 
-                        # save the capture for replays
-                        # TODO: we should have a way of freeing this
+                        # save the capture for replays until clear_jax_callable_graph_cache() releases it
                         device_desc.capture = capture
 
                     else:
@@ -1256,7 +1255,7 @@ class FfiCallable:
 
         return None
 
-    def _prepare_staging(self, arg_list, device_desc):
+    def _prepare_staging(self, arg_list, device_desc, device):
         # create staging arrays
         input_callback_arrays = []
         input_staging_arrays = []
@@ -1318,8 +1317,8 @@ class FfiCallable:
             device_desc.output_memcpy_dsts[i] = output_callback_arrays[i].ptr
             device_desc.output_memcpy_sizes[i] = size
 
-        # hang on to the staging arrays to prevent GC
-        # TODO: we should have a way of freeing this
+        # keep the staging arrays alive until clear_jax_callable_graph_cache() releases them
+        device_desc.device = device
         device_desc.input_staging_arrays = input_staging_arrays
         device_desc.output_staging_arrays = output_staging_arrays
         device_desc.static_staging_arrays = static_staging_arrays
@@ -1923,16 +1922,59 @@ def jax_callable(
     return callable
 
 
-def clear_jax_callable_graph_cache(callable: FfiCallable | None = None):
-    """Clear the graph cache of the given callable or all callables if ``None``."""
+_STAGED_GRAPH_MODES = (JaxCallableGraphMode.WARP_STAGED, JaxCallableGraphMode.WARP_STAGED_EX)
+
+
+def clear_jax_callable_graph_cache(callable: FfiCallable | None = None, graph_mode: JaxCallableGraphMode | None = None):
+    """Release the graphs that Warp captured for JAX callables.
+
+    Releases the graphs cached in ``JaxCallableGraphMode.WARP`` mode, and the graphs and staging
+    buffers kept in ``JaxCallableGraphMode.WARP_STAGED`` and ``JaxCallableGraphMode.WARP_STAGED_EX``
+    modes. Graphs that JAX captures in ``JaxCallableGraphMode.JAX`` mode are not affected.
+
+    Before releasing staging buffers, Warp synchronizes the CUDA devices that use them. Call this
+    between JAX calls, not from another thread while a JAX callable may run. The next call
+    captures a graph again, and in the staged modes copies the inputs omitted from
+    ``stage_in_argnames`` again.
+
+    Args:
+        callable: The callable returned by :func:`jax_callable() <warp.jax_callable>` to clear,
+            or ``None`` to clear all JAX callables.
+        graph_mode: Clear only the callables created with this graph mode, or ``None`` to clear
+            the callables of all graph modes.
+    """
 
     if callable is not None:
-        callable.captures.clear()
+        callables = [callable]
     else:
-        # apply to all callables
         with _FFI_REGISTRY_LOCK:
-            for callable in _FFI_CALLABLE_REGISTRY.values():
-                callable.captures.clear()
+            callables = list(_FFI_CALLABLE_REGISTRY.values())
+
+    if graph_mode is not None:
+        callables = [c for c in callables if c.graph_mode == graph_mode]
+
+    # In JAX mode, a call's state keeps the modules of a graph that JAX owns loaded, so it stays.
+    staged_calls = [
+        call_desc for c in callables if c.graph_mode in _STAGED_GRAPH_MODES for call_desc in c.call_descriptors.values()
+    ]
+
+    # With a memory pool, staging buffers are freed on the legacy default stream, which does not
+    # wait for the non-blocking streams JAX launches on, so wait for copies and replays that may
+    # still use them. A failed capture leaves staging buffers without a capture.
+    staged_devices = {
+        device_desc.device.ordinal: device_desc.device
+        for call_desc in staged_calls
+        for device_desc in call_desc.device_descs.values()
+        if device_desc.device is not None
+    }
+    for device in staged_devices.values():
+        wp.synchronize_device(device)
+
+    for call_desc in staged_calls:
+        call_desc.device_descs.clear()
+
+    for c in callables:
+        c.captures.clear()
 
 
 ###############################################################################
