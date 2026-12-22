@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import ctypes
+import gc
+import math
 import unittest
+import weakref
+from collections.abc import Sequence
 from unittest import mock
 
 import numpy as np
@@ -29,6 +33,31 @@ def make_mul_builtin(input_types, value_type, defaults=None, export_func=None):
         input_types=input_types,
         value_func=lambda arg_types, arg_values: value_type,
         export_func=export_func,
+        export=True,
+        defaults=defaults,
+    )
+
+
+def make_length_builtin(input_types, **kwargs):
+    """Create an isolated built-in named like ``wp.length``, taking the given types."""
+    return Function(
+        func=None,
+        key="length",
+        namespace="wp::",
+        input_types=input_types,
+        value_func=lambda arg_types, arg_values: wp.float32,
+        **kwargs,
+    )
+
+
+def make_min_builtin(input_types, value_type, defaults=None):
+    """Create an isolated built-in named like ``wp.min``, taking the given types."""
+    return Function(
+        func=None,
+        key="min",
+        namespace="wp::",
+        input_types=input_types,
+        value_func=lambda arg_types, arg_values: value_type,
         export=True,
         defaults=defaults,
     )
@@ -162,6 +191,9 @@ class TestBuiltinsResolution(unittest.TestCase):
         overload = next(
             overload for overload in wp.sin.overloads if tuple(overload.input_types.values()) == (wp.float32,)
         )
+
+        # Clearing the descriptors also drops what earlier calls resolved to.
+        self.assertEqual(wp.sin(0.0), 0.0)
 
         get_builtin_call_desc.cache_clear()
         self.addCleanup(get_builtin_call_desc.cache_clear)
@@ -500,6 +532,1335 @@ class TestBuiltinsResolution(unittest.TestCase):
         expected = wp.curlnoise(state, position, wp.uint32(1), 2.0, 0.5)
 
         np.testing.assert_allclose(result, expected)
+
+    def test_builtin_call_tries_only_overload_taking_arguments(self):
+        """Resolve a call from the overload taking its argument types, without trying the others."""
+        s = math.sqrt(0.5)
+
+        # Each overload tried creates or rejects a descriptor, which the cache
+        # counts as a miss. `wp.mul()` has over a hundred overloads.
+        for call in ("first", "second"):
+            for overload in wp.mul.overloads:
+                if overload.generic or overload.mangled_name is None:
+                    continue
+
+                a_type, b_type = overload.input_types.values()
+                with self.subTest(call=call, a=a_type.__name__, b=b_type.__name__):
+                    get_builtin_call_desc.cache_clear()
+                    wp.mul(a_type(), b_type())
+                    self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+
+        # Python and NumPy scalars stand for Warp ones.
+        get_builtin_call_desc.cache_clear()
+        result = wp.mul(wp.vec3f(1.0, 2.0, 3.0), 2.0)
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertIs(type(result), wp.vec3f)
+        self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+        get_builtin_call_desc.cache_clear()
+        result = wp.mul(wp.vec3i(1, 2, 3), 2)
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertIs(type(result), wp.vec3i)
+        self.assertEqual(tuple(result), (2, 4, 6))
+
+        get_builtin_call_desc.cache_clear()
+        result = wp.mul(wp.vec3d(1.0, 2.0, 3.0), np.float64(2.0))
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertIs(type(result), wp.vec3d)
+        self.assertEqual(tuple(float(x) for x in result), (2.0, 4.0, 6.0))
+
+        get_builtin_call_desc.cache_clear()
+        result = wp.mul(np.float32(2.0), wp.vec3f(1.0, 2.0, 3.0))
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertIs(type(result), wp.vec3f)
+        self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+        # The type that a named type derives from stands for it, and so do
+        # its subclasses.
+        class Direction(wp.vec3f):
+            pass
+
+        vec3f_base = wp.types.vector(length=3, dtype=wp.float32)
+        self.assertIsNot(vec3f_base, wp.vec3f)
+
+        get_builtin_call_desc.cache_clear()
+        result = wp.mul(Direction(1.0, 2.0, 3.0), 2.0)
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertIs(type(result), wp.vec3f)
+        self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+        get_builtin_call_desc.cache_clear()
+        result = wp.mul(vec3f_base(1.0, 2.0, 3.0), 2.0)
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertIs(type(result), wp.vec3f)
+        self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+        # `wp.quat_identity()` returns the type that `wp.quatf` derives from.
+        identity = wp.quat_identity()
+        self.assertIsNot(type(identity), wp.quatf)
+
+        get_builtin_call_desc.cache_clear()
+        result = wp.mul(wp.quatf(0.0, 0.0, s, s), identity)
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertIs(type(result), wp.quatf)
+        np.testing.assert_allclose(result, (0.0, 0.0, s, s), rtol=1e-6)
+
+        # Built-ins with a few overloads.
+        get_builtin_call_desc.cache_clear()
+        result = wp.transform_point(wp.transformf((1.0, 2.0, 3.0), (0.0, 0.0, 0.0, 1.0)), wp.vec3f(1.0, 1.0, 1.0))
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertEqual(tuple(result), (2.0, 3.0, 4.0))
+
+        get_builtin_call_desc.cache_clear()
+        result = wp.sqrt(np.float64(4.0))
+        self.assertEqual(get_builtin_call_desc.cache_info().misses, 1)
+        self.assertEqual(float(result), 2.0)
+
+    def test_builtin_call_resolves_arguments_matching_another_way(self):
+        """Resolve arguments whose types stand for an overload's, and reject the others as before."""
+
+        class Direction(wp.vec3f):
+            pass
+
+        # The type that `wp.vec3f` derives from.
+        vec3f_base = wp.types.vector(length=3, dtype=wp.float32)
+        # A vector type that no overload takes.
+        vec5f = wp.types.vector(length=5, dtype=wp.float32)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                result = wp.mul(Direction(1.0, 2.0, 3.0), 2.0)
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+                result = wp.mul(vec3f_base(1.0, 2.0, 3.0), 2.0)
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+                self.assertEqual(wp.length(Direction(3.0, 4.0, 12.0)), 13.0)
+
+                # A Python `float` only stands for a 32-bit one, and a `bool` for no number.
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"Couldn't find a function 'mul' compatible with the arguments 'vec3d, float'$",
+                ):
+                    wp.mul(wp.vec3d(1.0, 2.0, 3.0), 2.0)
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"Couldn't find a function 'mul' compatible with the arguments 'vec3f, bool'$",
+                ):
+                    wp.mul(wp.vec3f(1.0, 2.0, 3.0), True)
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"Couldn't find a function 'mul' compatible with the arguments 'vec_t, float'$",
+                ):
+                    wp.mul(vec5f(1.0, 2.0, 3.0, 4.0, 5.0), 2.0)
+
+                # A sequence is reported as such, whether a vector or a scalar is expected.
+                with self.assertRaisesRegex(TypeError, "cannot be called with non-Warp array types"):
+                    wp.mul([1.0, 2.0, 3.0], 2.0)
+
+                with self.assertRaisesRegex(TypeError, "cannot be called with non-Warp array types"):
+                    wp.mul(wp.vec3f(1.0, 2.0, 3.0), [2.0])
+
+                with self.assertRaisesRegex(TypeError, "cannot be called with non-Warp array types"):
+                    wp.sin((0.5,))
+
+                with self.assertRaisesRegex(TypeError, "cannot be called with non-Warp array types"):
+                    wp.sin("0.5")
+
+    def test_builtin_call_checks_for_sequences_only_on_mismatch(self):
+        """Resolve a call without checking whether its arguments are sequences, which only serves to report one."""
+
+        class RejectsSubclassChecks(type):
+            def __subclasscheck__(cls, subclass):
+                raise AssertionError("checked for a sequence")
+
+            def __instancecheck__(cls, instance):
+                return isinstance(instance, Sequence)
+
+        class GuardedSequence(metaclass=RejectsSubclassChecks):
+            pass
+
+        v = wp.vec3f(1.0, 2.0, 3.0)
+
+        get_builtin_call_desc.cache_clear()
+        with mock.patch.object(wp._src.context, "Sequence", GuardedSequence):
+            self.assertEqual(wp.sqrt(4.0), 2.0)
+            self.assertEqual(wp.sqrt(np.float64(4.0)), 2.0)
+            self.assertEqual(wp.add(1, 2), 3)
+            self.assertEqual(tuple(wp.mul(v, 2.0)), (2.0, 4.0, 6.0))
+            self.assertEqual(wp.dot(v, v), 14.0)
+
+            with self.assertRaisesRegex(AssertionError, "checked for a sequence"):
+                wp.sqrt([4.0])
+
+    def test_builtin_overloads_found_by_argument_types(self):
+        """Give the overloads taking the argument types first, followed by all of them."""
+
+        class Direction(wp.vec3f):
+            pass
+
+        vec3f_base = wp.types.vector(length=3, dtype=wp.float32)
+        vec5f = wp.types.vector(length=5, dtype=wp.float32)
+
+        def find_first(function, *param_types):
+            overload = next(iter(function._find_overloads(param_types)))
+            return tuple(overload.input_types.values())
+
+        self.assertEqual(find_first(wp.mul, wp.vec3f, wp.float32), (wp.vec3f, wp.float32))
+        self.assertEqual(find_first(wp.mul, wp.mat44d, wp.mat44d), (wp.mat44d, wp.mat44d))
+        self.assertEqual(find_first(wp.mul, wp.float32, wp.float32), (wp.float32, wp.float32))
+
+        # Python and NumPy scalars stand for Warp ones.
+        self.assertEqual(find_first(wp.mul, wp.vec3f, float), (wp.vec3f, wp.float32))
+        self.assertEqual(find_first(wp.mul, wp.vec3i, int), (wp.vec3i, wp.int32))
+        self.assertEqual(find_first(wp.mul, np.float32, wp.vec3f), (wp.float32, wp.vec3f))
+        self.assertEqual(find_first(wp.mul, wp.vec3d, np.float64), (wp.vec3d, wp.float64))
+        self.assertEqual(find_first(wp.mul, wp.vec3s, np.int16), (wp.vec3s, wp.int16))
+
+        # The type that a named type derives from stands for it, and so do
+        # its subclasses.
+        self.assertEqual(find_first(wp.mul, vec3f_base, wp.float32), (wp.vec3f, wp.float32))
+        self.assertEqual(find_first(wp.mul, Direction, float), (wp.vec3f, wp.float32))
+        self.assertEqual(find_first(wp.mul, wp.quatf, type(wp.quat_identity())), (wp.quatf, wp.quatf))
+        self.assertEqual(
+            find_first(wp.mul, type(wp.transform_identity()), wp.transformf), (wp.transformf, wp.transformf)
+        )
+
+        # What a type stands for is worked out once.
+        self.assertIs(wp._src.context._builtin_arg_types[Direction], wp.vec3f)
+        self.assertIs(wp._src.context._builtin_arg_types[vec3f_base], wp.vec3f)
+
+        # The other overloads are still tried, in case the ones found don't match.
+        overloads = list(wp.mul._find_overloads((wp.vec3f, wp.float32)))
+        self.assertEqual(tuple(overloads[0].input_types.values()), (wp.vec3f, wp.float32))
+        self.assertEqual(overloads[1:], wp.mul.overloads)
+
+        # No overload takes these types: all are tried.
+        self.assertEqual(list(wp.mul._find_overloads((wp.vec3d, float))), wp.mul.overloads)
+        self.assertEqual(list(wp.mul._find_overloads((wp.vec3f, bool))), wp.mul.overloads)
+        self.assertEqual(list(wp.mul._find_overloads((wp.vec3f,))), wp.mul.overloads)
+        self.assertEqual(list(wp.mul._find_overloads((vec5f, float))), wp.mul.overloads)
+        self.assertEqual(list(wp.mul._find_overloads((list, float))), wp.mul.overloads)
+
+    def test_builtin_overloads_kept_as_added(self):
+        """Keep the overloads that can be called by their argument types, as they are added."""
+        vec2f_overload = make_length_builtin({"a": wp.vec2f}, export=True)
+        overload_group = vec2f_overload
+
+        # A built-in with a single overload has nothing to look up.
+        self.assertEqual(list(overload_group._find_overloads((wp.vec2f,))), [vec2f_overload])
+
+        vec3f_overload = make_length_builtin({"a": wp.vec3f}, export=True)
+        # The same type under another parameter name.
+        other_vec3f_overload = make_length_builtin({"x": wp.vec3f}, export=True)
+        bool_overload = make_length_builtin({"a": wp.bool}, export=True)
+        # Neither of these can be called: one stands for many types, the other isn't exported.
+        generic_overload = make_length_builtin({"a": wp.vec4f}, export=True, generic=True)
+        unexported_overload = make_length_builtin({"a": wp.vec4f}, export=False)
+        # Variadic overloads aren't exported, and stay last.
+        variadic_overload = make_length_builtin({"*args": wp.float32}, export=False, variadic=True)
+
+        overload_group.add_overload(vec3f_overload)
+        overload_group.add_overload(other_vec3f_overload)
+        overload_group.add_overload(bool_overload)
+        overload_group.add_overload(generic_overload)
+        overload_group.add_overload(unexported_overload)
+        overload_group.add_overload(variadic_overload)
+        overloads = [
+            vec2f_overload,
+            vec3f_overload,
+            other_vec3f_overload,
+            bool_overload,
+            generic_overload,
+            unexported_overload,
+            variadic_overload,
+        ]
+        self.assertEqual(overload_group.overloads, overloads)
+
+        self.assertEqual(list(overload_group._find_overloads((wp.vec2f,))), [vec2f_overload, *overloads])
+        self.assertEqual(
+            list(overload_group._find_overloads((wp.vec3f,))),
+            [vec3f_overload, other_vec3f_overload, *overloads],
+        )
+        # A Python `bool` stands for a Warp one.
+        self.assertEqual(list(overload_group._find_overloads((bool,))), [bool_overload, *overloads])
+
+        # No overload that can be called takes these types.
+        self.assertEqual(list(overload_group._find_overloads((wp.vec4f,))), overloads)
+        self.assertEqual(list(overload_group._find_overloads((wp.float32,))), overloads)
+
+        vec4f_overload = make_length_builtin({"a": wp.vec4f}, export=True)
+        overload_group.add_overload(vec4f_overload)
+        overloads = [
+            vec2f_overload,
+            vec3f_overload,
+            other_vec3f_overload,
+            bool_overload,
+            generic_overload,
+            unexported_overload,
+            vec4f_overload,
+            variadic_overload,
+        ]
+        self.assertEqual(overload_group.overloads, overloads)
+
+        self.assertEqual(list(overload_group._find_overloads((wp.vec4f,))), [vec4f_overload, *overloads])
+        self.assertEqual(
+            list(overload_group._find_overloads((wp.vec3f,))),
+            [vec3f_overload, other_vec3f_overload, *overloads],
+        )
+        self.assertEqual(overload_group(wp.vec4f(2.0, 4.0, 5.0, 6.0)), 9.0)
+
+    def test_builtin_overloads_kept_by_types_they_stand_for(self):
+        """Keep the overloads under the types that calls look them up by, whatever type they were declared with."""
+
+        class Direction(wp.vec3f):
+            pass
+
+        vec3f_base = wp.types.vector(length=3, dtype=wp.float32)
+
+        base_overload = make_length_builtin({"a": vec3f_base}, export=True)
+        overload_group = base_overload
+        subclass_overload = make_length_builtin({"a": Direction}, export=True)
+        vec3f_overload = make_length_builtin({"a": wp.vec3f}, export=True)
+        overload_group.add_overload(subclass_overload)
+        overload_group.add_overload(vec3f_overload)
+        overloads = [base_overload, subclass_overload, vec3f_overload]
+        self.assertEqual(overload_group.overloads, overloads)
+
+        # All three take a `wp.vec3f`: the one added first comes first, as
+        # when each overload is tried in turn.
+        self.assertEqual(list(overload_group._find_overloads((wp.vec3f,))), [*overloads, *overloads])
+        self.assertEqual(list(overload_group._find_overloads((vec3f_base,))), [*overloads, *overloads])
+        self.assertEqual(list(overload_group._find_overloads((Direction,))), [*overloads, *overloads])
+
+    def test_builtin_call_binds_positional_arguments(self):
+        """Bind the arguments given by position to the leading parameters, whatever their count."""
+        s = math.sqrt(0.5)
+        v = wp.vec3f(3.0, 4.0, 12.0)
+        state = wp.uint32(7)
+        position = wp.vec3f(0.25, 0.5, 0.75)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                # Every parameter given.
+                self.assertEqual(wp.length(v), 13.0)
+                np.testing.assert_allclose(
+                    wp.quat_from_axis_angle(wp.vec3f(0.0, 0.0, 1.0), math.pi / 2.0), (0.0, 0.0, s, s), atol=1e-6
+                )
+
+                # Parameters with a default left out, then given.
+                self.assertEqual(np.asarray(wp.quat_identity()).dtype, np.float32)
+                self.assertEqual(np.asarray(wp.quat_identity(wp.float64)).dtype, np.float64)
+                np.testing.assert_array_equal(
+                    wp.curlnoise(state, position),
+                    wp.curlnoise(state, position, wp.uint32(1), 2.0, 0.5),
+                )
+                self.assertFalse(
+                    np.array_equal(wp.curlnoise(state, position), wp.curlnoise(state, position, wp.uint32(2), 2.0, 0.5))
+                )
+
+                # A signature other than the built-in's main one.
+                self.assertEqual(wp.min(3.0, 1.0), 1.0)
+                self.assertEqual(wp.min(wp.vec3f(3.0, 1.0, 2.0)), 1.0)
+
+                # Fewer arguments than the parameters without a default, then
+                # more than all the parameters.
+                with self.assertRaisesRegex(
+                    RuntimeError, r"Couldn't find a function 'length' compatible with the arguments ''$"
+                ):
+                    wp.length()
+
+                with self.assertRaisesRegex(
+                    RuntimeError, r"Couldn't find a function 'length' compatible with the arguments 'vec3f, vec3f'$"
+                ):
+                    wp.length(v, v)
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"Couldn't find a function 'quat_identity' compatible with the arguments 'type, type'$",
+                ):
+                    wp.quat_identity(wp.float64, wp.float64)
+
+        # The descriptor of a call resolved through another signature binds
+        # the arguments of the next call with that signature.
+        desc = wp.min.get_builtin(wp.vec3f(3.0, 1.0, 2.0))
+        self.assertEqual(tuple(desc.binding_signature.parameters), ("a",))
+        self.assertEqual(wp.min.call_builtin(desc, wp.vec3f(6.0, 5.0, 4.0)), 4.0)
+
+    def test_builtin_call_binds_positional_arguments_directly(self):
+        """Bind the arguments given by position without the general binding, which only keywords need."""
+        v = wp.vec3f(3.0, 4.0, 12.0)
+
+        get_builtin_call_desc.cache_clear()
+        with mock.patch("inspect.Signature.bind", side_effect=AssertionError("the general binding was used")):
+            self.assertEqual(wp.length(v), 13.0)
+            self.assertEqual(np.asarray(wp.quat_identity()).dtype, np.float32)
+            self.assertEqual(np.asarray(wp.quat_identity(wp.float64)).dtype, np.float64)
+            self.assertEqual(wp.min(wp.vec3f(3.0, 1.0, 2.0)), 1.0)
+
+            with self.assertRaisesRegex(
+                RuntimeError, r"Couldn't find a function 'length' compatible with the arguments 'vec3f, vec3f'$"
+            ):
+                wp.length(v, v)
+
+            with self.assertRaisesRegex(AssertionError, "the general binding was used"):
+                wp.length(a=v)
+
+        self.assertEqual(wp.length(a=v), 13.0)
+
+        # Arguments can't bind by position to a signature with a variadic parameter.
+        variadic = Function(
+            func=None,
+            key="length",
+            namespace="wp::",
+            input_types={"*args": wp.float32},
+            value_func=lambda arg_types, arg_values: wp.float32,
+            export=False,
+            variadic=True,
+        )
+        self.assertEqual(variadic._bind_builtin_args((1.0, 2.0), {}).arguments, {"args": (1.0, 2.0)})
+
+    def test_builtin_call_composite_result(self):
+        """Return a vector, matrix, quaternion, or transform, with the same value on every call."""
+        # Rotate by 90 degrees around the Z axis: (x, y, z) becomes (-y, x, z).
+        s = math.sqrt(0.5)
+        t = wp.transform((1.0, 2.0, 3.0), (0.0, 0.0, s, s))
+        u = wp.transform((4.0, 5.0, 6.0), (0.0, 0.0, 0.0, 1.0))
+        v = wp.vec3(1.0, 2.0, 3.0)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                result = wp.transform_multiply(t, u)
+                self.assertIs(type(result), wp.transformf)
+                np.testing.assert_allclose(result, (-4.0, 6.0, 9.0, 0.0, 0.0, s, s), rtol=1e-6)
+
+                result = t * u
+                self.assertIs(type(result), wp.transformf)
+                np.testing.assert_allclose(result, (-4.0, 6.0, 9.0, 0.0, 0.0, s, s), rtol=1e-6)
+
+                result = wp.transform_point(t, v)
+                self.assertIs(type(result), wp.vec3f)
+                np.testing.assert_allclose(result, (-1.0, 3.0, 6.0), rtol=1e-6)
+
+                result = wp.mul(v, 2.0)
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+                result = -v
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (-1.0, -2.0, -3.0))
+
+                result = v * 2.0
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+                result = 2.0 * v
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.0, 4.0, 6.0))
+
+                result = wp.outer(wp.vec2d(1.0, 2.0), wp.vec2d(3.0, 4.0))
+                self.assertIs(type(result), wp.mat22d)
+                self.assertEqual(tuple(tuple(float(x) for x in row) for row in result), ((3.0, 4.0), (6.0, 8.0)))
+
+    def test_builtin_call_scalar_result(self):
+        """Return a scalar of the type the built-in declares, with the same value on every call."""
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                result = wp.length(wp.vec3f(3.0, 4.0, 12.0))
+                self.assertIs(type(result), float)
+                self.assertEqual(result, 13.0)
+
+                result = wp.length(wp.vec3d(3.0, 4.0, 12.0))
+                self.assertIs(type(result), wp.float64)
+                self.assertEqual(float(result), 13.0)
+
+                result = wp.length(wp.vec3h(3.0, 4.0, 12.0))
+                self.assertIs(type(result), wp.float16)
+                self.assertEqual(float(result), 13.0)
+
+                result = wp.dot(wp.vec3i(1, 2, 3), wp.vec3i(4, 5, 6))
+                self.assertIs(type(result), int)
+                self.assertEqual(result, 32)
+
+                result = wp.dot(wp.vec3s(1, 2, 3), wp.vec3s(4, 5, 6))
+                self.assertIs(type(result), wp.int16)
+                self.assertEqual(int(result), 32)
+
+                result = wp.lerp(wp.float64(1.0), wp.float64(3.0), wp.float64(0.25))
+                self.assertIs(type(result), wp.float64)
+                self.assertEqual(float(result), 1.5)
+
+                # Without any argument.
+                self.assertIs(type(wp.block_dim()), int)
+
+    def test_builtin_call_several_results(self):
+        """Return every result of a built-in that has several, in order."""
+        s = math.sqrt(0.5)
+        # Scale by (1, 2, 3), then rotate by 90 degrees around the Z axis. The
+        # matrix isn't symmetric, so its two orthogonal factors differ.
+        # fmt: off
+        m = wp.mat33f(
+            0.0, -2.0, 0.0,
+            1.0,  0.0, 0.0,
+            0.0,  0.0, 3.0,
+        )
+        # fmt: on
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                axis, angle = wp.quat_to_axis_angle(wp.quatf(0.0, 0.0, s, s))
+                self.assertIs(type(axis), wp.vec3f)
+                np.testing.assert_allclose(axis, (0.0, 0.0, 1.0), atol=1e-6)
+                self.assertIs(type(angle), float)
+                self.assertAlmostEqual(angle, math.pi / 2.0, places=6)
+
+                axis, angle = wp.quat_to_axis_angle(wp.quatd(0.0, 0.0, s, s))
+                self.assertIs(type(axis), wp.vec3d)
+                np.testing.assert_allclose(axis, (0.0, 0.0, 1.0), atol=1e-12)
+                self.assertIs(type(angle), wp.float64)
+                self.assertAlmostEqual(float(angle), math.pi / 2.0, places=12)
+
+                u, sigma, v = wp.svd3(m)
+                self.assertIs(type(u), wp.mat33f)
+                self.assertIs(type(sigma), wp.vec3f)
+                self.assertIs(type(v), wp.mat33f)
+                np.testing.assert_allclose(
+                    np.array(u).reshape(3, 3) @ np.diag(sigma) @ np.array(v).reshape(3, 3).T,
+                    np.array(m).reshape(3, 3),
+                    atol=1e-5,
+                )
+                np.testing.assert_allclose(sorted(sigma), (1.0, 2.0, 3.0), rtol=1e-5)
+
+    def test_builtin_call_no_result(self):
+        """Return ``None`` from a built-in that has no result."""
+        self.assertIsNone(wp.expect_eq(1, 1))
+        self.assertIsNone(wp.expect_eq(1, 1))
+
+    def test_builtin_call_half_precision_scalars(self):
+        """Pass and return 16-bit floats, which are stored as their bits."""
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                result = wp.mul(wp.float16(1.5), wp.float16(2.0))
+                self.assertIs(type(result), wp.float16)
+                self.assertEqual(float(result), 3.0)
+
+                # The closest 16-bit float to 0.1.
+                result = wp.mul(wp.float16(0.1), wp.float16(1.0))
+                self.assertIs(type(result), wp.float16)
+                self.assertEqual(float(result), 0.0999755859375)
+
+                result = wp.add(wp.bfloat16(1.5), wp.bfloat16(2.25))
+                self.assertIs(type(result), wp.bfloat16)
+                self.assertEqual(float(result), 3.75)
+
+                result = wp.mul(wp.vec3h(1.0, 2.0, 3.0), wp.float16(0.5))
+                self.assertIs(type(result), wp.vec3h)
+                self.assertEqual(tuple(float(x) for x in result), (0.5, 1.0, 1.5))
+
+    def test_builtin_call_follows_legacy_scalar_setting(self):
+        """Read ``wp.config.legacy_scalar_return_types`` on every call, not only on the first one."""
+        self.addCleanup(setattr, wp.config, "legacy_scalar_return_types", wp.config.legacy_scalar_return_types)
+        v = wp.vec3d(3.0, 4.0, 12.0)
+        h = wp.vec3h(3.0, 4.0, 12.0)
+
+        wp.config.legacy_scalar_return_types = False
+        self.assertIs(type(wp.length(v)), wp.float64)
+        self.assertIs(type(wp.length(h)), wp.float16)
+
+        wp.config.legacy_scalar_return_types = True
+        self.assertIs(type(wp.length(v)), float)
+        self.assertEqual(wp.length(v), 13.0)
+        self.assertIs(type(wp.length(h)), float)
+        self.assertEqual(wp.length(h), 13.0)
+
+        wp.config.legacy_scalar_return_types = False
+        self.assertIs(type(wp.length(v)), wp.float64)
+        self.assertEqual(float(wp.length(v)), 13.0)
+        self.assertIs(type(wp.length(h)), wp.float16)
+        self.assertEqual(float(wp.length(h)), 13.0)
+
+    def test_builtin_call_returns_new_value(self):
+        """Return a value of its own from every call, which later calls leave untouched."""
+        v = wp.vec3f(1.0, 2.0, 3.0)
+
+        doubled = wp.mul(v, 2.0)
+        tripled = wp.mul(v, 3.0)
+        negated = -v
+        negated_twice = -negated
+
+        self.assertEqual(tuple(doubled), (2.0, 4.0, 6.0))
+        self.assertEqual(tuple(tripled), (3.0, 6.0, 9.0))
+        self.assertEqual(tuple(negated), (-1.0, -2.0, -3.0))
+        self.assertEqual(tuple(negated_twice), (1.0, 2.0, 3.0))
+        self.assertEqual(tuple(v), (1.0, 2.0, 3.0))
+
+        # A returned value and the next one are independent of each other.
+        changed = wp.quat_identity()
+        changed[0] = 5.0
+
+        self.assertEqual(tuple(wp.quat_identity()), (0.0, 0.0, 0.0, 1.0))
+        self.assertEqual(tuple(changed), (5.0, 0.0, 0.0, 1.0))
+
+        # Likewise for a built-in that returns several values.
+        s = math.sqrt(0.5)
+        axis_z, angle_z = wp.quat_to_axis_angle(wp.quatf(0.0, 0.0, s, s))
+        axis_x, angle_x = wp.quat_to_axis_angle(wp.quatf(1.0, 0.0, 0.0, 0.0))
+
+        np.testing.assert_allclose(axis_z, (0.0, 0.0, 1.0), atol=1e-6)
+        self.assertAlmostEqual(angle_z, math.pi / 2.0, places=6)
+        np.testing.assert_allclose(axis_x, (1.0, 0.0, 0.0), atol=1e-6)
+        self.assertAlmostEqual(angle_x, math.pi, places=6)
+
+    def test_builtin_call_passes_arguments_in_order(self):
+        """Pass every argument in its position, for each count of arguments and kind of result."""
+        s = math.sqrt(0.5)
+        x = wp.vec3f(1.0, 0.0, 0.0)
+        y = wp.vec3f(0.0, 1.0, 0.0)
+
+        # One argument.
+        self.assertEqual(wp.abs(-1.5), 1.5)
+        self.assertEqual(wp.length(wp.vec3f(3.0, 4.0, 12.0)), 13.0)
+        self.assertEqual(tuple(wp.neg(x)), (-1.0, 0.0, 0.0))
+
+        direction = wp.sample_unit_hemisphere_surface(wp.uint32(7))
+        self.assertIs(type(direction), wp.vec3f)
+        self.assertAlmostEqual(wp.length(direction), 1.0, places=6)
+
+        # Two arguments.
+        self.assertEqual(wp.sub(5.0, 3.0), 2.0)
+        self.assertEqual(wp.sub(3.0, 5.0), -2.0)
+        self.assertEqual(tuple(wp.cross(x, y)), (0.0, 0.0, 1.0))
+        self.assertEqual(tuple(wp.cross(y, x)), (0.0, 0.0, -1.0))
+        self.assertEqual(tuple(wp.mul(x, 2.0)), (2.0, 0.0, 0.0))
+        self.assertEqual(tuple(wp.mul(2.0, y)), (0.0, 2.0, 0.0))
+
+        # Three arguments.
+        self.assertEqual(wp.lerp(1.0, 3.0, 0.25), 1.5)
+        self.assertEqual(wp.lerp(3.0, 1.0, 0.25), 2.5)
+        self.assertEqual(tuple(wp.lerp(x, y, 0.25)), (0.75, 0.25, 0.0))
+        self.assertEqual(tuple(wp.lerp(y, x, 0.25)), (0.25, 0.75, 0.0))
+        np.testing.assert_allclose(wp.quat_rpy(math.pi / 2.0, 0.0, 0.0), (s, 0.0, 0.0, s), atol=1e-6)
+        np.testing.assert_allclose(wp.quat_rpy(0.0, math.pi / 2.0, 0.0), (0.0, s, 0.0, s), atol=1e-6)
+        np.testing.assert_allclose(wp.quat_rpy(0.0, 0.0, math.pi / 2.0), (0.0, 0.0, s, s), atol=1e-6)
+
+        # More arguments. Periodic noise repeats after its period.
+        state = wp.uint32(7)
+        noise = wp.pnoise(state, wp.vec3f(0.25, 0.5, 0.75), 4, 4, 4)
+        self.assertIs(type(noise), float)
+        self.assertAlmostEqual(wp.pnoise(state, wp.vec3f(4.25, 0.5, 0.75), 4, 4, 4), noise, places=5)
+        self.assertNotAlmostEqual(wp.pnoise(state, wp.vec3f(2.25, 0.5, 0.75), 4, 4, 4), noise, places=5)
+
+        curl = wp.curlnoise(state, wp.vec3f(0.25, 0.5, 0.75), wp.uint32(1), 2.0, 0.5)
+        self.assertIs(type(curl), wp.vec3f)
+
+    def test_builtin_call_checks_argument_count(self):
+        """Raise instead of calling a C function with more or fewer arguments than it takes."""
+        v = wp.vec3f(1.0, 2.0, 3.0)
+        m = wp.mat33f(1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0)
+        desc = wp.dot.get_builtin(v, v)
+
+        self.assertEqual(desc.invoke((v, v)), 14.0)
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v,))
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v, v, v))
+
+        with self.assertRaises(ValueError):
+            wp._src.context.call_builtin_from_desc(desc, (v,))
+
+        # Parameters past the ones that the C function takes are left out.
+        self.assertEqual(wp._src.context.call_builtin_from_desc(desc, (v, v, None)), 14.0)
+
+        # Each count of arguments and kind of result is called in its own way.
+        desc = wp.length.get_builtin(v)
+
+        with self.assertRaises(ValueError):
+            desc.invoke(())
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v, v))
+
+        desc = wp.lerp.get_builtin(1.0, 3.0, 0.25)
+
+        with self.assertRaises(ValueError):
+            desc.invoke((1.0, 3.0))
+
+        with self.assertRaises(ValueError):
+            desc.invoke((1.0, 3.0, 0.25, 0.25))
+
+        desc = wp.neg.get_builtin(v)
+
+        with self.assertRaises(ValueError):
+            desc.invoke(())
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v, v))
+
+        desc = wp.cross.get_builtin(v, v)
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v,))
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v, v, v))
+
+        desc = wp.lerp.get_builtin(v, v, 0.25)
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v, v))
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v, v, 0.25, 0.25))
+
+        desc = wp.expect_eq.get_builtin(1, 1)
+
+        with self.assertRaises(ValueError):
+            desc.invoke((1,))
+
+        with self.assertRaises(ValueError):
+            desc.invoke((1, 1, 1))
+
+        desc = wp.svd3.get_builtin(m)
+
+        with self.assertRaises(ValueError):
+            desc.invoke(())
+
+        with self.assertRaises(ValueError):
+            desc.invoke((m, m))
+
+        desc = wp.transform_identity.get_builtin()
+        self.assertEqual(tuple(desc.invoke(())), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+
+        with self.assertRaises(ValueError):
+            desc.invoke((v,))
+
+    def test_builtin_call_resolves_once(self):
+        """Resolve a call only the first time it's made with given argument types."""
+        v = wp.vec3f(3.0, 4.0, 12.0)
+        resolve = Function._resolve_builtin_call
+
+        self.assertEqual(wp.length(v), 13.0)
+        get_builtin_call_desc.cache_clear()
+        with mock.patch.object(Function, "_resolve_builtin_call", autospec=True, side_effect=resolve) as resolved:
+            self.assertEqual(wp.length(v), 13.0)
+            self.assertEqual(resolved.call_count, 1)
+
+            self.assertEqual(wp.length(v), 13.0)
+            self.assertEqual(wp.length(v), 13.0)
+            self.assertEqual(resolved.call_count, 1)
+
+            # Other argument types resolve on their own, once too.
+            self.assertEqual(float(wp.length(wp.vec3d(3.0, 4.0, 12.0))), 13.0)
+            self.assertEqual(float(wp.length(wp.vec3d(3.0, 4.0, 12.0))), 13.0)
+            self.assertEqual(resolved.call_count, 2)
+
+            # So do calls without arguments.
+            self.assertEqual(tuple(wp.quat_identity()), (0.0, 0.0, 0.0, 1.0))
+            self.assertEqual(tuple(wp.quat_identity()), (0.0, 0.0, 0.0, 1.0))
+            self.assertEqual(resolved.call_count, 3)
+
+            # Only the argument types count, not their values.
+            self.assertEqual(wp.clamp(1.5, 0.0, 1.0), 1.0)
+            self.assertEqual(wp.clamp(-0.5, 0.0, 2.0), 0.0)
+            self.assertEqual(resolved.call_count, 4)
+
+            # A scalar type given by position selects the overload by its
+            # value, so such a call resolves every time.
+            self.assertEqual(np.asarray(wp.quat_identity(wp.float64)).dtype, np.float64)
+            self.assertEqual(np.asarray(wp.quat_identity(wp.float64)).dtype, np.float64)
+            self.assertEqual(resolved.call_count, 6)
+
+        # Nothing is remembered for a user function, which resolves no built-in.
+        @wp.func
+        def double(x: float):
+            return x * 2.0
+
+        self.assertEqual(double(1.5), 3.0)
+        self.assertIsNone(double._resolved_calls)
+
+    def test_builtin_call_distinguishes_functions_and_argument_types(self):
+        """Resolve each call from its own function and argument types, whatever was called before."""
+        v = wp.vec3f(1.0, 2.0, 4.0)
+        w = wp.vec3f(4.0, 5.0, 6.0)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                # The same argument types with different functions.
+                self.assertEqual(tuple(wp.add(v, w)), (5.0, 7.0, 10.0))
+                self.assertEqual(tuple(wp.sub(v, w)), (-3.0, -3.0, -2.0))
+                self.assertEqual(tuple(wp.neg(v)), (-1.0, -2.0, -4.0))
+                self.assertEqual(wp.length_sq(v), 21.0)
+
+                # The same function with different argument types.
+                result = wp.min(1, 2)
+                self.assertIs(type(result), int)
+                self.assertEqual(result, 1)
+
+                result = wp.min(1.5, 2.5)
+                self.assertIs(type(result), float)
+                self.assertEqual(result, 1.5)
+
+                result = wp.mul(wp.vec2f(1.0, 2.0), 2.0)
+                self.assertIs(type(result), wp.vec2f)
+                self.assertEqual(tuple(result), (2.0, 4.0))
+
+                result = wp.mul(v, 2.0)
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.0, 4.0, 8.0))
+
+                # The same argument types in another order.
+                result = wp.div(v, 2.0)
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (0.5, 1.0, 2.0))
+
+                result = wp.div(2.0, v)
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.0, 1.0, 0.5))
+
+                # The same function with three arguments of different types.
+                result = wp.clamp(5, 0, 3)
+                self.assertIs(type(result), int)
+                self.assertEqual(result, 3)
+
+                result = wp.clamp(1.5, 0.0, 1.0)
+                self.assertIs(type(result), float)
+                self.assertEqual(result, 1.0)
+
+                result = wp.lerp(v, w, 0.5)
+                self.assertIs(type(result), wp.vec3f)
+                self.assertEqual(tuple(result), (2.5, 3.5, 5.0))
+
+                result = wp.lerp(1.0, 2.0, 0.5)
+                self.assertIs(type(result), float)
+                self.assertEqual(result, 1.5)
+
+    def test_builtin_call_tells_apart_each_argument_type(self):
+        """Resolve a call on its own when any one argument's type differs from a call made before."""
+        f32 = wp.float32
+        f64 = wp.float64
+
+        self.assertEqual(wp.min(f32(1.0), f32(2.0)), 1.0)
+        with self.assertRaisesRegex(
+            RuntimeError, r"Couldn't find a function 'min' compatible with the arguments 'float64, float32'$"
+        ):
+            wp.min(f64(1.0), f32(2.0))
+        with self.assertRaisesRegex(
+            RuntimeError, r"Couldn't find a function 'min' compatible with the arguments 'float32, float64'$"
+        ):
+            wp.min(f32(1.0), f64(2.0))
+
+        self.assertEqual(wp.clamp(f32(1.5), f32(0.0), f32(1.0)), 1.0)
+        with self.assertRaisesRegex(
+            RuntimeError, r"Couldn't find a function 'clamp' compatible with the arguments 'float64, float32, float32'$"
+        ):
+            wp.clamp(f64(1.5), f32(0.0), f32(1.0))
+        with self.assertRaisesRegex(
+            RuntimeError, r"Couldn't find a function 'clamp' compatible with the arguments 'float32, float64, float32'$"
+        ):
+            wp.clamp(f32(1.5), f64(0.0), f32(1.0))
+        with self.assertRaisesRegex(
+            RuntimeError, r"Couldn't find a function 'clamp' compatible with the arguments 'float32, float32, float64'$"
+        ):
+            wp.clamp(f32(1.5), f32(0.0), f64(1.0))
+
+        # The same types in another order.
+        v = wp.vec3f(1.0, 2.0, 3.0)
+        w = wp.vec3f(4.0, 5.0, 6.0)
+        self.assertEqual(tuple(wp.lerp(v, w, 0.5)), (2.5, 3.5, 4.5))
+        with self.assertRaisesRegex(
+            RuntimeError, r"Couldn't find a function 'lerp' compatible with the arguments 'float, vec3f, vec3f'$"
+        ):
+            wp.lerp(0.5, v, w)
+
+        # More than three arguments.
+        state = wp.rand_init(1)
+        xy = wp.vec2f(0.5, 0.25)
+        self.assertIsInstance(wp.pnoise(state, xy, 2, 2), float)
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"Couldn't find a function 'pnoise' compatible with the arguments 'uint32, vec2f, float, int'$",
+        ):
+            wp.pnoise(state, xy, 2.0, 2)
+
+    def test_builtin_call_applies_defaults(self):
+        """Apply the defaults of the selected overload on every call that leaves them out."""
+        overload_group = make_mul_builtin({"x": wp.vec2f, "s": wp.float32}, wp.vec2f, defaults={"s": 2.0})
+        overload_group.add_overload(make_mul_builtin({"x": wp.vec3f, "s": wp.float32}, wp.vec3f, defaults={"s": 3.0}))
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(tuple(overload_group(wp.vec2f(1.0, 1.0))), (2.0, 2.0))
+                self.assertEqual(tuple(overload_group(wp.vec3f(1.0, 1.0, 1.0))), (3.0, 3.0, 3.0))
+
+                # A given argument replaces the default for that call only.
+                self.assertEqual(tuple(overload_group(wp.vec2f(1.0, 1.0), 4.0)), (4.0, 4.0))
+                self.assertEqual(tuple(overload_group(wp.vec3f(1.0, 1.0, 1.0), 5.0)), (5.0, 5.0, 5.0))
+
+    def test_builtin_call_keeps_errors(self):
+        """Raise the same error on every call that can't be resolved, between calls that can."""
+        v = wp.vec3f(1.0, 2.0, 3.0)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(wp.dot(v, v), 14.0)
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Couldn't find a function 'dot' compatible with the arguments 'vec3f, vec3d'$",
+                ):
+                    wp.dot(v, wp.vec3d(1.0, 2.0, 3.0))
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Couldn't find a function 'dot' compatible with the arguments 'vec3f'$",
+                ):
+                    wp.dot(v)
+
+                with self.assertRaisesRegex(
+                    TypeError,
+                    r"^Built-in functions cannot be called with non-Warp array types",
+                ):
+                    wp.dot(v, [1.0, 2.0, 3.0])
+
+    def test_builtin_call_fails_without_native_function(self):
+        """Raise the same error on every call of a built-in that only kernels can call."""
+        values = wp.array((1.0, 2.0, 3.0), dtype=wp.float32, device="cpu")
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                # Takes any number of arguments.
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Error calling function 'printf', function is undefined$",
+                ):
+                    wp.printf("%d", 1)
+
+                # Takes an array.
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Error calling function 'lower_bound', function is undefined$",
+                ):
+                    wp.lower_bound(values, 2.0)
+
+    def test_builtin_call_sees_new_overload(self):
+        """Resolve a call again once an overload that takes it over is added."""
+        # The primary signature binds a call with a single vector, but only the
+        # second overload accepts it: the smallest component is returned.
+        overload_group = make_min_builtin(
+            {"a": wp.float32, "b": wp.vec2f},
+            wp.vec2f,
+            defaults={"b": wp.vec2f(9.0, 9.0)},
+        )
+        overload_group.add_overload(make_min_builtin({"x": wp.vec2f}, wp.float32))
+
+        self.assertEqual(overload_group(wp.vec2f(1.0, 2.0)), 1.0)
+        self.assertEqual(overload_group(wp.vec2f(1.0, 2.0)), 1.0)
+
+        # This overload matches the primary signature, which is tried first:
+        # the component-wise minimum with its default is returned.
+        overload_group.add_overload(
+            make_min_builtin(
+                {"a": wp.vec2f, "b": wp.vec2f},
+                wp.vec2f,
+                defaults={"b": wp.vec2f(0.5, 5.0)},
+            )
+        )
+
+        self.assertEqual(tuple(overload_group(wp.vec2f(1.0, 2.0))), (0.5, 2.0))
+        self.assertEqual(tuple(overload_group(wp.vec2f(1.0, 2.0))), (0.5, 2.0))
+
+    def test_builtin_call_forgets_resolution_overtaken_by_new_overload(self):
+        """Don't remember how a call resolved when an overload was added meanwhile, as another thread can do."""
+        resolve = Function._resolve_builtin_call
+
+        def make_overload_group():
+            overload_group = make_min_builtin(
+                {"a": wp.float32, "b": wp.vec2f},
+                wp.vec2f,
+                defaults={"b": wp.vec2f(9.0, 9.0)},
+            )
+            overload_group.add_overload(make_min_builtin({"x": wp.vec2f}, wp.float32))
+            overload_group.add_overload(make_min_builtin({"x": wp.vec3f}, wp.float32))
+            return overload_group
+
+        def call_while_adding_overload(overload_group):
+            # It takes over the calls with a single `wp.vec2f`, as in
+            # `test_builtin_call_sees_new_overload()`.
+            new_overload = make_min_builtin(
+                {"a": wp.vec2f, "b": wp.vec2f},
+                wp.vec2f,
+                defaults={"b": wp.vec2f(0.5, 5.0)},
+            )
+
+            def resolve_then_add_overload(function, *args, **kwargs):
+                resolved = resolve(function, *args, **kwargs)
+                if new_overload not in overload_group.overloads:
+                    overload_group.add_overload(new_overload)
+                return resolved
+
+            with mock.patch.object(
+                Function, "_resolve_builtin_call", autospec=True, side_effect=resolve_then_add_overload
+            ):
+                return overload_group(wp.vec2f(1.0, 2.0))
+
+        # A built-in that remembers no call yet. The call resolves before the
+        # overload is added, and the calls after it see the overload.
+        overload_group = make_overload_group()
+        self.assertEqual(call_while_adding_overload(overload_group), 1.0)
+        result = overload_group(wp.vec2f(1.0, 2.0))
+        self.assertIsInstance(result, wp.vec2f)
+        self.assertEqual(tuple(result), (0.5, 2.0))
+
+        # A built-in that remembers another call.
+        overload_group = make_overload_group()
+        self.assertEqual(overload_group(wp.vec3f(3.0, 4.0, 5.0)), 3.0)
+        self.assertEqual(call_while_adding_overload(overload_group), 1.0)
+        result = overload_group(wp.vec2f(1.0, 2.0))
+        self.assertIsInstance(result, wp.vec2f)
+        self.assertEqual(tuple(result), (0.5, 2.0))
+
+    def test_builtin_call_releases_resolutions_dropped_by_new_overload(self):
+        """Keep no reference to what a built-in's calls resolved to once a new overload drops it."""
+
+        class Marker:
+            pass
+
+        overload_group = make_min_builtin({"a": wp.float32, "b": wp.float32}, wp.float32)
+        self.assertEqual(overload_group(1.0, 2.0), 1.0)
+
+        # A dict can't be weakly referenced, so watch a value stored in it.
+        dropped_calls = overload_group._resolved_calls
+        marker = Marker()
+        dropped_calls[Marker] = marker
+        marker_ref = weakref.ref(marker)
+        del marker
+
+        overload_group.add_overload(make_min_builtin({"x": wp.vec2f}, wp.float32))
+        self.assertIsNot(overload_group._resolved_calls, dropped_calls)
+
+        # Clearing the caches doesn't reach what was dropped.
+        get_builtin_call_desc.cache_clear()
+        self.assertIsNotNone(marker_ref())
+
+        # Nothing else refers to it.
+        del dropped_calls
+        gc.collect()
+        self.assertIsNone(marker_ref())
+
+    def test_builtin_call_resolves_again_once_cleared_after_new_overload(self):
+        """Clear what the calls of a built-in resolved to since it gained an overload."""
+        resolve = Function._resolve_builtin_call
+
+        overload_group = make_min_builtin({"a": wp.float32, "b": wp.float32}, wp.float32)
+        self.assertEqual(overload_group(1.0, 2.0), 1.0)
+
+        overload_group.add_overload(make_min_builtin({"x": wp.vec2f}, wp.float32))
+        self.assertEqual(overload_group(1.0, 2.0), 1.0)
+        self.assertEqual(overload_group(wp.vec2f(3.0, 2.0)), 2.0)
+
+        get_builtin_call_desc.cache_clear()
+        with mock.patch.object(Function, "_resolve_builtin_call", autospec=True, side_effect=resolve) as resolved:
+            self.assertEqual(overload_group(1.0, 2.0), 1.0)
+            self.assertEqual(resolved.call_count, 1)
+
+            self.assertEqual(overload_group(wp.vec2f(3.0, 2.0)), 2.0)
+            self.assertEqual(resolved.call_count, 2)
+
+            self.assertEqual(overload_group(1.0, 2.0), 1.0)
+            self.assertEqual(overload_group(wp.vec2f(3.0, 2.0)), 2.0)
+            self.assertEqual(resolved.call_count, 2)
+
+    def test_builtin_call_lets_called_builtin_be_collected(self):
+        """Keep no reference to a built-in for having been called, and nothing of it once it's collected."""
+        registry = wp._src.context._builtins_with_resolved_calls
+
+        # Start without any built-in left to collect.
+        get_builtin_call_desc.cache_clear()
+        gc.collect()
+        registered_count = len(registry)
+
+        overload_group = make_min_builtin({"a": wp.float32, "b": wp.float32}, wp.float32)
+        self.assertEqual(overload_group(1.0, 2.0), 1.0)
+        self.assertEqual(len(registry), registered_count + 1)
+
+        overload_group_ref = weakref.ref(overload_group)
+        del overload_group
+
+        # The descriptors refer to the built-in they're made for.
+        get_builtin_call_desc.cache_clear()
+        gc.collect()
+        self.assertIsNone(overload_group_ref())
+        self.assertEqual(len(registry), registered_count)
+
+    def test_builtin_call_clears_caches_while_builtins_are_collected(self):
+        """Clear the caches even when that lets the collector free built-ins that were called."""
+        self.addCleanup(gc.set_threshold, *gc.get_threshold())
+
+        # Keep as many called built-ins alive as a program has. With only a
+        # few, CPython goes through them without allocating, so the collector
+        # doesn't run.
+        called_builtins = []
+        for _ in range(24):
+            builtin = make_min_builtin({"a": wp.float32, "b": wp.float32}, wp.float32)
+            self.assertEqual(builtin(1.0, 2.0), 1.0)
+            called_builtins.append(builtin)
+
+        # Up to Python 3.11, the collector runs inside the allocation that
+        # triggers it. Make it run at each allocation that clearing the caches
+        # makes, in turn.
+        for offset in range(-16, 4):
+            with self.subTest(offset=offset):
+                gc.set_threshold(0)
+                get_builtin_call_desc.cache_clear()
+                gc.collect()
+
+                # In a cycle, a built-in is freed by the collector only, and
+                # its descriptors keep it alive until the caches are cleared.
+                builtin = make_min_builtin({"a": wp.float32, "b": wp.float32}, wp.float32)
+                self.assertEqual(builtin(1.0, 2.0), 1.0)
+                builtin.cycle = builtin
+                del builtin
+
+                gc.set_threshold(max(1, gc.get_count()[0] + offset))
+                get_builtin_call_desc.cache_clear()
+
+    def test_builtin_call_honors_dispatch_overrides(self):
+        """Go through ``get_builtin()`` and ``call_builtin()`` when overridden, even for a call made before."""
+        multiply = make_mul_builtin({"a": wp.float32, "b": wp.float32}, wp.float32)
+
+        self.assertEqual(multiply(2.0, 3.0), 6.0)
+        self.assertEqual(multiply(2.0, 3.0), 6.0)
+
+        multiply.call_builtin = lambda desc, *args, **kwargs: "overridden"
+        self.assertEqual(multiply(2.0, 3.0), "overridden")
+
+        del multiply.call_builtin
+        self.assertEqual(multiply(2.0, 3.0), 6.0)
+
+        # Resolve to the addition instead.
+        multiply.get_builtin = wp.add.get_builtin
+        self.assertEqual(multiply(2.0, 3.0), 5.0)
+
+        del multiply.get_builtin
+        self.assertEqual(multiply(2.0, 3.0), 6.0)
+
+        # Overrides on the class count too.
+        with mock.patch.object(Function, "call_builtin", lambda self, desc, *args, **kwargs: "overridden"):
+            self.assertEqual(multiply(2.0, 3.0), "overridden")
+
+        self.assertEqual(multiply(2.0, 3.0), 6.0)
+
+        get_builtin = Function.get_builtin
+        with mock.patch.object(
+            Function, "get_builtin", lambda self, *args, **kwargs: get_builtin(wp.add, *args, **kwargs)
+        ):
+            self.assertEqual(multiply(2.0, 3.0), 5.0)
+
+        self.assertEqual(multiply(2.0, 3.0), 6.0)
+
+        # And so do the ones of a subclass, from its first call on.
+        class Addition(Function):
+            def get_builtin(self, *args, **kwargs):
+                return wp.add.get_builtin(*args, **kwargs)
+
+        add = Addition(
+            func=None,
+            key="mul",
+            namespace="wp::",
+            input_types={"a": wp.float32, "b": wp.float32},
+            value_func=lambda arg_types, arg_values: wp.float32,
+            export=True,
+        )
+        self.assertEqual(add(2.0, 3.0), 5.0)
+        self.assertEqual(add(2.0, 3.0), 5.0)
+
+    def test_builtin_call_resolves_keywords_once(self):
+        """Resolve a call with keywords only the first time it's made with these keywords and argument types."""
+        v = wp.vec3f(3.0, 4.0, 12.0)
+        resolve = Function._resolve_builtin_call
+
+        get_builtin_call_desc.cache_clear()
+        with mock.patch.object(Function, "_resolve_builtin_call", autospec=True, side_effect=resolve) as resolved:
+            self.assertEqual(wp.length(a=v), 13.0)
+            self.assertEqual(wp.length(a=v), 13.0)
+            self.assertEqual(resolved.call_count, 1)
+
+            self.assertEqual(wp.dot(v, b=v), 169.0)
+            self.assertEqual(wp.dot(v, b=v), 169.0)
+            self.assertEqual(resolved.call_count, 2)
+
+            # The same arguments under other keywords, or in another order,
+            # resolve on their own.
+            self.assertEqual(wp.dot(a=v, b=v), 169.0)
+            self.assertEqual(wp.dot(b=v, a=v), 169.0)
+            self.assertEqual(resolved.call_count, 4)
+
+            self.assertEqual(wp.dot(a=v, b=v), 169.0)
+            self.assertEqual(wp.dot(b=v, a=v), 169.0)
+            self.assertEqual(resolved.call_count, 4)
+
+    def test_builtin_call_binds_keywords(self):
+        """Pass each keyword to the argument it names, whatever its position and whatever was passed before."""
+        v = wp.vec3f(1.0, 2.0, 4.0)
+        w = wp.vec3f(4.0, 5.0, 6.0)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(tuple(wp.sub(a=v, b=w)), (-3.0, -3.0, -2.0))
+                self.assertEqual(tuple(wp.sub(b=w, a=v)), (-3.0, -3.0, -2.0))
+                self.assertEqual(tuple(wp.sub(v, b=w)), (-3.0, -3.0, -2.0))
+
+                # The same keywords and types with other values.
+                self.assertEqual(tuple(wp.sub(a=w, b=v)), (3.0, 3.0, 2.0))
+                self.assertEqual(tuple(wp.sub(b=v, a=w)), (3.0, 3.0, 2.0))
+                self.assertEqual(tuple(wp.sub(w, b=v)), (3.0, 3.0, 2.0))
+
+                # The same keywords with other types.
+                result = wp.sub(a=5, b=3)
+                self.assertIs(type(result), int)
+                self.assertEqual(result, 2)
+
+                result = wp.sub(b=3.0, a=5.5)
+                self.assertIs(type(result), float)
+                self.assertEqual(result, 2.5)
+
+                # The same keywords and types the other way around.
+                self.assertEqual(tuple(wp.div(a=v, b=2.0)), (0.5, 1.0, 2.0))
+                self.assertEqual(tuple(wp.div(b=v, a=2.0)), (2.0, 1.0, 0.5))
+
+                # The same keyword after positional arguments of other types.
+                self.assertEqual(tuple(wp.mul(v, b=2.0)), (2.0, 4.0, 8.0))
+                self.assertEqual(wp.mul(3.0, b=2.0), 6.0)
+
+                # The same types with other keywords.
+                self.assertEqual(wp.dot(a=v, b=w), 38.0)
+                self.assertEqual(wp.length_sq(a=v), 21.0)
+
+    def test_builtin_call_applies_defaults_around_keywords(self):
+        """Apply the defaults of the arguments left out, before and after the ones given by keyword."""
+        clamp = Function(
+            func=None,
+            key="clamp",
+            namespace="wp::",
+            input_types={"x": wp.float32, "low": wp.float32, "high": wp.float32},
+            value_func=lambda arg_types, arg_values: wp.float32,
+            export=True,
+            defaults={"low": 0.0, "high": 1.0},
+        )
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(clamp(5.0), 1.0)
+                self.assertEqual(clamp(5.0, high=3.0), 3.0)
+                self.assertEqual(clamp(-2.0, high=3.0), 0.0)
+                self.assertEqual(clamp(x=0.5, low=0.75), 0.75)
+                self.assertEqual(clamp(low=0.75, x=2.0), 1.0)
+                self.assertEqual(clamp(high=0.25, x=0.5), 0.25)
+                self.assertEqual(clamp(high=3.0, low=2.0, x=0.5), 2.0)
+                self.assertEqual(clamp(-2.0, -1.0), -1.0)
+
+    def test_builtin_call_keyword_scalar_type(self):
+        """Read a scalar type given by keyword on every call, since calls naming another one look alike."""
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertIs(wp.transform_identity(dtype=wp.float64)._wp_scalar_type_, wp.float64)
+                self.assertIs(wp.transform_identity(dtype=wp.float16)._wp_scalar_type_, wp.float16)
+                self.assertIs(wp.transform_identity(dtype=None)._wp_scalar_type_, wp.float32)
+                self.assertIs(wp.transform_identity(dtype=float)._wp_scalar_type_, wp.float32)
+                self.assertIs(wp.transform_identity()._wp_scalar_type_, wp.float32)
+
+                # A value of a scalar type names no type.
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Couldn't find a function 'transform_identity' compatible with the arguments 'float64'$",
+                ):
+                    wp.transform_identity(dtype=wp.float64(1.0))
+
+    def test_builtin_call_keeps_keyword_errors(self):
+        """Raise the same error on every keyword call that can't be resolved, between calls that can."""
+        v = wp.vec3f(1.0, 2.0, 3.0)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(wp.dot(a=v, b=v), 14.0)
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Couldn't find a function 'dot' compatible with the arguments 'vec3f, vec3d'$",
+                ):
+                    wp.dot(a=v, b=wp.vec3d(1.0, 2.0, 3.0))
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Couldn't find a function 'dot' compatible with the arguments 'vec3f'$",
+                ):
+                    wp.dot(a=v)
+
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    r"^Couldn't find a function 'dot' compatible with the arguments 'vec3f, vec3f'$",
+                ):
+                    wp.dot(v, c=v)
+
+    def test_builtin_call_honors_dispatch_overrides_with_keywords(self):
+        """Go through ``call_builtin()`` when overridden, even for a keyword call made before."""
+        multiply = make_mul_builtin({"a": wp.float32, "b": wp.float32}, wp.float32)
+
+        self.assertEqual(multiply(a=2.0, b=3.0), 6.0)
+        self.assertEqual(multiply(a=2.0, b=3.0), 6.0)
+
+        multiply.call_builtin = lambda desc, *args, **kwargs: "overridden"
+        self.assertEqual(multiply(a=2.0, b=3.0), "overridden")
+
+        del multiply.call_builtin
+        self.assertEqual(multiply(a=2.0, b=3.0), 6.0)
+
+    def test_operator_broadcasts_scalar(self):
+        """Apply an operator to each component and a scalar when no built-in takes both operands."""
+        v = wp.vec3f(1.0, 2.0, 4.0)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(tuple(v + 1.0), (2.0, 3.0, 5.0))
+                self.assertEqual(tuple(1.0 + v), (2.0, 3.0, 5.0))
+                self.assertEqual(tuple(v - 1.0), (0.0, 1.0, 3.0))
+                self.assertEqual(tuple(1.0 - v), (0.0, -1.0, -3.0))
+                self.assertEqual(tuple(v % 3.0), (1.0, 2.0, 1.0))
+                self.assertEqual(tuple(9.0 % v), (0.0, 1.0, 1.0))
+
+    def test_operator_distinguishes_operand_types(self):
+        """Resolve an operator from the types of both operands, whatever it was applied to before."""
+        v = wp.vec3f(1.0, 2.0, 4.0)
+        w = wp.vec3f(4.0, 5.0, 6.0)
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(tuple(v + w), (5.0, 7.0, 10.0))
+                self.assertEqual(tuple(v + 1.0), (2.0, 3.0, 5.0))
+
+                # Scalars must match the type of the components, as for any built-in.
+                self.assertEqual(tuple(v * 2.0), (2.0, 4.0, 8.0))
+                with self.assertRaisesRegex(RuntimeError, r"^Couldn't find a function 'mul' compatible"):
+                    v * 2
+
+                self.assertEqual(tuple(2.0 * v), (2.0, 4.0, 8.0))
+                with self.assertRaisesRegex(RuntimeError, r"^Couldn't find a function 'mul' compatible"):
+                    2 * v
+
+    def test_operator_applies_per_component(self):
+        """Apply a unary operator to each component when no built-in takes the whole value."""
+        t = wp.transformf((1.0, 2.0, 3.0), (0.0, 0.0, 0.5, 0.25))
+
+        for call in ("first", "second"):
+            with self.subTest(call=call):
+                self.assertEqual(tuple(-t), (-1.0, -2.0, -3.0, 0.0, 0.0, -0.5, -0.25))
+                self.assertEqual(tuple(+t), (1.0, 2.0, 3.0, 0.0, 0.0, 0.5, 0.25))
 
     def test_tile_random_invalid_range_rejected(self):
         """Reject tile random ranges that are empty after native conversion."""

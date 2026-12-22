@@ -441,6 +441,94 @@ class Function:
         if module:
             module.register_function(self, scope_locals, skip_adding_overload)
 
+    # What the calls of this built-in resolved to so far, by the types and
+    # keywords of their arguments: the function to invoke and how to complete
+    # its arguments, or `False` for a call to resolve every time. See
+    # `_call_builtin_resolving_once()`.
+    _resolved_calls: dict | None = None
+
+    def _call_builtin_resolving_once(self, args, kwargs):
+        """Call this built-in, resolving the call only the first time.
+
+        A call resolves to the same overload and defaults whenever its
+        arguments have the same types and keywords. So it's resolved once,
+        remembered in ``_resolved_calls``, then looked up from there. Most
+        calls end at that lookup.
+
+        The dispatch hooks must not be overridden: the caller checks it.
+        """
+        calls = self._resolved_calls
+        if calls is None:
+            # The first call of this built-in, or the first since it gained
+            # an overload.
+            calls = self._resolved_calls = {}
+            _builtins_with_resolved_calls.add(weakref.ref(self, _builtins_with_resolved_calls.discard))
+
+        # The common keys are spelled out to keep each call cheap.
+        if kwargs:
+            key = (
+                tuple(kwargs),
+                *[type(x) for x in args],
+                # A type given by keyword can name a scalar type, which
+                # selects the overload by its value.
+                *[(x,) if isinstance(x, type) else type(x) for x in kwargs.values()],
+            )
+        # Most calls take one or two arguments, so test for those first.
+        elif len(args) == 1:
+            key = type(args[0])
+        elif len(args) == 2:
+            key = (type(args[0]), type(args[1]))
+        elif len(args) == 3:
+            key = (type(args[0]), type(args[1]), type(args[2]))
+        elif not args:
+            key = ()
+        else:
+            key = tuple([type(x) for x in args])
+
+        call = calls.get(key)
+        if call:
+            if kwargs:
+                invoke, default_args, keyword_indices = call
+                rest = list(default_args)
+                for i, name in keyword_indices:
+                    rest[i] = kwargs[name]
+
+                return invoke((*args, *rest))
+
+            invoke, default_args = call
+            return invoke(args + default_args)
+
+        builtin_desc, bound_args = self._resolve_builtin_call(*args, **kwargs)
+        if key not in calls:
+            # Remember how this call resolved, for the lookup above.
+            arg_count = len(builtin_desc.arg_types)
+            if len(args) > arg_count:
+                # A positional argument past the ones that the C function
+                # takes, such as one naming a scalar type, takes part in the
+                # resolution by its value: resolve such calls every time.
+                calls[key] = False
+            elif not kwargs:
+                # The bound arguments are the given ones followed by the
+                # defaults of the selected overload.
+                calls[key] = (builtin_desc.invoke, bound_args[len(args) : arg_count])
+            else:
+                # Past the positional arguments come the defaults, and the
+                # keyword arguments to write over them. A keyword past the
+                # arguments that the C function takes only selects the
+                # overload.
+                default_args = list(bound_args[len(args) : arg_count])
+                keyword_indices = []
+                names = tuple((builtin_desc.binding_signature or self.signature).parameters)
+                for name in kwargs:
+                    i = names.index(name) - len(args)
+                    if i < len(default_args):
+                        default_args[i] = None
+                        keyword_indices.append((i, name))
+
+                calls[key] = (builtin_desc.invoke, tuple(default_args), tuple(keyword_indices))
+
+        return call_builtin_from_desc(builtin_desc, bound_args)
+
     def __call__(self, *args, **kwargs):
         """Call this function from the CPython interpreter.
 
@@ -448,7 +536,8 @@ class Function:
         interpreter, rather than from within a kernel.
         """
 
-        if self.is_builtin() and self.mangled_name:
+        # The test of `is_builtin()`, spelled out to spare each call a method call.
+        if self.func is None and self.mangled_name:
             # Fuse resolution and invocation only while the standard dispatch hooks are unmodified.
             # Subclasses and overrides on the class or instance use get_builtin() and call_builtin() below.
             if (
@@ -458,8 +547,7 @@ class Function:
                 and "get_builtin" not in self.__dict__
                 and "call_builtin" not in self.__dict__
             ):
-                builtin_desc, bound_args = self._resolve_builtin_call(*args, **kwargs)
-                return call_builtin_from_desc(builtin_desc, bound_args)
+                return self._call_builtin_resolving_once(args, kwargs)
 
             builtin_desc = self.get_builtin(*args, **kwargs)
             return self.call_builtin(builtin_desc, *args, **kwargs)
@@ -575,6 +663,23 @@ class Function:
 
     def add_overload(self, f: Function) -> None:
         if self.is_builtin():
+            # Keep the exported overloads by the types of the arguments of
+            # their C function, as calls look them up, see `_find_overloads()`.
+            # A built-in adds itself first, and has nothing to look up while
+            # it's alone.
+            if f is not self:
+                index = self._overloads_by_arg_types
+                if index is None:
+                    index = self._overloads_by_arg_types = {}
+                    added = (*self.overloads, f)
+                else:
+                    added = (f,)
+
+                for overload in added:
+                    if overload.mangled_name is not None and not overload.generic:
+                        arg_types = tuple([_get_builtin_arg_type(x) for x in get_export_args(overload).values()])
+                        index.setdefault(arg_types, []).append(overload)
+
             # todo: note that it is an error to add two functions
             # with the exact same signature as this would cause compile
             # errors during compile time. We should check here if there
@@ -584,6 +689,13 @@ class Function:
             # make sure variadic overloads appear last so non variadic
             # ones are matched first:
             self.overloads.sort(key=operator.attrgetter("variadic"))
+
+            if self._resolved_calls is not None:
+                # A new overload can change how the calls resolved so far
+                # resolve. Replace the dict rather than clearing it: a call
+                # that another thread is resolving meanwhile then writes its
+                # result to the old dict, which no call reads anymore.
+                self._resolved_calls = None
 
         else:
             # get function signature based on the input types
@@ -697,6 +809,74 @@ class Function:
         # failed  to find overload
         return None
 
+    # The exported overloads of this built-in by the types of the arguments of
+    # their C function, filled as overloads are added. `None` for a built-in
+    # with a single overload.
+    _overloads_by_arg_types: dict[tuple[type, ...], list[Function]] | None = None
+
+    def _find_overloads(self, param_types: tuple[type, ...]) -> Iterable[Function]:
+        """Return the overloads to try for parameters of the given types, starting with the ones taking them.
+
+        A parameter matches an argument of an overload's C function when its
+        type is the argument's or stands for it, see
+        ``_get_builtin_arg_type()``. Each overload takes concrete types of its
+        own, so the overloads taking these types are looked up rather than
+        each overload tried in turn: many built-ins have over a hundred.
+
+        All the overloads follow the ones found, in case these are rejected
+        for another reason than their types. They are returned alone when
+        none is found.
+        """
+        index = self._overloads_by_arg_types
+        if index is None:
+            return self.overloads
+
+        arg_types = _builtin_arg_types
+        try:
+            found = index.get(tuple([arg_types[x] for x in param_types]))
+        except KeyError:
+            found = index.get(tuple([_get_builtin_arg_type(x) for x in param_types]))
+
+        if found is None:
+            return self.overloads
+
+        return itertools.chain(found, self.overloads)
+
+    # How many arguments given by position bind to the signature as they are,
+    # worked out on the first call. See `_bind_builtin_args()`.
+    _positional_arg_counts: range | None = None
+
+    def _bind_builtin_args(self, args: tuple, kwargs: Mapping[str, Any]) -> inspect.BoundArguments:
+        """Bind the arguments of a call to the signature of this built-in, as ``self.signature.bind()`` does.
+
+        Arguments all given by position bind to the leading parameters as they
+        are, without the cost of the general binding.
+        """
+        counts = self._positional_arg_counts
+        if counts is None:
+            # From the parameters without a default to all of them, or none
+            # when a parameter can't be given by position.
+            required_count = 0
+            for _, kind, default in self._call_shape:
+                if kind is not inspect.Parameter.POSITIONAL_OR_KEYWORD:
+                    counts = range(0)
+                    break
+
+                if default is inspect.Parameter.empty:
+                    required_count += 1
+            else:
+                counts = range(required_count, len(self._call_shape) + 1)
+
+            self._positional_arg_counts = counts
+
+        if kwargs or not counts:
+            return self.signature.bind(*args, **kwargs)
+
+        if len(args) not in counts:
+            raise TypeError(f"expected {counts.start} to {counts.stop - 1} positional arguments but got {len(args)}")
+
+        return inspect.BoundArguments(self.signature, dict(zip(self.signature.parameters, args, strict=False)))
+
     def get_builtin(self, *args, **kwargs) -> BuiltinCallDesc:
         """Resolve a Python-scope built-in call and return its invariant descriptor."""
         return self._resolve_builtin_call(*args, **kwargs)[0]
@@ -706,7 +886,7 @@ class Function:
         # Preserve the primary signature as a fast path and as a keyword alias
         # for compatible overloads that use different parameter names.
         try:
-            bound_args = self.signature.bind(*args, **kwargs)
+            bound_args = self._bind_builtin_args(args, kwargs)
         except TypeError:
             pass
         else:
@@ -718,10 +898,10 @@ class Function:
                 default_args = {k: v for k, v in self.defaults.items() if k not in bound_args.arguments}
                 warp._src.codegen.apply_defaults(bound_args, default_args)
 
-            bound_arg_types = tuple(type(x) for x in bound_args.arguments.values())
+            bound_arg_types = tuple([type(x) for x in bound_args.arguments.values()])
             scalar = None if self.template_scalar_param is None else get_requested_scalar(self, bound_args)
 
-            for overload in self.overloads:
+            for overload in self._find_overloads(bound_arg_types):
                 if overload.generic:
                     continue
 
@@ -771,7 +951,7 @@ class Function:
                 bound_arg_types, binding_signature, scalar, supplied_arguments = cached_binding
             else:
                 try:
-                    bound_args = overload.signature.bind(*args, **kwargs)
+                    bound_args = overload._bind_builtin_args(args, kwargs)
                 except TypeError:
                     bindings_by_call_shape[call_shape] = None
                     continue
@@ -784,7 +964,7 @@ class Function:
                     default_args = {k: v for k, v in overload.defaults.items() if k not in bound_args.arguments}
                     warp._src.codegen.apply_defaults(bound_args, default_args)
 
-                bound_arg_types = tuple(type(x) for x in bound_args.arguments.values())
+                bound_arg_types = tuple([type(x) for x in bound_args.arguments.values()])
                 binding_signature = overload.signature
                 scalar = None if overload.template_scalar_param is None else get_requested_scalar(overload, bound_args)
                 bindings_by_call_shape[call_shape] = (
@@ -839,6 +1019,37 @@ class Function:
         return f"<Function {self.key}({inputs_str})>"
 
 
+# The type that the overloads of built-ins take for each type of parameter
+# seen so far, see `_get_builtin_arg_type()`. Python and NumPy scalars stand
+# for Warp ones, as `get_builtin_call_desc()` matches them.
+_builtin_arg_types: dict[type, type] = {
+    float: warp._src.types.float32,
+    int: warp._src.types.int32,
+    bool: warp._src.types.bool,
+    **{k: v for k, v in warp._src.types.np_dtype_to_warp_type.items() if isinstance(k, type)},
+}
+
+
+def _get_builtin_arg_type(param_type: type) -> type:
+    """Return the type that the overloads of built-ins take for a parameter of the given type.
+
+    A vector, matrix, quaternion, or transform type stands for the named type
+    with the same shape and scalar type, such as ``wp.vec3f``: the type that
+    this one derives from, as ``wp.quat_identity()`` returns, and its
+    subclasses. Any other type only stands for itself.
+    """
+    arg_type = _builtin_arg_types.get(param_type)
+    if arg_type is None:
+        arg_type = param_type
+        generic_type = getattr(param_type, "_wp_generic_type_hint_", None)
+        if generic_type is not None:
+            arg_type = generic_vtypes_by_params.get((generic_type, tuple(param_type._wp_type_params_)), param_type)
+
+        _builtin_arg_types[param_type] = arg_type
+
+    return arg_type
+
+
 _DEFAULT_FUNCTION_GET_BUILTIN = Function.get_builtin
 _DEFAULT_FUNCTION_CALL_BUILTIN = Function.call_builtin
 
@@ -876,52 +1087,43 @@ def get_builtin_type(return_type: type) -> type:
     return return_type
 
 
-def extract_return_value(value_type: type, value_ctype: type, ret: Any) -> Any:
-    if issubclass(value_ctype, ctypes.Array) or issubclass(value_ctype, ctypes.Structure):
-        # return vector types as ctypes
-        return ret
+def _create_builtin_scalar_reader(value_type: type) -> Callable[[Any], Any] | None:
+    """Return a function that converts the value read from a built-in's scalar result.
 
-    if warp.config.legacy_scalar_return_types:
-        # Pre-1.12 behavior: return a Python built-in scalar for every dtype.
-        if value_type is warp._src.types.float16:
-            return warp._src.types.half_bits_to_float(ret.value)
-        if value_type is warp._src.types.bfloat16:
-            return warp._src.types.bfloat16_bits_to_float(ret.value)
-
-        return ret.value
-
-    if value_type is warp._src.types.float16:
-        return value_type(warp._src.types.half_bits_to_float(ret.value))
-
-    if value_type is warp._src.types.bfloat16:
-        return value_type(warp._src.types.bfloat16_bits_to_float(ret.value))
-
+    ``None`` is returned when the value is the result itself.
+    """
     if value_type in warp._src.types.native_scalar_types:
         # Return Python native values for backward compatibility.
-        return ret.value
+        return None
 
-    # Return the expected Warp scalar type for non-native types.
-    return value_type(ret.value)
+    if value_type is warp._src.types.float16:
+        bits_to_float = warp._src.types.half_bits_to_float
+    elif value_type is warp._src.types.bfloat16:
+        bits_to_float = warp._src.types.bfloat16_bits_to_float
+    else:
+        bits_to_float = None
 
+    def read(value):
+        if bits_to_float is not None:
+            value = bits_to_float(value)
 
-class BuiltinParamKind(enum.Enum):
-    """Describe the kind of a built-in parameter.
+        if warp.config.legacy_scalar_return_types:
+            # Pre-1.12 behavior: return a Python built-in scalar for every dtype.
+            return value
 
-    This decides how it's being packed into its corresponding C type.
-    """
+        # Return the expected Warp scalar type for non-native types.
+        return value_type(value)
 
-    BUILTIN = 1  # Any built-in Warp type (predefined like `vec3` or created via `vector()`, etc.)
-    SCALAR = 2  # Float or integer value.
-    SCALAR_FLOAT_16 = 3  # 16-bit float value.
-    SCALAR_BFLOAT_16 = 4  # 16-bit brain float value.
+    return read
 
 
 class BuiltinCallDesc(NamedTuple):
     """Descriptor containing all invariant data needed to call a built-in C function."""
 
-    c_func: Callable  # C function.
+    # Calls the C function and returns its result, given a sequence of the
+    # arguments that the function takes, as passed at Python scope.
+    invoke: Callable[[Sequence], Any]
     arg_types: Sequence[type]  # Types passed to `add_builtin()` or defined by the `export_func` callback.
-    param_kinds: Sequence[BuiltinParamKind]  # How to pack a parameter into a C type.
     value_type: Any  # Return type.
     binding_signature: inspect.Signature | None = None  # Optional override; None uses the primary signature.
     # Keep these pairs in a tuple so the collection cannot be changed after the
@@ -952,6 +1154,175 @@ def _get_builtin_call_args(
     bound_args = inspect.BoundArguments(binding_signature, supplied_arguments)
     warp._src.codegen.apply_defaults(bound_args, default_args)
     return tuple(bound_args.arguments.values())
+
+
+def _create_builtin_invoker(symbol: str, arg_types: Sequence[type], value_type: Any) -> Callable[[Sequence], Any]:
+    """Return a function that calls a built-in C function and returns its result.
+
+    The returned function takes a sequence of the C function's arguments, as
+    passed at Python scope, and raises a ``ValueError`` when given more or
+    fewer than there are ``arg_types``.
+
+    Everything that only depends on the built-in is worked out here, so that
+    a call only converts its scalar arguments and allocates its result.
+    """
+    # Use a function pointer of our own, so that setting its return type has
+    # no effect on the one that `runtime.core` hands out to other callers.
+    c_func = warp._src.context.runtime.core[symbol]
+    c_func.restype = None
+
+    # How to pack each argument into its C type, or `None` to pass it as is:
+    # ctypes passes an array, which every built-in Warp type is, as a pointer
+    # to its storage.
+    converters = []
+    for arg_type in arg_types:
+        if issubclass(arg_type, ctypes.Array):
+            converters.append(None)
+        elif arg_type is warp._src.types.float16:
+            converters.append(lambda x, ctype=arg_type._type_: ctype(warp._src.types.float_to_half_bits(x)))
+        elif arg_type is warp._src.types.bfloat16:
+            converters.append(lambda x, ctype=arg_type._type_: ctype(warp._src.types.float_to_bfloat16_bits(x)))
+        else:
+            converters.append(arg_type._type_)
+
+    # Checking for a sequence goes through the machinery of abstract classes,
+    # which is slow the first time: tell a tuple, a list, or a type apart
+    # before resorting to it.
+    if value_type is None:
+        value_types = ()
+    elif isinstance(value_type, (tuple, list)) or (
+        not isinstance(value_type, type) and isinstance(value_type, Sequence)
+    ):
+        value_types = tuple(value_type)
+    else:
+        value_types = (value_type,)
+
+    value_ctypes = tuple([warp._src.types.type_ctype(x) for x in value_types])
+
+    arg_count = len(converters)
+    result_count = len(value_ctypes)
+    byref = ctypes.byref
+
+    # Most built-ins take up to three arguments and return one value. Each of
+    # these shapes gets a function of its own, which unpacks its arguments,
+    # checking their count on the way, and spells out the call. Compiling a
+    # function for every shape instead would make the first calls slower.
+    if result_count == 1 and arg_count <= 3 and issubclass(value_ctypes[0], ctypes.Array):
+        # A built-in Warp type. The C function writes every component, so the
+        # result is allocated without initializing it.
+        result_ctype = value_ctypes[0]
+        new = result_ctype.__new__
+        c0, c1, c2 = (*converters, None, None, None)[:3]
+
+        if arg_count == 0:
+
+            def invoke(params):
+                () = params
+                ret = new(result_ctype)
+                c_func(ret)
+                return ret
+
+        elif arg_count == 1:
+
+            def invoke(params):
+                (a0,) = params
+                ret = new(result_ctype)
+                c_func(a0 if c0 is None else c0(a0), ret)
+                return ret
+
+        elif arg_count == 2:
+
+            def invoke(params):
+                a0, a1 = params
+                ret = new(result_ctype)
+                c_func(a0 if c0 is None else c0(a0), a1 if c1 is None else c1(a1), ret)
+                return ret
+
+        else:
+
+            def invoke(params):
+                a0, a1, a2 = params
+                ret = new(result_ctype)
+                c_func(a0 if c0 is None else c0(a0), a1 if c1 is None else c1(a1), a2 if c2 is None else c2(a2), ret)
+                return ret
+
+        return invoke
+
+    if result_count == 1 and 1 <= arg_count <= 3 and not issubclass(value_ctypes[0], ctypes.Structure):
+        # A scalar. Hardly any built-in returns one without taking arguments.
+        result_ctype = value_ctypes[0]
+        read = _create_builtin_scalar_reader(value_types[0])
+        c0, c1, c2 = (*converters, None, None)[:3]
+
+        if arg_count == 1:
+
+            def invoke(params):
+                (a0,) = params
+                ret = result_ctype()
+                c_func(a0 if c0 is None else c0(a0), byref(ret))
+                return ret.value if read is None else read(ret.value)
+
+        elif arg_count == 2:
+
+            def invoke(params):
+                a0, a1 = params
+                ret = result_ctype()
+                c_func(a0 if c0 is None else c0(a0), a1 if c1 is None else c1(a1), byref(ret))
+                return ret.value if read is None else read(ret.value)
+
+        else:
+
+            def invoke(params):
+                a0, a1, a2 = params
+                ret = result_ctype()
+                c_func(
+                    a0 if c0 is None else c0(a0), a1 if c1 is None else c1(a1), a2 if c2 is None else c2(a2), byref(ret)
+                )
+                return ret.value if read is None else read(ret.value)
+
+        return invoke
+
+    # Any other shape: more arguments, no result, several results, or a structure.
+    conversions = tuple([(i, x) for i, x in enumerate(converters) if x is not None])
+
+    # How to allocate each result, and whether to pass it by reference.
+    allocators = tuple([(x.__new__, x, not issubclass(x, ctypes.Array)) for x in value_ctypes])
+
+    # How to read each scalar result. Other results are returned as they are.
+    readers = tuple(
+        [
+            (i, _create_builtin_scalar_reader(x))
+            for i, (x, y) in enumerate(zip(value_types, value_ctypes, strict=True))
+            if not issubclass(y, (ctypes.Array, ctypes.Structure))
+        ]
+    )
+
+    def invoke(params):
+        c_params = list(params)
+        if len(c_params) != arg_count:
+            raise ValueError(f"expected {arg_count} arguments but got {len(c_params)}")
+
+        for i, convert in conversions:
+            c_params[i] = convert(c_params[i])
+
+        rets = []
+        for new, result_ctype, passes_by_ref in allocators:
+            ret = new(result_ctype)
+            rets.append(ret)
+            c_params.append(byref(ret) if passes_by_ref else ret)
+
+        c_func(*c_params)
+
+        for i, read in readers:
+            value = rets[i].value
+            rets[i] = value if read is None else read(value)
+
+        if result_count == 1:
+            return rets[0]
+
+        return tuple(rets) if rets else None
+
+    return invoke
 
 
 @functools.cache
@@ -992,7 +1363,6 @@ def get_builtin_call_desc(
     func_args = get_export_args(func)
 
     arg_types = []
-    param_kinds = []
     for i, (_, arg_type) in enumerate(func_args.items()):
         param_type = param_types[i]
 
@@ -1002,38 +1372,28 @@ def get_builtin_call_desc(
 
             # The given parameter is also a built-in Warp type, so we only need
             # to make sure that it matches with the argument.
-            if not warp._src.types.types_equal(param_type, arg_type):
+            if param_type is not arg_type and not warp._src.types.types_equal(param_type, arg_type):
                 return None
+        elif issubclass(arg_type, ctypes.Array) or not (
+            issubclass(param_type, arg_type)
+            or (param_type is float and arg_type is warp._src.types.float32)
+            or (param_type is int and arg_type is warp._src.types.int32)
+            or (param_type is bool and arg_type is warp._src.types.bool)
+            or warp._src.types.np_dtype_to_warp_type.get(param_type, None) is arg_type
+        ):
+            # Checking for a sequence goes through the machinery of abstract
+            # classes, so it's only done to report a parameter that doesn't
+            # match: the calls that resolve don't pay for it.
+            if issubclass(param_type, Sequence):
+                raise TypeError(
+                    "Built-in functions cannot be called with non-Warp array types, "
+                    "such as lists, tuples, and NumPy arrays. Use a Warp type "
+                    "such as `wp.vec`, `wp.mat`, `wp.quat`, or `wp.transform`."
+                )
 
-            param_kind = BuiltinParamKind.BUILTIN
-        elif issubclass(param_type, Sequence):
-            raise TypeError(
-                "Built-in functions cannot be called with non-Warp array types, "
-                "such as lists, tuples, and NumPy arrays. Use a Warp type "
-                "such as `wp.vec`, `wp.mat`, `wp.quat`, or `wp.transform`."
-            )
-        else:
-            if issubclass(arg_type, ctypes.Array):
-                return None
-
-            if not (
-                issubclass(param_type, arg_type)
-                or (param_type is float and arg_type is warp._src.types.float32)
-                or (param_type is int and arg_type is warp._src.types.int32)
-                or (param_type is bool and arg_type is warp._src.types.bool)
-                or warp._src.types.np_dtype_to_warp_type.get(param_type, None) is arg_type
-            ):
-                return None
-
-            if arg_type == warp._src.types.float16:
-                param_kind = BuiltinParamKind.SCALAR_FLOAT_16
-            elif arg_type == warp._src.types.bfloat16:
-                param_kind = BuiltinParamKind.SCALAR_BFLOAT_16
-            else:
-                param_kind = BuiltinParamKind.SCALAR
+            return None
 
         arg_types.append(arg_type)
-        param_kinds.append(param_kind)
 
     # Validate the export only once the parameters match, since most overloads tried are rejected
     # above. A mangled name already implies an exported overload with simple types, so only the
@@ -1047,20 +1407,50 @@ def get_builtin_call_desc(
     # the scalar type to instantiate with has one symbol per type, named after the scalar that
     # `export_builtin()` instantiated it with rather than after the result type, which is free to
     # be anything.
-    symbol = func.mangled_name if func.template_scalar_param is None else func.mangle(scalar)
-    c_func = getattr(warp._src.context.runtime.core, symbol)
+    if func.template_scalar_param is None or scalar is func.template_scalar_default:
+        symbol = func.mangled_name
+    else:
+        symbol = func.mangle(scalar)
 
-    overload_defaults_by_index = tuple(
-        (index, func.defaults[name]) for index, name in enumerate(func.signature.parameters) if name in func.defaults
-    )
+    invoke = _create_builtin_invoker(symbol, arg_types, value_type)
+
+    overload_defaults_by_index = ()
+    if func.defaults:
+        overload_defaults_by_index = tuple(
+            [(i, func.defaults[name]) for i, name in enumerate(func.signature.parameters) if name in func.defaults]
+        )
 
     return BuiltinCallDesc(
-        c_func,
+        invoke,
         arg_types,
-        param_kinds,
         value_type,
         overload_defaults_by_index=overload_defaults_by_index,
     )
+
+
+# Weak references to the built-ins that have had a `Function._resolved_calls`.
+# Listing the built-ins rather than their dicts keeps none of those that
+# `Function.add_overload()` replaced.
+_builtins_with_resolved_calls: set[weakref.ref[Function]] = set()
+
+_clear_builtin_call_descs = get_builtin_call_desc.cache_clear
+
+
+def _clear_builtin_call_caches() -> None:
+    """Clear the cache of ``get_builtin_call_desc()`` along with the calls resolved from it."""
+    _clear_builtin_call_descs()
+    # Go through a copy: the set changes when another thread makes a
+    # built-in's first call, and when a built-in is collected.
+    for ref in _builtins_with_resolved_calls.copy():
+        func = ref()
+        if func is not None:
+            calls = func._resolved_calls
+            if calls is not None:
+                calls.clear()
+
+
+# The resolved calls come from the descriptors, so they go when those do.
+get_builtin_call_desc.cache_clear = _clear_builtin_call_caches
 
 
 def call_builtin_from_desc(
@@ -1073,48 +1463,9 @@ def call_builtin_from_desc(
     this packs the given parameters to their corresponding C types, and calls
     the underlying C function.
     """
-    # Try gathering the parameters that the function expects and pack them
-    # into their corresponding C types.
-    c_params = []
-    for i, (arg_type, param_kind) in enumerate(zip(builtin_desc.arg_types, builtin_desc.param_kinds, strict=True)):
-        param = params[i]
-
-        if param_kind == BuiltinParamKind.BUILTIN:
-            c_params.append(ctypes.byref(param))
-        elif param_kind == BuiltinParamKind.SCALAR:
-            c_params.append(arg_type._type_(param))
-        elif param_kind == BuiltinParamKind.SCALAR_FLOAT_16:
-            c_params.append(arg_type._type_(warp._src.types.float_to_half_bits(param)))
-        elif param_kind == BuiltinParamKind.SCALAR_BFLOAT_16:
-            c_params.append(arg_type._type_(warp._src.types.float_to_bfloat16_bits(param)))
-        else:
-            raise RuntimeError(f"Unexpected parameter kind value `{param_kind}`")
-
-    value_type = builtin_desc.value_type
-    if value_type is None:
-        ret = None
-    else:
-        if not isinstance(value_type, Sequence):
-            value_type = (value_type,)
-
-        value_ctype = tuple(warp._src.types.type_ctype(x) for x in value_type)
-        ret = tuple(x() for x in value_ctype)
-        ret_addr = tuple(ctypes.c_void_p(ctypes.addressof(x)) for x in ret)
-
-        c_params.extend(ret_addr)
-
-    # Call the built-in function from Warp's dll.
-    builtin_desc.c_func(*c_params)
-
-    if value_type is None:
-        return None
-
-    value_ctype = tuple(warp._src.types.type_ctype(x) for x in value_type)
-    return_value = tuple(extract_return_value(x, y, z) for x, y, z in zip(value_type, value_ctype, ret, strict=True))
-    if len(return_value) == 1:
-        return_value = return_value[0]
-
-    return return_value
+    # Parameters past the ones that the C function takes, such as one naming
+    # a scalar type, only select the overload.
+    return builtin_desc.invoke(params[: len(builtin_desc.arg_types)])
 
 
 _SMEM_MITIGATION_MSG = (

@@ -16,7 +16,7 @@ import sys
 import types
 import weakref
 import zlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1281,94 +1281,91 @@ def flatten(value: Sequence) -> tuple[list, tuple[int, ...]]:
 # built-in types
 
 
-class BuiltinOpDispatchKind(enum.Enum):
-    """Describe the kind of operation to perform."""
-
-    DIRECT = 1  # Standard operation on the whole type.
-    BROADCAST_SCALAR = 2  # Broadcasting operation with a scalar value.
-    COMPONENT_WISE = 3  # Component-wise operation.
-
-
-# Caches to significantly improve performance for repeated operations
-# with arguments of the same types.
-_unary_builtin_cache: Mapping[str, tuple[warp._src.context.BuiltinCallDesc, BuiltinOpDispatchKind]] = {}
-_binary_builtin_cache: Mapping[str, tuple[warp._src.context.BuiltinCallDesc, BuiltinOpDispatchKind]] = {}
-_rbinary_builtin_cache: Mapping[str, tuple[warp._src.context.BuiltinCallDesc, BuiltinOpDispatchKind]] = {}
+# What the Python-scope operators resolved to so far, by operator name and
+# operand types: a function that takes the operands in the operator's order
+# and returns the result. When a built-in takes both operands as they are,
+# it's the built-in's own caller, see `BuiltinCallDesc.invoke`.
+_unary_builtin_cache: dict[tuple, Callable[[Sequence], Any]] = {}
+_binary_builtin_cache: dict[tuple, Callable[[Sequence], Any]] = {}
+_rbinary_builtin_cache: dict[tuple, Callable[[Sequence], Any]] = {}
 
 
-def _unary_op(self, op, t):
-    key = (op, t)
-    desc, kind = _unary_builtin_cache.get(key, (None, None))
-    if desc is None:
-        try:
-            desc = op.get_builtin(self)
-            kind = BuiltinOpDispatchKind.DIRECT
-        except RuntimeError:
-            desc = op.get_builtin(self[0])
-            kind = BuiltinOpDispatchKind.COMPONENT_WISE
+def _resolve_unary_op(key, self):
+    """Return the function that applies a unary operator to values of this type, and remember it."""
+    name, t = key
+    op = getattr(warp, name)
+    try:
+        # Standard operation on the whole type.
+        apply = op.get_builtin(self).invoke
+    except RuntimeError:
+        # Component-wise operation.
+        invoke = op.get_builtin(self[0]).invoke
 
-        _unary_builtin_cache[key] = (desc, kind)
+        def apply(operands):
+            return t(*(invoke((a,)) for a in operands[0]))
 
-    if kind == BuiltinOpDispatchKind.DIRECT:
-        return warp._src.context.call_builtin_from_desc(desc, (self,))
-
-    return t(*(warp._src.context.call_builtin_from_desc(desc, (a,)) for a in self))
-
-
-def _binary_op(self, op, x, t, cw=True):
-    key = (op, t, type(x))
-    desc, kind = _binary_builtin_cache.get(key, (None, None))
-    if desc is None:
-        try:
-            desc = op.get_builtin(self, x)
-            kind = BuiltinOpDispatchKind.DIRECT
-        except RuntimeError:
-            if is_scalar(x):
-                desc = op.get_builtin(self[0], x)
-                kind = BuiltinOpDispatchKind.BROADCAST_SCALAR
-            elif cw and types_equal(x, t):
-                desc = op.get_builtin(self[0], x[0])
-                kind = BuiltinOpDispatchKind.COMPONENT_WISE
-            else:
-                raise
-
-        _binary_builtin_cache[key] = (desc, kind)
-
-    if kind == BuiltinOpDispatchKind.DIRECT:
-        return warp._src.context.call_builtin_from_desc(desc, (self, x))
-
-    if kind == BuiltinOpDispatchKind.BROADCAST_SCALAR:
-        return t(*(warp._src.context.call_builtin_from_desc(desc, (a, x)) for a in self))
-
-    return t(*(warp._src.context.call_builtin_from_desc(desc, (a, b)) for a, b in zip(self, x, strict=True)))
+    _unary_builtin_cache[key] = apply
+    return apply
 
 
-def _rbinary_op(self, op, x, t, cw=True):
-    key = (op, t, type(x))
-    desc, kind = _rbinary_builtin_cache.get(key, (None, None))
-    if desc is None:
-        try:
-            desc = op.get_builtin(x, self)
-            kind = BuiltinOpDispatchKind.DIRECT
-        except RuntimeError:
-            if is_scalar(x):
-                desc = op.get_builtin(x, self[0])
-                kind = BuiltinOpDispatchKind.BROADCAST_SCALAR
-            elif cw and types_equal(x, t):
-                desc = op.get_builtin(x[0], self[0])
-                kind = BuiltinOpDispatchKind.COMPONENT_WISE
-            else:
-                raise
+def _resolve_binary_op(key, self, x, cw=True):
+    """Return the function that applies a binary operator to operands of these types, and remember it."""
+    name, t, _ = key
+    op = getattr(warp, name)
+    try:
+        # Standard operation on the whole type.
+        apply = op.get_builtin(self, x).invoke
+    except RuntimeError:
+        if is_scalar(x):
+            # Broadcasting operation with a scalar value.
+            invoke = op.get_builtin(self[0], x).invoke
 
-        _rbinary_builtin_cache[key] = (desc, kind)
+            def apply(operands):
+                value, scalar = operands
+                return t(*(invoke((a, scalar)) for a in value))
 
-    if kind == BuiltinOpDispatchKind.DIRECT:
-        return warp._src.context.call_builtin_from_desc(desc, (x, self))
+        elif cw and types_equal(x, t):
+            # Component-wise operation.
+            invoke = op.get_builtin(self[0], x[0]).invoke
 
-    if kind == BuiltinOpDispatchKind.BROADCAST_SCALAR:
-        return t(*(warp._src.context.call_builtin_from_desc(desc, (x, a)) for a in self))
+            def apply(operands):
+                return t(*(invoke(pair) for pair in zip(*operands, strict=True)))
 
-    return t(*(warp._src.context.call_builtin_from_desc(desc, (b, a)) for a, b in zip(self, x, strict=True)))
+        else:
+            raise
+
+    _binary_builtin_cache[key] = apply
+    return apply
+
+
+def _resolve_rbinary_op(key, self, x, cw=True):
+    """Return the function that applies a reflected binary operator to operands of these types, and remember it."""
+    name, t, _ = key
+    op = getattr(warp, name)
+    try:
+        # Standard operation on the whole type.
+        apply = op.get_builtin(x, self).invoke
+    except RuntimeError:
+        if is_scalar(x):
+            # Broadcasting operation with a scalar value.
+            invoke = op.get_builtin(x, self[0]).invoke
+
+            def apply(operands):
+                scalar, value = operands
+                return t(*(invoke((scalar, a)) for a in value))
+
+        elif cw and types_equal(x, t):
+            # Component-wise operation.
+            invoke = op.get_builtin(x[0], self[0]).invoke
+
+            def apply(operands):
+                return t(*(invoke(pair) for pair in zip(*operands, strict=True)))
+
+        else:
+            raise
+
+    _rbinary_builtin_cache[key] = apply
+    return apply
 
 
 @functools.cache
@@ -1650,40 +1647,64 @@ def vector(length, dtype):
             return super().__setattr__(name, value)
 
         def __add__(self, y):
-            return _binary_op(self, warp.add, y, vec_t)
+            key = ("add", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __radd__(self, y):
-            return _rbinary_op(self, warp.add, y, vec_t)
+            key = ("add", vec_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __sub__(self, y):
-            return _binary_op(self, warp.sub, y, vec_t)
+            key = ("sub", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __rsub__(self, y):
-            return _rbinary_op(self, warp.sub, y, vec_t)
+            key = ("sub", vec_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __mul__(self, y):
-            return _binary_op(self, warp.mul, y, vec_t, cw=False)
+            key = ("mul", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rmul__(self, x):
-            return _rbinary_op(self, warp.mul, x, vec_t, cw=False)
+            key = ("mul", vec_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __truediv__(self, y):
-            return _binary_op(self, warp.div, y, vec_t, cw=False)
+            key = ("div", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rtruediv__(self, x):
-            return _rbinary_op(self, warp.div, x, vec_t, cw=False)
+            key = ("div", vec_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __mod__(self, x):
-            return _binary_op(self, warp.mod, x, vec_t)
+            key = ("mod", vec_t, type(x))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, x)
+            return apply((self, x))
 
         def __rmod__(self, x):
-            return _rbinary_op(self, warp.mod, x, vec_t)
+            key = ("mod", vec_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x)
+            return apply((x, self))
 
         def __pos__(self):
-            return _unary_op(self, warp.pos, vec_t)
+            key = ("pos", vec_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __neg__(self):
-            return _unary_op(self, warp.neg, vec_t)
+            key = ("neg", vec_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __str__(self):
             return f"[{', '.join(map(str, self))}]"
@@ -1969,22 +1990,34 @@ def matrix(shape, dtype):
             return self._shape_[0]
 
         def __add__(self, y):
-            return _binary_op(self, warp.add, y, mat_t)
+            key = ("add", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __radd__(self, y):
-            return _rbinary_op(self, warp.add, y, mat_t)
+            key = ("add", mat_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __sub__(self, y):
-            return _binary_op(self, warp.sub, y, mat_t)
+            key = ("sub", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __rsub__(self, y):
-            return _rbinary_op(self, warp.sub, y, mat_t)
+            key = ("sub", mat_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __mul__(self, y):
-            return _binary_op(self, warp.mul, y, mat_t, cw=False)
+            key = ("mul", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rmul__(self, x):
-            return _rbinary_op(self, warp.mul, x, mat_t, cw=False)
+            key = ("mul", mat_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __matmul__(self, y):
             return warp.mul(self, y)
@@ -1993,22 +2026,34 @@ def matrix(shape, dtype):
             return warp.mul(x, self)
 
         def __truediv__(self, y):
-            return _binary_op(self, warp.div, y, mat_t, cw=False)
+            key = ("div", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rtruediv__(self, x):
-            return _rbinary_op(self, warp.div, x, mat_t, cw=False)
+            key = ("div", mat_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __mod__(self, x):
-            return _binary_op(self, warp.mod, x, mat_t)
+            key = ("mod", mat_t, type(x))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, x)
+            return apply((self, x))
 
         def __rmod__(self, x):
-            return _rbinary_op(self, warp.mod, x, mat_t)
+            key = ("mod", mat_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x)
+            return apply((x, self))
 
         def __pos__(self):
-            return _unary_op(self, warp.pos, mat_t)
+            key = ("pos", mat_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __neg__(self):
-            return _unary_op(self, warp.neg, mat_t)
+            key = ("neg", mat_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __str__(self):
             row_str = []
