@@ -1,0 +1,72 @@
+﻿warp.geometry.mesh\_query\_point\_sign\_normal\_with\_topology
+==============================================================
+
+.. currentmodule:: warp.geometry
+
+.. function:: mesh_query_point_sign_normal_with_topology(id: uint64, point: vec3f, max_dist: float)
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: unknown
+      :differentiable: unknown
+      :source: https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/geometry/pseudonormal.py#L227-L291
+
+   Find the closest point and classify its side using mesh topology.
+   
+   The mesh must be constructed with ``support_sign_normal_with_topology=True``.
+   Triangles must be consistently oriented, vertex- and edge-manifold, with shared
+   vertices represented by shared indices. A mesh whose triangles do not share
+   vertex indices (a triangle soup) gives incorrect signs without a diagnostic;
+   weld its vertices first. Inside/outside classification requires a closed,
+   non-self-intersecting surface whose faces are wound counterclockwise when
+   seen from outside; a mesh wound the other way gives the opposite signs.
+   Open surfaces give a local side.
+   Triangles with zero computed squared area are excluded from the search.
+   
+   The closest feature selects its incident face normals without a geometric
+   epsilon. Normals and vertex angles are evaluated at query time. Call
+   :meth:`warp.Mesh.refit` after editing points, and with
+   ``rebuild_topology=True`` after editing indices. Floating-point
+   degeneracies and nearly equal distances can still affect classification.
+   Sliver triangles can cause cancellation in the single-precision closest-feature
+   calculation and produce incorrect signs, even on otherwise valid closed meshes.
+   Gradients of the barycentric coordinates with respect to ``point`` are
+   supported away from feature transitions; the sign is discrete.
+   
+   :param id: Mesh identifier.
+   :param point: Query point in the mesh's local space.
+   :param max_dist: Strict upper bound on the distance to the closest point.
+   
+   :returns: A :class:`warp.MeshQueryPoint`. ``result`` is true when a face is strictly
+             closer than ``max_dist``. ``face``, ``u`` and ``v`` then identify the closest
+             point, as for :func:`warp.mesh_query_point_no_sign`. ``sign`` is -1 inside
+             and +1 outside (including a zero dot product), or NaN when the pseudonormal
+             of the closest feature is undefined or the stored adjacency cannot be
+             traversed. A mesh built without topology support, a nonpositive radius and
+             an empty mesh return ``result=False``. Kernels compiled in debug mode print
+             a message for a mesh without topology support and for a NaN sign.
+   
+   .. rubric:: Example
+   
+   .. testcode::
+   
+       import warp.geometry
+   
+       @wp.kernel
+       def classify_topology(mesh_id: wp.handle, signs: wp.array[float]):
+           query = wp.geometry.mesh_query_point_sign_normal_with_topology(
+               mesh_id, wp.vec3(0.1, 0.1, 0.1), 10.0
+           )
+           signs[0] = query.sign
+   
+       points = wp.array([[0,0,0], [1,0,0], [0,1,0], [0,0,1]], dtype=wp.vec3)
+       indices = wp.array([0,2,1, 0,3,2, 0,1,3, 1,2,3], dtype=wp.int32)
+       mesh = wp.Mesh(points, indices, support_sign_normal_with_topology=True)
+       signs = wp.zeros(1)
+       wp.launch(classify_topology, 1, inputs=[mesh.id, signs])
+       print(signs.numpy())
+   
+   .. testoutput::
+   
+       [-1.]
+   

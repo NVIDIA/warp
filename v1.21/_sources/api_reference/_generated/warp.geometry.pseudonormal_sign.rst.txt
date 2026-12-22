@@ -1,0 +1,128 @@
+﻿warp.geometry.pseudonormal\_sign
+================================
+
+.. currentmodule:: warp.geometry
+
+.. function:: pseudonormal_sign(points: Array[vec3f], indices: Array[int32], triangle_neighbors: Array[int32], face: int, feature: int, offset: vec3f) -> float
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: unknown
+      :differentiable: false
+      :source: https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/geometry/pseudonormal.py#L94-L181
+
+   Classify a point using the pseudonormal of its closest mesh feature.
+   
+   ``feature`` names the part of ``face`` that holds the closest point: one of
+   its vertices, one of its edges, or its interior. The sign is taken from the
+   normals of the faces that share that feature: the face itself, the two
+   faces of an edge, or every face around a vertex, weighted by its corner
+   angle. No geometric epsilon is used.
+   
+   Triangles must be consistently oriented and vertex- and edge-manifold. The
+   positive side is the one the face normals point to. Inside/outside
+   classification therefore requires a closed, nonintersecting surface whose
+   faces are wound counterclockwise when seen from outside; a mesh wound the
+   other way gives the opposite signs. On an open surface the result describes
+   the local oriented side.
+   
+   Use either ``vec3`` or ``vec3d`` consistently for positions and offset.
+   Arithmetic and the returned scalar use the corresponding
+   precision. Double precision requires a caller-supplied closest feature;
+   :class:`warp.Mesh` queries use single precision.
+   
+   :param points: Vertex positions as a one-dimensional array of ``vec3`` or
+                  ``vec3d`` values.
+   :param indices: Flattened triangle vertex indices, with three ``int32`` values
+                   per face. Each index must refer to a vertex in ``points``.
+   :param triangle_neighbors: Flattened ``int32`` triangle adjacency with the
+                              same length as ``indices``, as returned by
+                              ``wp.geometry.tri_tri_adjacency(indices.reshape((-1, 3)), vertex_count=len(points), return_neighbor_edge_indices=False).flatten()``.
+                              Entry ``3 * f + c`` is the face across the edge opposite
+                              corner ``c`` of face ``f``, or -1 at a boundary.
+   :param face: Index of the closest triangle, in ``[0, len(indices) // 3)``.
+   :param feature: Feature of ``face`` that holds the closest point, as a
+                   :class:`warp.geometry.TriangleFeature` value.
+                   :func:`warp.geometry.closest_point_point_tri` returns it when given
+                   the query point and the three vertices of ``face`` in the order of
+                   ``indices``.
+   :param offset: Query point minus the closest point, in mesh coordinates,
+                  with the same vector type as ``points``.
+   
+   :returns: ``-1.0`` on the inside and ``1.0`` on the outside, including a zero dot
+             product. Returns NaN if the pseudonormal is undefined, ``feature`` is
+             not a :class:`warp.geometry.TriangleFeature` value, the adjacency and
+             index lengths differ, or the adjacency fan cannot be traversed. The
+             return type is ``float32`` for ``vec3`` inputs and
+             ``float64`` for ``vec3d`` inputs. The sign is not differentiable.
+   
+   .. rubric:: Example
+   
+   .. testcode::
+   
+       import warp.geometry
+   
+       @wp.kernel
+       def classify_face_side(
+           points: wp.array[wp.vec3], indices: wp.array[int],
+           neighbors: wp.array[int], query: wp.vec3, signs: wp.array[float],
+       ):
+           v0 = points[indices[0]]
+           v1 = points[indices[1]]
+           v2 = points[indices[2]]
+           bary, distance_squared, feature = wp.geometry.closest_point_point_tri(query, v0, v1, v2)
+           closest = v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))
+           signs[0] = wp.geometry.pseudonormal_sign(points, indices, neighbors, 0, feature, query - closest)
+   
+       vertices = wp.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=wp.vec3)
+       faces = wp.array([0, 1, 2], dtype=wp.int32)
+       neighbors = wp.geometry.tri_tri_adjacency(
+           faces.reshape((-1, 3)), vertex_count=3, return_neighbor_edge_indices=False
+       ).flatten()
+       signs = wp.zeros(1)
+       wp.launch(classify_face_side, 1, inputs=[vertices, faces, neighbors, wp.vec3(0.25, 0.25, 1.0), signs])
+       print(signs.numpy())
+   
+   .. testoutput::
+   
+       [1.]
+   
+
+.. function:: pseudonormal_sign(points: Array[vec3d], indices: Array[int32], triangle_neighbors: Array[int32], face: int, feature: int, offset: vec3d) -> float64
+   :noindex:
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: unknown
+      :differentiable: false
+      :source: https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/geometry/pseudonormal.py#L184-L224
+
+   Classify a point using the pseudonormal of its closest mesh feature, in double precision.
+   
+   See the ``wp.geometry.pseudonormal_sign(points, indices, triangle_neighbors, face, feature, wp.vec3(...))``
+   overload, which takes a ``wp.array[wp.vec3]`` of positions, for the mesh
+   requirements and a usage example.
+   
+   :param points: Vertex positions as a one-dimensional array of ``vec3d`` values.
+   :param indices: Flattened triangle vertex indices, with three ``int32`` values
+                   per face. Each index must refer to a vertex in ``points``.
+   :param triangle_neighbors: Flattened ``int32`` triangle adjacency with the
+                              same length as ``indices``, as returned by
+                              ``wp.geometry.tri_tri_adjacency(indices.reshape((-1, 3)), vertex_count=len(points), return_neighbor_edge_indices=False).flatten()``.
+                              Entry ``3 * f + c`` is the face across the edge opposite
+                              corner ``c`` of face ``f``, or -1 at a boundary.
+   :param face: Index of the closest triangle, in ``[0, len(indices) // 3)``.
+   :param feature: Feature of ``face`` that holds the closest point, as a
+                   :class:`warp.geometry.TriangleFeature` value.
+                   :func:`warp.geometry.closest_point_point_tri` returns it when given
+                   the query point and the three vertices of ``face`` in the order of
+                   ``indices``.
+   :param offset: Query point minus the closest point, in mesh coordinates, as a
+                  ``vec3d``.
+   
+   :returns: ``-1.0`` on the inside and ``1.0`` on the outside, as a ``float64``,
+             including a zero dot product. Returns NaN if the pseudonormal is
+             undefined, ``feature`` is not a :class:`warp.geometry.TriangleFeature`
+             value, the adjacency and index lengths differ, or the adjacency fan
+             cannot be traversed. The sign is not differentiable.
+   

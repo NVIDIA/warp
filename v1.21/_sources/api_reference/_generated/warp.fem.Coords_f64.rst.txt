@@ -1,0 +1,23 @@
+﻿warp.fem.Coords\_f64
+====================
+
+.. currentmodule:: warp.fem
+
+.. autoclass:: Coords_f64
+
+   Type representing element coordinates at fp64 precision.
+
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+   
+      ~Coords_f64.from_ptr
+      ~Coords_f64.scalar_export
+      ~Coords_f64.scalar_import
+   
+   
+   
+   
+   

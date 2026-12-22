@@ -1,0 +1,6 @@
+﻿warp.experimental.build.native\_type
+====================================
+
+.. currentmodule:: warp.experimental.build
+
+.. autofunction:: native_type

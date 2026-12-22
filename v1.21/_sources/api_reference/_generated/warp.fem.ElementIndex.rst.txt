@@ -1,0 +1,15 @@
+﻿warp.fem.ElementIndex
+=====================
+
+.. currentmodule:: warp.fem
+
+.. autoclass:: ElementIndex
+
+   Type representing the index of an element in the geometry.
+
+   
+   
+   
+   
+   
+   

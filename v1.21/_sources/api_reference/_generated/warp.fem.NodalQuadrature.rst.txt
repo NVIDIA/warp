@@ -1,0 +1,42 @@
+﻿warp.fem.NodalQuadrature
+========================
+
+.. currentmodule:: warp.fem
+
+.. autoclass:: NodalQuadrature
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+   
+      ~NodalQuadrature.arg_value
+      ~NodalQuadrature.element_index_arg_value
+      ~NodalQuadrature.evaluation_point_count
+      ~NodalQuadrature.evaluation_points_per_element
+      ~NodalQuadrature.fill_arg
+      ~NodalQuadrature.has_unique_evaluation_indices
+      ~NodalQuadrature.max_points_per_element
+      ~NodalQuadrature.point_coords
+      ~NodalQuadrature.point_count
+      ~NodalQuadrature.point_evaluation_index
+      ~NodalQuadrature.point_index
+      ~NodalQuadrature.point_weight
+      ~NodalQuadrature.tensor_product_points_1d
+      ~NodalQuadrature.total_point_count
+   
+   
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+   
+      ~NodalQuadrature.Arg
+      ~NodalQuadrature.ElementIndexArg
+      ~NodalQuadrature.domain
+      ~NodalQuadrature.element_independent_points
+      ~NodalQuadrature.evaluation_point_element_index
+      ~NodalQuadrature.name
+   
+   

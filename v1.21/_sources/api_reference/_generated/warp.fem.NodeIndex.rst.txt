@@ -1,0 +1,15 @@
+﻿warp.fem.NodeIndex
+==================
+
+.. currentmodule:: warp.fem
+
+.. autoclass:: NodeIndex
+
+   Type representing the index of a node in a function space.
+
+   
+   
+   
+   
+   
+   

@@ -1,0 +1,20 @@
+﻿warp.geometry.SegmentFeature
+============================
+
+.. currentmodule:: warp.geometry
+
+.. autoclass:: SegmentFeature
+   
+   
+   
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+   
+      ~SegmentFeature.VERTEX_0
+      ~SegmentFeature.VERTEX_1
+      ~SegmentFeature.EDGE
+   
+   
