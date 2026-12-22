@@ -10,6 +10,7 @@ import numpy as np
 
 import warp
 import warp as wp
+from warp._src.codegen import Adjoint
 from warp.tests.unittest_utils import *
 
 global_variable = 3
@@ -624,6 +625,30 @@ def test_static_len_query(test, _):
     wp.launch(static_len_query_kernel, 1, inputs=(v1,))
 
 
+def test_static_len_query_multiple_and_nested(test, _):
+    """wp.static() must substitute multiple and nested len() calls in source order."""
+    a = (1, 2)
+    b = (1, 2, 3)
+    c = (1, 2, 3, 4)
+
+    def f_chain():
+        return wp.static(len(a) + len(b) + len(c))
+
+    def f_nested():
+        return wp.static(len(c[: len(a)]))
+
+    def f_nested_and_trailing():
+        return wp.static(len(c[: len(a)]) + len(b))
+
+    def f_vec_args(v1: wp.vec2, v2: wp.vec3, v3: wp.vec4):
+        return wp.static(len(v1) + len(v2) + len(v3))
+
+    test.assertEqual(list(Adjoint(f_chain).resolved_static_expressions.values()), [9])
+    test.assertEqual(list(Adjoint(f_nested).resolved_static_expressions.values()), [2])
+    test.assertEqual(list(Adjoint(f_nested_and_trailing).resolved_static_expressions.values()), [5])
+    test.assertEqual(list(Adjoint(f_vec_args).resolved_static_expressions.values()), [9])
+
+
 @wp.func
 def func_1() -> int:
     return 1
@@ -1128,6 +1153,12 @@ add_function_test(TestStatic, "test_static_constant_hash", test_static_constant_
 add_function_test(TestStatic, "test_static_function_hash", test_static_function_hash, devices=None)
 add_function_test(TestStatic, "test_static_builtin_function_hash", test_static_builtin_function_hash, devices=None)
 add_function_test(TestStatic, "test_static_len_query", test_static_len_query, devices=None)
+add_function_test(
+    TestStatic,
+    "test_static_len_query_multiple_and_nested",
+    test_static_len_query_multiple_and_nested,
+    devices=None,
+)
 add_function_test(
     TestStatic,
     "test_static_loop_variable_not_shadowed_by_global",
