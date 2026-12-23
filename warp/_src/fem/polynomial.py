@@ -56,7 +56,8 @@ def _gauss_legendre_quadrature_1d(n: int):
         coords = [0.0, c_a, -c_a, c_b, -c_b]
         weights = [128.0 / 225.0, w_a, w_a, w_b, w_b]
     else:
-        raise NotImplementedError
+        # Higher point counts are not tabulated; compute the rule numerically.
+        coords, weights = np.polynomial.legendre.leggauss(n)
 
     # Shift from [-1, 1] to [0, 1]
     weights = 0.5 * np.array(weights)
