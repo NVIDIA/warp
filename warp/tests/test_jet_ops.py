@@ -1905,6 +1905,10 @@ def float16_pseudo_huber_jet_kernel(value: wp.array[float], grad: wp.array[wp.ve
     h = wp.norm_pseudo_huber(v, -128.0)
     value[1] = float(h.value)
     grad[1] = wp.vec3(float(h.grad[0]), float(h.grad[1]), float(h.grad[2]))
+    # Dividing the gradient by a large threshold twice in float16 would round it to zero.
+    h = wp.norm_pseudo_huber(J1VH.seed(wp.vec3h(0.5, 0.0, 0.0)), 8192.0)
+    value[2] = float(h.value)
+    grad[2] = wp.vec3(float(h.grad[0]), float(h.grad[1]), float(h.grad[2]))
 
 
 def _check_decomposition(jet_kernel, plain_kernel, mat, vec, A_np, dA_np, seed, device):
@@ -2312,11 +2316,12 @@ devices = get_cpu_test_devices()
 
 class TestJetOps(unittest.TestCase):
     def test_float16_pseudo_huber_jet(self):
-        value = wp.zeros(2, dtype=float, device="cpu")
-        grad = wp.zeros(2, dtype=wp.vec3, device="cpu")
+        value = wp.zeros(3, dtype=float, device="cpu")
+        grad = wp.zeros(3, dtype=wp.vec3, device="cpu")
         wp.launch(float16_pseudo_huber_jet_kernel, dim=1, outputs=[value, grad], device="cpu")
-        np.testing.assert_allclose(value.numpy(), [128.0, -128.0], rtol=2.0e-3)
-        np.testing.assert_allclose(grad.numpy(), [[2.0**-14, 0.0, 0.0], [-(2.0**-14), 0.0, 0.0]], rtol=2.0e-3, atol=0.0)
+        np.testing.assert_allclose(value.numpy(), [128.0, -128.0, 8192.0], rtol=2.0e-3)
+        expected_grad = [[2.0**-14, 0.0, 0.0], [-(2.0**-14), 0.0, 0.0], [2.0**-14, 0.0, 0.0]]
+        np.testing.assert_allclose(grad.numpy(), expected_grad, rtol=2.0e-3, atol=0.0)
 
 
 add_function_test(TestJetOps, "test_mat22_det_trace", test_mat22_det_trace, devices=devices)

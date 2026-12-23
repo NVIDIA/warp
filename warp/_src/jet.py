@@ -1002,49 +1002,54 @@ def _make_jet_space(width: int, dtype):
         )
         return JetScalar(dtype(length), Grad(grad))
 
-    @wp.func
-    def jet_norm_pseudo_huber(v: JetVec2, delta: Any = 1.0) -> JetScalar:
-        d = Compute(delta)
-        x = Compute(v.value[0])
-        y = Compute(v.value[1])
-        a = x * x + y * y
-        direction = d / wp.abs(d)
-        if wp.abs(d) >= Compute(1.0):
-            scale = wp.sqrt(Compute(1.0) + (a / d) / d)
-            value = d * scale
-            root = wp.abs(d) * scale
-        else:
-            root = wp.sqrt(a + d * d)
-            value = direction * root
-        gx = ComputeGrad(v.grad[0])
-        gy = ComputeGrad(v.grad[1])
-        grad = Grad()
-        for q in range(wp.static(width)):
-            grad[q] = direction * (x * gx[q] + y * gy[q]) / root
-        return JetScalar(dtype(value), grad)
+    # The builtin takes ``delta: Any``, and templates are tried in registration order, so a jet
+    # overload with ``delta: Any`` would never be selected. Concrete threshold types are matched
+    # before any template. Python floats and the default threshold are float32.
+    for delta_type in (wp.float32, wp.float16, wp.float64, wp.int32):
 
-    @wp.func
-    def jet_norm_pseudo_huber(v: JetVec3, delta: Any = 1.0) -> JetScalar:
-        d = Compute(delta)
-        x = Compute(v.value[0])
-        y = Compute(v.value[1])
-        z = Compute(v.value[2])
-        a = x * x + y * y + z * z
-        direction = d / wp.abs(d)
-        if wp.abs(d) >= Compute(1.0):
-            scale = wp.sqrt(Compute(1.0) + (a / d) / d)
-            value = d * scale
-            root = wp.abs(d) * scale
-        else:
-            root = wp.sqrt(a + d * d)
-            value = direction * root
-        gx = ComputeGrad(v.grad[0])
-        gy = ComputeGrad(v.grad[1])
-        gz = ComputeGrad(v.grad[2])
-        grad = Grad()
-        for q in range(wp.static(width)):
-            grad[q] = direction * (x * gx[q] + y * gy[q] + z * gz[q]) / root
-        return JetScalar(dtype(value), grad)
+        @wp.func
+        def jet_norm_pseudo_huber(v: JetVec2, delta: delta_type = 1.0) -> JetScalar:
+            d = Compute(delta)
+            x = Compute(v.value[0])
+            y = Compute(v.value[1])
+            a = x * x + y * y
+            direction = d / wp.abs(d)
+            if wp.abs(d) >= Compute(1.0):
+                scale = wp.sqrt(Compute(1.0) + (a / d) / d)
+                value = d * scale
+                root = wp.abs(d) * scale
+            else:
+                root = wp.sqrt(a + d * d)
+                value = direction * root
+            gx = ComputeGrad(v.grad[0])
+            gy = ComputeGrad(v.grad[1])
+            grad = Grad()
+            for q in range(wp.static(width)):
+                grad[q] = dtype(direction * (x * gx[q] + y * gy[q]) / root)
+            return JetScalar(dtype(value), grad)
+
+        @wp.func
+        def jet_norm_pseudo_huber(v: JetVec3, delta: delta_type = 1.0) -> JetScalar:
+            d = Compute(delta)
+            x = Compute(v.value[0])
+            y = Compute(v.value[1])
+            z = Compute(v.value[2])
+            a = x * x + y * y + z * z
+            direction = d / wp.abs(d)
+            if wp.abs(d) >= Compute(1.0):
+                scale = wp.sqrt(Compute(1.0) + (a / d) / d)
+                value = d * scale
+                root = wp.abs(d) * scale
+            else:
+                root = wp.sqrt(a + d * d)
+                value = direction * root
+            gx = ComputeGrad(v.grad[0])
+            gy = ComputeGrad(v.grad[1])
+            gz = ComputeGrad(v.grad[2])
+            grad = Grad()
+            for q in range(wp.static(width)):
+                grad[q] = dtype(direction * (x * gx[q] + y * gy[q] + z * gz[q]) / root)
+            return JetScalar(dtype(value), grad)
 
     @wp.func
     def jet_normalize(a: JetVec2) -> JetVec2:
