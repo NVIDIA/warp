@@ -104,6 +104,47 @@ def test_tile_reduce_sum(test, device):
     assert_np_equal(input_wp.grad.numpy(), np.ones_like(input) * 0.5, tol=1.0e-4)
 
 
+@wp.kernel(module="unique")
+def tile_sum_consecutive_kernel(
+    x: wp.array2d[float], y: wp.array2d[float], x_sums: wp.array[float], y_sums: wp.array[float]
+):
+    i = wp.tid()
+    a = wp.tile_load(x[i], shape=256)
+    b = wp.tile_load(y[i], shape=256)
+    x_sum = wp.tile_sum(a)
+    y_sum = wp.tile_sum(b)
+    wp.tile_store(x_sums, x_sum, offset=i)
+    wp.tile_store(y_sums, y_sum, offset=i)
+
+
+def test_tile_sum_consecutive_gradients(test, device):
+    """Check that each of two back-to-back sums passes back its own gradient."""
+    block_count = 4096
+    x = wp.ones((block_count, 256), dtype=float, requires_grad=True, device=device)
+    y = wp.ones((block_count, 256), dtype=float, requires_grad=True, device=device)
+    x_sums = wp.zeros(block_count, dtype=float, requires_grad=True, device=device)
+    y_sums = wp.zeros(block_count, dtype=float, requires_grad=True, device=device)
+
+    with wp.Tape() as tape:
+        wp.launch_tiled(
+            tile_sum_consecutive_kernel,
+            dim=[block_count],
+            inputs=[x, y],
+            outputs=[x_sums, y_sums],
+            block_dim=128,
+            device=device,
+        )
+
+    seeds = np.arange(1, block_count + 1, dtype=np.float32)
+    x_sums.grad.assign(seeds)
+    y_sums.grad.assign(-seeds)
+    tape.backward()
+
+    expected = np.broadcast_to(seeds[:, None], (block_count, 256))
+    np.testing.assert_array_equal(x.grad.numpy(), expected)
+    np.testing.assert_array_equal(y.grad.numpy(), -expected)
+
+
 @wp.kernel
 def tile_sum_bfloat16_kernel(input: wp.array[wp.bfloat16], output: wp.array[wp.bfloat16]):
     t = wp.tile_load(input, shape=TILE_M)
@@ -1607,6 +1648,9 @@ class TestTileReduce(unittest.TestCase):
 
 
 add_function_test(TestTileReduce, "test_tile_reduce_sum", test_tile_reduce_sum, devices=devices)
+add_function_test(
+    TestTileReduce, "test_tile_sum_consecutive_gradients", test_tile_sum_consecutive_gradients, devices=devices
+)
 add_function_test(TestTileReduce, "test_tile_reduce_sum_bfloat16", test_tile_reduce_sum_bfloat16, devices=devices)
 add_function_test(TestTileReduce, "test_tile_reduce_sum_float16", test_tile_reduce_sum_float16, devices=devices)
 add_function_test(TestTileReduce, "test_tile_reduce_narrow_int", test_tile_reduce_narrow_int, devices=devices)
