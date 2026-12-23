@@ -417,6 +417,49 @@ def test_tile_dot_grad(test, device):
     assert_np_equal(b_in.grad.numpy(), a_np, tol=1e-4)
 
 
+def test_tile_dot_consecutive_gradients(test, device):
+    """Check that each of two back-to-back dot products passes back its own gradient."""
+    N = 256
+    block_count = 4096
+
+    @wp.kernel(module="unique")
+    def compute(
+        x: wp.array2d[float],
+        y: wp.array2d[float],
+        w: wp.array[float],
+        x_dots: wp.array[float],
+        y_dots: wp.array[float],
+    ):
+        i = wp.tid()
+        a = wp.tile_load(x[i], shape=N)
+        b = wp.tile_load(y[i], shape=N)
+        c = wp.tile_load(w, shape=N)
+        x_dot = wp.tile_dot(a, c)
+        y_dot = wp.tile_dot(b, c)
+        wp.tile_store(x_dots, x_dot, offset=i)
+        wp.tile_store(y_dots, y_dot, offset=i)
+
+    x = wp.ones((block_count, N), dtype=float, requires_grad=True, device=device)
+    y = wp.ones((block_count, N), dtype=float, requires_grad=True, device=device)
+    w = wp.full(N, 2.0, dtype=float, device=device)
+    x_dots = wp.zeros(block_count, dtype=float, requires_grad=True, device=device)
+    y_dots = wp.zeros(block_count, dtype=float, requires_grad=True, device=device)
+
+    with wp.Tape() as tape:
+        wp.launch_tiled(
+            compute, dim=[block_count], inputs=[x, y, w], outputs=[x_dots, y_dots], block_dim=128, device=device
+        )
+
+    seeds = np.arange(1, block_count + 1, dtype=np.float32)
+    x_dots.grad.assign(seeds)
+    y_dots.grad.assign(-seeds)
+    tape.backward()
+
+    expected = np.broadcast_to(2.0 * seeds[:, None], (block_count, N))
+    np.testing.assert_array_equal(x.grad.numpy(), expected)
+    np.testing.assert_array_equal(y.grad.numpy(), -expected)
+
+
 def test_tile_dot_grad_extract(test, device):
     """Verify that gradient propagates correctly when tile_extract is used on tile_dot result.
 
@@ -696,6 +739,9 @@ add_function_test(TestTileFusedOps, "test_tile_dot_shared_shared", test_tile_dot
 add_function_test(TestTileFusedOps, "test_tile_dot_2d", test_tile_dot_2d, devices=devices)
 add_function_test(TestTileFusedOps, "test_tile_dot_grad", test_tile_dot_grad, devices=devices)
 add_function_test(TestTileFusedOps, "test_tile_dot_grad_shared", test_tile_dot_grad_shared, devices=devices)
+add_function_test(
+    TestTileFusedOps, "test_tile_dot_consecutive_gradients", test_tile_dot_consecutive_gradients, devices=devices
+)
 add_function_test(TestTileFusedOps, "test_tile_dot_grad_extract", test_tile_dot_grad_extract, devices=devices)
 add_function_test(
     TestTileFusedOps, "test_tile_dot_grad_extract_shared", test_tile_dot_grad_extract_shared, devices=devices
