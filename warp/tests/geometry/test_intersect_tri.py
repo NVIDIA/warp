@@ -172,6 +172,108 @@ def segment_triangle_reference(points):
     return (det != 0.0) & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (t >= 0.0) & (t <= 1.0)
 
 
+def test_seg_shared_edge(test, device):
+    """Both closed triangles include their shared diagonal, regardless of vertex order."""
+    a, b = (-1.1, -1.1, 0), (1.1, 1.1, 0)
+    points, expected = [], []
+    for c, side in (((-1.1, 1.1, 0), 1), ((1.1, -1.1, 0), -1)):
+        for tri in permutations((a, b, c)):
+            # The oblique segment crosses the diagonal exactly at its midpoint.
+            points.append(((0.375, 0.25, 1.0), (0.125, 0.25, -1.0), *tri))
+            expected.append(True)
+            for x in np.linspace(-0.9, 0.9, 65):
+                for offset in (0.0, -(2.0**-10), 2.0**-10):
+                    points.append(((x, x + offset, 1.0), (x, x + offset, -1.0), *tri))
+                    expected.append(side * offset >= 0.0)
+    check_segments(test, device, np.asarray(points), expected)
+
+
+def test_seg_rounding_cases(test, device):
+    """Classify crossings whose edge tests round to zero or cancel."""
+    e = 2.0**-23
+    d = (1.0 + e, 1.0 + 3.0 * e, 1.0)
+    cases = [
+        # A long segment through the interior; its products cancel.
+        (((2.0**20,) * 3, (-(2.0**20),) * 3), ((-1, -1, 0), (1, -1, 0), (0, 1, 0)), True),
+        ((((8192.0, 8192.0, 1.0)), (-8192.0, -8192.0, -1.0)), ((-1, -1, 0), (1, -1, 0), (0, 1, 0)), True),
+        # A segment through a vertex, with an inexact direction.
+        ((tuple(-x for x in d), d), ((0, 0, 0), (1, 0, 0), (0, 1, 0)), True),
+        # Crossings of a shared edge whose vertex offsets round.
+        (((2.0**-24, 0, -1), (-(2.0**-24), 0, 1)), ((1, 1, 0), (-1, -1, 0), (1, 0, 0)), True),
+        (((2.0**-24, 0, -1), (-(2.0**-24), 0, 1)), ((1, 1, 0), (-1, -1, 0), (1, 0, 0.5)), True),
+        (((0, 0, -0.5), (0, 0, 0.5 + e)), ((1, 3, 0), (-3, -9, 0), (-1, 0, 0)), True),
+        (((0, 0, -0.5), (0, 0, 0.5 + e)), ((1, 3, 0), (-3, -9, 0), (-1, 0, 0.125)), True),
+        # Tiny coordinates next to large ones must not produce a hit.
+        (((1, 0, 0), (1, 0, 1)), ((2.0**30, -(2.0**-126), 0), (2.0**30, 2.0**-126, 0), (2.0**31, 0, 0)), False),
+    ]
+    points, expected = [], []
+    for segment, tri, hit in cases:
+        for order in permutations(tri):
+            points.append((*segment, *order))
+            expected.append(hit)
+    check_segments(test, device, np.asarray(points), expected)
+
+
+@wp.kernel(enable_backward=False)
+def intersect_seg_tri_zero_tol(points: wp.array2d[Any], hits: wp.array[bool]):
+    i = wp.tid()
+    # The default plane tolerance would snap the shortest segments to the plane.
+    hits[i] = wp.geometry.intersect_seg_tri(
+        points[i, 0], points[i, 1], points[i, 2], points[i, 3], points[i, 4], tol=0.0
+    )
+
+
+wp.overload(intersect_seg_tri_zero_tol, [wp.array2d[wp.vec3], wp.array[bool]])
+wp.overload(intersect_seg_tri_zero_tol, [wp.array2d[wp.vec3d], wp.array[bool]])
+
+
+def test_seg_extreme_coordinates(test, device):
+    """Cross the plane at the edge and on either side at both scaling limits."""
+    tri = ((-0.5, 0, 0), (0.5, 0, 0), (0, 1, 0))
+    for dtype, exponent in ((wp.vec3, 126), (wp.vec3d, 1022)):
+        points, expected = [], []
+        # The major direction is 2*h. A nonzero x component avoids the axial shortcut.
+        # At y=0 the projected edge function vanishes, triggering exact reprojection.
+        for h in (2.0 ** (-exponent - 2), 2.0**exponent):
+            dx = min(h, 0.25)
+            for y in (0.0, -0.125, 0.125):
+                for order in permutations(tri):
+                    points.append(((-dx, y, -h), (dx, y, h), *order))
+                    expected.append(y >= 0)
+        with test.subTest(dtype=dtype):
+            data = wp.array(np.asarray(points), dtype=dtype, device=device)
+            hits = wp.empty(len(points), dtype=bool, device=device)
+            wp.launch(intersect_seg_tri_zero_tol, dim=len(points), inputs=[data, hits], device=device)
+            np.testing.assert_array_equal(hits.numpy(), expected)
+
+
+def test_seg_shared_edge_no_gap(test, device):
+    """A segment crossing an edge shared by two folded triangles hits at least one of them."""
+    rng = np.random.default_rng(123)
+    n = 4096
+    a = np.array([-1.0, 0.0, 0.0]) + rng.uniform(-0.2, 0.2, (n, 3))
+    b = np.array([1.0, 0.0, 0.0]) + rng.uniform(-0.2, 0.2, (n, 3))
+    c = np.array([0.0, 1.0, 0.0]) + rng.uniform(-0.2, 0.2, (n, 3))
+    d = np.array([0.0, -1.0, 0.0]) + rng.uniform(-0.2, 0.2, (n, 3))
+    crossing = a + rng.uniform(0.2, 0.8, (n, 1)) * (b - a)
+    direction = np.array([0.0, 0.0, 1.0]) + rng.uniform(-0.2, 0.2, (n, 3))
+    p0, p1 = crossing + direction, crossing - direction
+
+    for dtype in (wp.vec3, wp.vec3d):
+        with test.subTest(dtype=dtype):
+            # Rounding must not depend on where the shared vertices appear.
+            always_hit = np.zeros(n, dtype=bool)
+            for tri in ((a, b, c), (a, b, d)):
+                hits = np.ones(n, dtype=bool)
+                for ordered in permutations(tri):
+                    points = wp.array(np.stack((p0, p1, *ordered), axis=1), dtype=dtype, device=device)
+                    result = wp.empty(n, dtype=bool, device=device)
+                    wp.launch(intersect_seg_tri_kernel, n, inputs=[points, result], device=device)
+                    hits &= result.numpy()
+                always_hit |= hits
+            test.assertEqual(np.count_nonzero(~always_hit), 0)
+
+
 def test_seg_contacts(test, device):
     """Classify segment contacts, coplanar overlaps, and degenerate inputs under permutations."""
     triangle = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float64)
@@ -507,6 +609,10 @@ for name, function in (
     ("test_tri_random", test_tri_random),
     ("test_tri_contacts", test_tri_contacts),
     ("test_tri_tolerance", test_tri_tolerance),
+    ("test_seg_shared_edge", test_seg_shared_edge),
+    ("test_seg_rounding_cases", test_seg_rounding_cases),
+    ("test_seg_extreme_coordinates", test_seg_extreme_coordinates),
+    ("test_seg_shared_edge_no_gap", test_seg_shared_edge_no_gap),
     ("test_seg_contacts", test_seg_contacts),
     ("test_seg_random", test_seg_random),
     ("test_seg_native_semantics", test_seg_native_semantics),
