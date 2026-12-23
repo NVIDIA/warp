@@ -308,6 +308,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.test_version import TestVersion
     from warp.tests.tile.test_tile import TestTile
     from warp.tests.tile.test_tile_atomic_bitwise import TestTileAtomicBitwise
+    from warp.tests.tile.test_tile_block_cholesky import TestTileBlockCholesky
     from warp.tests.tile.test_tile_block_dim_mismatch import TestTileBlockDimMismatch
     from warp.tests.tile.test_tile_cholesky import TestTileCholesky
     from warp.tests.tile.test_tile_cholesky_no_mathdx import TestTileCholeskyNoMathDx
@@ -537,6 +538,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestTextureCompiler,
         TestTile,
         TestTileAtomicBitwise,
+        TestTileBlockCholesky,
         TestTileBlockDimMismatch,
         TestTileCholesky,
         TestTileCholeskyNoMathDx,
@@ -1152,6 +1154,7 @@ def llvm_cuda_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoade
         "warp.tests.test_tuple.TestTuple": [ulp],
         "warp.tests.test_verify_fp.TestVerifyFP": [verify_fp],
         "warp.tests.tile.test_tile_atomic_bitwise.TestTileAtomicBitwise": [no_atomic_bitwise],
+        "warp.tests.tile.test_tile_block_cholesky.TestTileBlockCholesky": [mathdx],
         "warp.tests.tile.test_tile_cholesky.TestTileCholesky": [mathdx],
         "warp.tests.tile.test_tile_fft.TestTileFFT": [mathdx],
         "warp.tests.tile.test_tile_matmul.TestTileMatmul": [mathdx],
