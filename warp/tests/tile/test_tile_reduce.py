@@ -1096,6 +1096,20 @@ def tile_reduce_axis_tier2_partial_warp_kernel(x: wp.array2d[float], y: wp.array
     wp.tile_store(y, b)
 
 
+# Tier 2 with back-to-back calls that use the same shared output buffer.
+@wp.kernel(enable_backward=False, module="unique")
+def tile_reduce_axis_tier2_consecutive_kernel(
+    x: wp.array2d[float], y: wp.array2d[float], x_sums: wp.array2d[float], y_sums: wp.array2d[float]
+):
+    i = wp.tid()
+    a = wp.tile_load(x, shape=(33, 64))
+    b = wp.tile_load(y, shape=(33, 64))
+    x_sum = wp.tile_sum(a, axis=0)
+    y_sum = wp.tile_sum(b, axis=0)
+    wp.tile_store(x_sums[i], x_sum)
+    wp.tile_store(y_sums[i], y_sum)
+
+
 # Tier 3: axis size > 256
 @wp.kernel
 def tile_reduce_axis_tier3_sum_axis0_kernel(x: wp.array2d[float], y: wp.array[float]):
@@ -1277,6 +1291,30 @@ def test_tile_reduce_axis_partial_warp_block(test, device):
 
             tape.backward(grads={y: wp.array(output_gradient, dtype=float, device=device)})
             np.testing.assert_array_equal(x.grad.numpy(), expected_gradient)
+
+
+def test_tile_reduce_axis_consecutive(test, device):
+    """Check that an axis sum keeps its values when another one of the same shape follows."""
+    block_count = 4096
+    x_np = np.arange(33 * 64, dtype=np.float32).reshape(33, 64)
+    y_np = x_np + 1000.0
+
+    x = wp.array(x_np, dtype=float, device=device)
+    y = wp.array(y_np, dtype=float, device=device)
+    x_sums = wp.zeros((block_count, 64), dtype=float, device=device)
+    y_sums = wp.zeros((block_count, 64), dtype=float, device=device)
+
+    wp.launch_tiled(
+        tile_reduce_axis_tier2_consecutive_kernel,
+        dim=[block_count],
+        inputs=[x, y],
+        outputs=[x_sums, y_sums],
+        block_dim=128,
+        device=device,
+    )
+
+    np.testing.assert_array_equal(x_sums.numpy(), np.broadcast_to(x_np.sum(axis=0), (block_count, 64)))
+    np.testing.assert_array_equal(y_sums.numpy(), np.broadcast_to(y_np.sum(axis=0), (block_count, 64)))
 
 
 def test_tile_reduce_axis_lengths_over_256(test, device, block_dim=TILE_DIM):
@@ -1697,6 +1735,12 @@ add_function_test(
     TestTileReduce,
     "test_tile_reduce_axis_partial_warp_block",
     test_tile_reduce_axis_partial_warp_block,
+    devices=devices,
+)
+add_function_test(
+    TestTileReduce,
+    "test_tile_reduce_axis_consecutive",
+    test_tile_reduce_axis_consecutive,
     devices=devices,
 )
 add_function_test(
