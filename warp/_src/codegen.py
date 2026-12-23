@@ -17,6 +17,7 @@ import math
 import re
 import textwrap
 import threading
+import tokenize
 import types
 import weakref
 from collections import deque
@@ -2048,10 +2049,13 @@ class _TreeSyntax:
         "assignment_call_dims",
         "assignment_call_name_ids",
         "body_bindings",
+        "external_names",
         "references",
     )
 
     def __init__(self, tree, *, check_bindings=False):
+        # The references to names that aren't local to the function, see ``Module._look_up_names()``.
+        self.external_names = None
         self.body_bindings = set() if check_bindings else None
         # Both hashing and dependency tracking resolve a dotted name once.
         # Keep every call site because arguments and unpacking arity can differ.
@@ -2115,15 +2119,72 @@ class _SharedFunctionSource:
     per-adjoint view (see ``replace_static_expressions``). Sharing requires
     an unmutated tree, so transformers and explicit ``source=`` exclude an
     adjoint.
+
+    The source of a module-level function is read when it is declared, but parsed
+    only on first use, by :meth:`get_tree`: most declarations of a library are
+    never used.
     """
 
-    __slots__ = ("fun_lineno", "source", "syntax", "tree")
+    __slots__ = ("fun_lineno", "lines", "name", "source", "syntax", "tree")
 
-    def __init__(self, source, fun_lineno, tree):
+    def __init__(self, source, fun_lineno, tree, lines=None, name=None):
         self.source = source
         self.fun_lineno = fun_lineno
+        # ``None`` until ``get_tree()`` parses the source.
         self.tree = tree
         self.syntax = None
+        # The file's lines that ``source`` was read from, and the function's name, both kept until
+        # the source is parsed, so that the parse checks and recovers the function that was
+        # declared, even if the file or a wrapper's target changed since.
+        self.lines = lines
+        self.name = name
+
+    def get_tree(self, func: Callable) -> ast.Module:
+        """Parse the source on first use, checking the slice read at declaration.
+
+        The check and its fallback are those of :meth:`Adjoint.extract_function_source`, except
+        that they use the name and the lines kept from declaration, rather than unwrap ``func``
+        and read its file again: both may have changed since.
+        """
+        tree = self.tree
+        if tree is not None:
+            return tree
+        with _source_parse_lock:
+            if self.tree is not None:
+                return self.tree
+            tree = _parse_function_source(self.source, self.name)
+            if tree is None:
+                # The ``co_lines()`` slice was wrong. Take the block that starts at the function's
+                # first line, as ``inspect.getsourcelines()`` would, from the lines read at
+                # declaration. If that fails too, as with malformed line numbers, extract it anew.
+                start = self.fun_lineno - 1
+                try:
+                    source = textwrap.dedent("".join(inspect.getblock(self.lines[start:])))
+                except (SyntaxError, tokenize.TokenError):
+                    source = None
+                tree = None if source is None else _parse_function_source(source, self.name)
+                if tree is not None:
+                    self.source = source
+                else:
+                    source, self.fun_lineno, tree = Adjoint.extract_function_source(func)
+                    self.source = source
+            self.tree = tree
+            self.lines = None
+            return tree
+
+
+def _parse_function_source(source: str, name: str) -> ast.Module | None:
+    """Parse ``source``, or return ``None`` unless it starts with the function called ``name``."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    if tree.body and isinstance(tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)) and tree.body[0].name == name:
+        return tree
+    return None
+
+
+_source_parse_lock = threading.Lock()
 
 
 def _shared_source_for_code(code):
@@ -2215,32 +2276,55 @@ class Adjoint:
 
         # extract name of source file
         adj.filename = inspect.getsourcefile(func) or "unknown source file"
-        # get source file line number where function starts
-        adj.fun_lineno = 0
+        # The source, the line it starts at, and its tree: see the properties of the same names.
+        # On the fast path, the source is read now and parsed on first use.
+        adj._source = None
+        adj._fun_lineno = 0
+        adj._tree = None
+        adj._source_lines = None
         adj._shared_source = None
+        # Modules that registered this adjoint and wait for its first hash to scan it, see
+        # ``schedule_reference_scan()``.
+        adj._pending_reference_scans = None
+        # Whether the names this function references were looked up once, see ``Module._look_up_names()``.
+        adj._names_looked_up = False
+        code = None
         if source is None:
             code = getattr(inspect.unwrap(func), "__code__", None)
             shared = _shared_source_for_code(code) if code is not None and not transformers else None
             if shared is not None:
-                adj.source, adj.fun_lineno, adj.tree = shared.source, shared.fun_lineno, shared.tree
+                adj._source, adj._fun_lineno, adj._tree = shared.source, shared.fun_lineno, shared.tree
                 adj._shared_source = shared
+            elif code is not None and not transformers:
+                fast = Adjoint._try_extract_function_source(code)
+                # Defer the parse of a module-level function only: its source parses the same
+                # now or later, whole or recovered from the lines read here. A nested function
+                # can fail to dedent, when its last statement has a line indented less than its
+                # ``def``, and that must raise here, as always.
+                if fast is not None and code.co_name != "<lambda>" and not fast[0][:1].isspace():
+                    dedented = textwrap.dedent(fast[0])
+                    adj._source, adj._fun_lineno = dedented, fast[1]
+                    adj._shared_source = _SharedFunctionSource(
+                        dedented, fast[1], None, linecache.getlines(code.co_filename), code.co_name
+                    )
+                else:
+                    # No source in the line cache, a lambda, or a nested function: extract and
+                    # parse now, as always, so that a source that can't parse raises here.
+                    adj._source, adj._fun_lineno, adj._tree = adj.extract_function_source(func)
+                    adj._shared_source = _SharedFunctionSource(adj._source, adj._fun_lineno, adj._tree)
+                _store_shared_source(code, adj._shared_source)
             else:
-                adj.source, adj.fun_lineno, adj.tree = adj.extract_function_source(func)
-                if code is not None and not transformers:
-                    adj._shared_source = _SharedFunctionSource(adj.source, adj.fun_lineno, adj.tree)
-                    _store_shared_source(code, adj._shared_source)
+                adj._source, adj._fun_lineno, adj._tree = adj.extract_function_source(func)
         else:
             # ensures that indented class methods can be parsed as kernels
-            adj.source = textwrap.dedent(source)
-            adj.tree = ast.parse(adj.source)
+            adj._source = textwrap.dedent(source)
+            adj._tree = ast.parse(adj._source)
 
-        if adj.source is None:
+        if adj._source is None:
             raise WarpCodegenError(f"Expected source code for function '{func.__name__}', got None")
 
         # Indicates where the function definition starts (excludes decorators)
         adj.fun_def_lineno = None
-
-        adj.source_lines = adj.source.splitlines()
 
         if transformers is None:
             transformers = []
@@ -2249,7 +2333,8 @@ class Adjoint:
         for transformer in transformers:
             adj.tree = transformer.visit(adj.tree)
 
-        adj.fun_name = adj.tree.body[0].name
+        # A source not parsed yet starts with this function, as the parse checks.
+        adj.fun_name = adj._tree.body[0].name if adj._tree is not None else code.co_name
 
         # for keeping track of line number in function code
         adj.lineno = None
@@ -2317,7 +2402,8 @@ class Adjoint:
         # wp.static() expressions resolved at declaration time (replace_static_expressions),
         # keyed by source code string. Used for hashing. Immutable after __init__.
         adj.resolved_static_expressions: dict[str, Any] = {}
-        if "static" in adj.source:
+        # Read the names too: a slice not checked yet could miss the end of the function.
+        if "static" in adj._source or (code is not None and any("static" in name for name in code.co_names)):
             adj.replace_static_expressions()
 
         # wp.static() expressions resolved during codegen (emit_Call) for expressions that
@@ -2334,6 +2420,99 @@ class Adjoint:
 
         # Derived from ``adj.tree``; reset if the tree is mutated after it is populated.
         adj._syntax = None
+
+    def _parse_tree(adj) -> ast.Module:
+        """Parse the source that the declaration only read, settling a slice that turns out wrong."""
+        shared = adj._shared_source
+        tree = shared.get_tree(adj.func)
+        with _source_parse_lock:
+            # Only the first thread here settles the fields: a later one would overwrite what
+            # was assigned to them since.
+            if adj._tree is None:
+                adj._source, adj._fun_lineno = shared.source, shared.fun_lineno
+                adj._source_lines = None
+                # Last, so that a reader in another thread that sees the tree sees the settled source.
+                adj._tree = tree
+            return adj._tree
+
+    def _settle(adj) -> None:
+        """Parse the source if the declaration only read it, so that no later parse overwrites the fields."""
+        if adj._tree is None:
+            adj._parse_tree()
+
+    @property
+    def tree(adj) -> ast.Module:
+        """The parsed source, parsed on first read if the declaration only read it."""
+        tree = adj._tree
+        return tree if tree is not None else adj._parse_tree()
+
+    @tree.setter
+    def tree(adj, value: ast.Module) -> None:
+        adj._settle()
+        adj._tree = value
+
+    @property
+    def source(adj) -> str:
+        """The function's dedented source."""
+        adj._settle()
+        return adj._source
+
+    @source.setter
+    def source(adj, value: str) -> None:
+        adj._settle()
+        # The lines stay those of the declared source, as they were when the declaration computed them.
+        if adj._source_lines is None:
+            adj._source_lines = adj._source.splitlines()
+        adj._source = value
+
+    @property
+    def fun_lineno(adj) -> int:
+        """The line of the source file that the source starts at."""
+        adj._settle()
+        return adj._fun_lineno
+
+    @fun_lineno.setter
+    def fun_lineno(adj, value: int) -> None:
+        adj._settle()
+        adj._fun_lineno = value
+
+    @property
+    def source_lines(adj) -> list[str]:
+        """The lines of the source."""
+        lines = adj._source_lines
+        if lines is None:
+            lines = adj._source_lines = adj.source.splitlines()
+        return lines
+
+    @source_lines.setter
+    def source_lines(adj, value: list[str]) -> None:
+        adj._settle()
+        adj._source_lines = value
+
+    def schedule_reference_scan(adj, module) -> None:
+        """Scan this adjoint for ``module``'s dependencies now if it is parsed, else on its first hash.
+
+        Every module whose hash includes this adjoint hashes it while loading, so the scan's edges
+        exist before such a module is loaded. A reload unloads the modules that depend on the
+        reloaded one through the code they loaded, which an adjoint not hashed yet isn't part of, so
+        its scan can wait.
+        """
+        if adj._tree is not None:
+            module._find_references(adj)
+            return
+        if adj._pending_reference_scans is None:
+            adj._pending_reference_scans = [module]
+        else:
+            adj._pending_reference_scans.append(module)
+
+    def run_pending_reference_scans(adj) -> None:
+        """Run the dependency scans that registration deferred, see ``schedule_reference_scan()``."""
+        pending = adj._pending_reference_scans
+        if pending is None:
+            return
+        adj._pending_reference_scans = None
+        for module in pending:
+            module._find_references(adj)
 
     # allocate extra space for a builtin call that requires its
     # own shared memory space, we treat shared memory as a stack
@@ -2820,7 +2999,10 @@ class Adjoint:
             A line directive for the given statement, or None if no line directive is needed.
         """
 
-        if adj.filename == "unknown source file" or adj.fun_lineno == 0:
+        # Read the field, not the property: this runs for every generated statement, and whether the
+        # line is 0 doesn't depend on the parse. Only an explicit ``source=`` leaves it at 0, and
+        # that source is parsed at declaration.
+        if adj.filename == "unknown source file" or adj._fun_lineno == 0:
             # Early return if function is not associated with a source file or is otherwise invalid
             # TODO: Get line directives working with wp.map() functions
             return None
@@ -7667,6 +7849,9 @@ class Adjoint:
         ``Assign`` and runs for every adjoint during module hashing. The candidate is conservative;
         code generation records exact reachability before an oversized launch is rejected.
         """
+
+        # A first hash is where registration's deferred dependency scans run.
+        adj.run_pending_reference_scans()
 
         # ``syntax.references`` is breadth-first, not source-ordered. Collect locals
         # up front to match Python's function-scope semantics and avoid resolving a

@@ -1,6 +1,5 @@
 name: Documentation Request
 description: Report an error or request missing information in the Warp documentation.
-labels: ["docs"]
 type: Documentation
 body:
   - type: checkboxes

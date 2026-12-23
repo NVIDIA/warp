@@ -1450,7 +1450,7 @@ def _mock_apic_cuda_export_graph(modules):
 _APIC_SECTION_METADATA = 1
 _APIC_SECTION_MEMORY = 2
 _APIC_SECTION_OPERATIONS = 3
-_APIC_FORMAT_VERSION = 20
+_APIC_FORMAT_VERSION = 21
 
 # These layouts mirror the packed structs in warp/native/apic_types.h. "<"
 # selects little-endian standard sizes without implicit alignment; "4s", "i",
@@ -7771,9 +7771,15 @@ def _make_triangle_mesh(device):
 def _assert_capture_save_rejected(test, graph, name, pattern):
     with tempfile.TemporaryDirectory() as tmpdir:
         path = os.path.join(tmpdir, name)
-        with test.assertRaisesRegex(RuntimeError, pattern):
+        with suppress_native_error_output(), test.assertRaisesRegex(RuntimeError, pattern):
             wp.capture_save(graph, path)
         test.assertFalse(os.path.exists(path + ".wrp"))
+
+
+def _mesh_assignment_advice(device):
+    # A CUDA graph that records the assignment cannot be replayed safely either, so the error
+    # points to assigning before the capture instead of to in-process replay.
+    return "before the capture" if wp.get_device(device).is_cuda else "in-process"
 
 
 def test_capture_with_mesh_refit_save_rejected(test, device):
@@ -7796,7 +7802,9 @@ def test_capture_with_mesh_points_save_rejected(test, device):
     with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
         mesh.points = new_points
 
-    _assert_capture_save_rejected(test, capture.graph, "mesh_points_should_not_save", r"wp\.Mesh\.points")
+    _assert_capture_save_rejected(
+        test, capture.graph, "mesh_points_should_not_save", rf"wp\.Mesh\.points.*{_mesh_assignment_advice(device)}"
+    )
 
 
 def test_capture_with_mesh_velocities_save_rejected(test, device):
@@ -7808,7 +7816,69 @@ def test_capture_with_mesh_velocities_save_rejected(test, device):
     with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
         mesh.velocities = new_velocities
 
-    _assert_capture_save_rejected(test, capture.graph, "mesh_velocities_should_not_save", r"wp\.Mesh\.velocities")
+    _assert_capture_save_rejected(
+        test,
+        capture.graph,
+        "mesh_velocities_should_not_save",
+        rf"wp\.Mesh\.velocities.*{_mesh_assignment_advice(device)}",
+    )
+
+
+def test_capture_with_mesh_refit_before_assignment_save_rejected(test, device):
+    """Report a mesh array assignment that follows a recorded refit when rejecting a CUDA save."""
+    mesh = _make_triangle_mesh(device)
+    new_velocities = wp.clone(mesh.velocities)
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        mesh.refit()
+        mesh.velocities = new_velocities
+
+    # A CUDA graph that records the assignment cannot be replayed safely, whichever operation
+    # comes first. A CPU graph can, so its error names the first operation and offers replay.
+    if device.is_cuda:
+        pattern = r"wp\.Mesh\.velocities.*before the capture"
+    else:
+        pattern = r"wp\.Mesh\.refit\(\).*in-process"
+    _assert_capture_save_rejected(test, capture.graph, "mesh_refit_then_velocities_should_not_save", pattern)
+
+
+def test_discarded_mesh_assignment_does_not_break_save(test, device):
+    """Save a graph after a raising ``capture_if`` body assigned mesh velocities that were then released."""
+    if not wp.is_conditional_graph_supported():
+        test.skipTest("CUDA conditional graph nodes require Toolkit and driver 12.4+")
+
+    mesh = _make_triangle_mesh(device)
+    velocities = mesh.velocities
+    # Held in a list, so that the test can release the array that the branch body refers to.
+    replacement = [wp.clone(velocities)]
+    released = weakref.ref(replacement[0])
+    cond = wp.ones(1, dtype=wp.int32, device=device)
+
+    class Sentinel(Exception):
+        pass
+
+    def assign_and_raise():
+        mesh.velocities = replacement[0]
+        raise Sentinel("boom")
+
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        with test.assertRaises(Sentinel):
+            wp.capture_if(cond, assign_and_raise)
+
+    # The branch body was discarded, so the graph records no assignment and stays savable. Put
+    # the original velocities back and release the array the body assigned: saving must not read it.
+    test.assertEqual(capture.graph._apic_capture.operation_count, 0)
+    mesh.velocities = velocities
+    replacement.clear()
+    gc.collect()
+    test.assertIsNone(released())
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "discarded_mesh_assignment")
+        wp.capture_save(capture.graph, path)
+        test.assertTrue(os.path.exists(path + ".wrp"))
 
 
 def _make_rebuildable_voxel_volume(device):
@@ -7924,19 +7994,31 @@ add_function_test(
     TestApic,
     "test_capture_with_mesh_refit_save_rejected",
     test_capture_with_mesh_refit_save_rejected,
-    devices=[d for d in devices if d.is_cpu],
+    devices=devices_with_graph_capture_allocation,
 )
 add_function_test(
     TestApic,
     "test_capture_with_mesh_points_save_rejected",
     test_capture_with_mesh_points_save_rejected,
-    devices=[d for d in devices if d.is_cpu],
+    devices=devices_with_graph_capture_allocation,
 )
 add_function_test(
     TestApic,
     "test_capture_with_mesh_velocities_save_rejected",
     test_capture_with_mesh_velocities_save_rejected,
-    devices=[d for d in devices if d.is_cpu],
+    devices=devices,
+)
+add_function_test(
+    TestApic,
+    "test_capture_with_mesh_refit_before_assignment_save_rejected",
+    test_capture_with_mesh_refit_before_assignment_save_rejected,
+    devices=devices_with_graph_capture_allocation,
+)
+add_function_test(
+    TestApic,
+    "test_discarded_mesh_assignment_does_not_break_save",
+    test_discarded_mesh_assignment_does_not_break_save,
+    devices=[d for d in devices if d.is_cuda],
 )
 add_function_test(
     TestApic,

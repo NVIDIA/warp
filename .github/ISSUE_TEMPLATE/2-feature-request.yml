@@ -1,6 +1,5 @@
 name: Feature Request
 description: Propose a capability for a concrete Warp workflow.
-labels: ["feature request"]
 type: Enhancement
 body:
   - type: markdown

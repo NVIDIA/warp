@@ -736,7 +736,7 @@ just focus on the differences:
     which may be used as a subgraph in an enclosing capture.
   - ``JaxCallableGraphMode.WARP`` lets Warp capture the graph.
     For a given compiled call, Warp reuses a captured graph
-    when the input and output buffer addresses match those of an earlier invocation.
+    when the input and output buffer addresses and shapes match those of an earlier invocation.
     Use this mode when the callable cannot be used as a subgraph,
     such as when it uses conditional graph nodes.
   - ``JaxCallableGraphMode.WARP_STAGED`` captures a Warp graph against stable staging buffers.
@@ -748,6 +748,9 @@ just focus on the differences:
     Use this mode if the callable performs operations that are not allowed during graph capture,
     such as host synchronization.
 
+  A compiled call can run with buffers of several shapes,
+  for example when :func:`jax.vmap` batches a function that is already compiled.
+  Warp captures a graph for each set of shapes, and the staged modes also allocate staging buffers for each.
   Staged modes use extra device memory for their staging buffers.
   By default, every non-empty array input is copied into a staging buffer
   and every non-empty array output is copied back on each call.
@@ -757,10 +760,12 @@ just focus on the differences:
   On CPU, ``JaxCallableGraphMode.JAX`` and ``JaxCallableGraphMode.NONE`` run without graph capture.
   The Warp graph modes require CUDA and raise an error on CPU.
   ``JaxCallableGraphMode.WARP`` caches captured graphs for reuse.
-  Use ``graph_cache_max`` to limit the number of cached graphs,
-  and call :func:`clear_jax_callable_graph_cache() <warp.clear_jax_callable_graph_cache>`
-  to release cached graph memory for one callable or all registered JAX callables.
-  These cache controls do not apply to the staged modes.
+  Use ``graph_cache_max`` to limit the number of cached graphs.
+  The staged modes keep their graphs and staging buffers without a limit.
+  Call :func:`clear_jax_callable_graph_cache() <warp.clear_jax_callable_graph_cache>`
+  between JAX calls to release the graphs and staging buffers of one callable or all JAX callables.
+  Pass ``graph_mode`` to release only the callables of one graph mode.
+  The next call captures again and copies the inputs omitted from ``stage_in_argnames`` again.
 - :func:`jax_kernel() <warp.jax_kernel>` and :func:`jax_callable() <warp.jax_callable>` take an optional
   ``module_preload_mode`` argument. The default, ``JaxModulePreloadMode.CURRENT_DEVICE``, preloads the module on the
   current JAX device. ``JaxModulePreloadMode.ALL_DEVICES`` preloads it on the host CPU and every supported local CUDA

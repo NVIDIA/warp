@@ -561,6 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         # build warp.dll
         cpp_sources = [
             "native/warp.cpp",
+            "native/xla_ffi.cpp",
             "native/bvh.cpp",
             "native/bvh_cubql.cpp",
             "native/scan.cpp",

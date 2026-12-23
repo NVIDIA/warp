@@ -175,6 +175,61 @@ class ArrayFromShortList:
         self.alloc = wp.array(self.data, dtype=self.dtype, device="cpu")
 
 
+class ArrayFromPtr:
+    """Benchmark the fixed cost of 16 calls to ``wp.array(ptr=...)`` for a small array, including deleting it."""
+
+    repeat = 31
+    number = 16
+
+    @setup_once
+    def setup(self):
+        wp.init()
+        self.source = np.ones((4, 12), dtype=np.float32)
+        self.ptr = self.source.ctypes.data
+
+    def time_array_from_ptr_cpu(self):
+        for _ in range(16):
+            wp.array(ptr=self.ptr, dtype=wp.float32, shape=(4, 12), copy=False, device="cpu")
+
+
+class ArrayFromDLPack:
+    """Benchmark the fixed cost of 16 calls to ``wp.from_dlpack()`` for a small CPU array, including deleting it."""
+
+    repeat = 31
+    number = 16
+
+    @setup_once
+    def setup(self):
+        wp.init()
+        self.source = np.ones((4, 12), dtype=np.float32)
+
+    def time_from_dlpack_numpy_cpu(self):
+        for _ in range(16):
+            wp.from_dlpack(self.source)
+
+    def time_from_dlpack_capsule_cpu(self):
+        for _ in range(16):
+            wp.from_dlpack(self.source.__dlpack__())
+
+
+class ArrayFromDLPackCUDA:
+    """Benchmark the fixed cost of 16 calls to ``wp.from_dlpack()`` for a small CUDA array, including deleting it."""
+
+    repeat = 31
+    number = 16
+
+    @setup_once
+    def setup(self):
+        wp.init()
+        if not wp.is_cuda_available():
+            raise NotImplementedError("Requires CUDA")
+        self.source = wp.zeros((4, 12), dtype=wp.float32, device="cuda:0")
+
+    def time_from_dlpack_warp_cuda(self):
+        for _ in range(16):
+            wp.from_dlpack(self.source)
+
+
 class ArrayFromListMemory:
     """Benchmark the peak memory of wp.array() from a long Python list of vectors."""
 

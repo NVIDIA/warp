@@ -16,7 +16,7 @@ import sys
 import types
 import weakref
 import zlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1281,94 +1281,91 @@ def flatten(value: Sequence) -> tuple[list, tuple[int, ...]]:
 # built-in types
 
 
-class BuiltinOpDispatchKind(enum.Enum):
-    """Describe the kind of operation to perform."""
-
-    DIRECT = 1  # Standard operation on the whole type.
-    BROADCAST_SCALAR = 2  # Broadcasting operation with a scalar value.
-    COMPONENT_WISE = 3  # Component-wise operation.
-
-
-# Caches to significantly improve performance for repeated operations
-# with arguments of the same types.
-_unary_builtin_cache: Mapping[str, tuple[warp._src.context.BuiltinCallDesc, BuiltinOpDispatchKind]] = {}
-_binary_builtin_cache: Mapping[str, tuple[warp._src.context.BuiltinCallDesc, BuiltinOpDispatchKind]] = {}
-_rbinary_builtin_cache: Mapping[str, tuple[warp._src.context.BuiltinCallDesc, BuiltinOpDispatchKind]] = {}
+# What the Python-scope operators resolved to so far, by operator name and
+# operand types: a function that takes the operands in the operator's order
+# and returns the result. When a built-in takes both operands as they are,
+# it's the built-in's own caller, see `BuiltinCallDesc.invoke`.
+_unary_builtin_cache: dict[tuple, Callable[[Sequence], Any]] = {}
+_binary_builtin_cache: dict[tuple, Callable[[Sequence], Any]] = {}
+_rbinary_builtin_cache: dict[tuple, Callable[[Sequence], Any]] = {}
 
 
-def _unary_op(self, op, t):
-    key = (op, t)
-    desc, kind = _unary_builtin_cache.get(key, (None, None))
-    if desc is None:
-        try:
-            desc = op.get_builtin(self)
-            kind = BuiltinOpDispatchKind.DIRECT
-        except RuntimeError:
-            desc = op.get_builtin(self[0])
-            kind = BuiltinOpDispatchKind.COMPONENT_WISE
+def _resolve_unary_op(key, self):
+    """Return the function that applies a unary operator to values of this type, and remember it."""
+    name, t = key
+    op = getattr(warp, name)
+    try:
+        # Standard operation on the whole type.
+        apply = op.get_builtin(self).invoke
+    except RuntimeError:
+        # Component-wise operation.
+        invoke = op.get_builtin(self[0]).invoke
 
-        _unary_builtin_cache[key] = (desc, kind)
+        def apply(operands):
+            return t(*(invoke((a,)) for a in operands[0]))
 
-    if kind == BuiltinOpDispatchKind.DIRECT:
-        return warp._src.context.call_builtin_from_desc(desc, (self,))
-
-    return t(*(warp._src.context.call_builtin_from_desc(desc, (a,)) for a in self))
-
-
-def _binary_op(self, op, x, t, cw=True):
-    key = (op, t, type(x))
-    desc, kind = _binary_builtin_cache.get(key, (None, None))
-    if desc is None:
-        try:
-            desc = op.get_builtin(self, x)
-            kind = BuiltinOpDispatchKind.DIRECT
-        except RuntimeError:
-            if is_scalar(x):
-                desc = op.get_builtin(self[0], x)
-                kind = BuiltinOpDispatchKind.BROADCAST_SCALAR
-            elif cw and types_equal(x, t):
-                desc = op.get_builtin(self[0], x[0])
-                kind = BuiltinOpDispatchKind.COMPONENT_WISE
-            else:
-                raise
-
-        _binary_builtin_cache[key] = (desc, kind)
-
-    if kind == BuiltinOpDispatchKind.DIRECT:
-        return warp._src.context.call_builtin_from_desc(desc, (self, x))
-
-    if kind == BuiltinOpDispatchKind.BROADCAST_SCALAR:
-        return t(*(warp._src.context.call_builtin_from_desc(desc, (a, x)) for a in self))
-
-    return t(*(warp._src.context.call_builtin_from_desc(desc, (a, b)) for a, b in zip(self, x, strict=True)))
+    _unary_builtin_cache[key] = apply
+    return apply
 
 
-def _rbinary_op(self, op, x, t, cw=True):
-    key = (op, t, type(x))
-    desc, kind = _rbinary_builtin_cache.get(key, (None, None))
-    if desc is None:
-        try:
-            desc = op.get_builtin(x, self)
-            kind = BuiltinOpDispatchKind.DIRECT
-        except RuntimeError:
-            if is_scalar(x):
-                desc = op.get_builtin(x, self[0])
-                kind = BuiltinOpDispatchKind.BROADCAST_SCALAR
-            elif cw and types_equal(x, t):
-                desc = op.get_builtin(x[0], self[0])
-                kind = BuiltinOpDispatchKind.COMPONENT_WISE
-            else:
-                raise
+def _resolve_binary_op(key, self, x, cw=True):
+    """Return the function that applies a binary operator to operands of these types, and remember it."""
+    name, t, _ = key
+    op = getattr(warp, name)
+    try:
+        # Standard operation on the whole type.
+        apply = op.get_builtin(self, x).invoke
+    except RuntimeError:
+        if is_scalar(x):
+            # Broadcasting operation with a scalar value.
+            invoke = op.get_builtin(self[0], x).invoke
 
-        _rbinary_builtin_cache[key] = (desc, kind)
+            def apply(operands):
+                value, scalar = operands
+                return t(*(invoke((a, scalar)) for a in value))
 
-    if kind == BuiltinOpDispatchKind.DIRECT:
-        return warp._src.context.call_builtin_from_desc(desc, (x, self))
+        elif cw and types_equal(x, t):
+            # Component-wise operation.
+            invoke = op.get_builtin(self[0], x[0]).invoke
 
-    if kind == BuiltinOpDispatchKind.BROADCAST_SCALAR:
-        return t(*(warp._src.context.call_builtin_from_desc(desc, (x, a)) for a in self))
+            def apply(operands):
+                return t(*(invoke(pair) for pair in zip(*operands, strict=True)))
 
-    return t(*(warp._src.context.call_builtin_from_desc(desc, (b, a)) for a, b in zip(self, x, strict=True)))
+        else:
+            raise
+
+    _binary_builtin_cache[key] = apply
+    return apply
+
+
+def _resolve_rbinary_op(key, self, x, cw=True):
+    """Return the function that applies a reflected binary operator to operands of these types, and remember it."""
+    name, t, _ = key
+    op = getattr(warp, name)
+    try:
+        # Standard operation on the whole type.
+        apply = op.get_builtin(x, self).invoke
+    except RuntimeError:
+        if is_scalar(x):
+            # Broadcasting operation with a scalar value.
+            invoke = op.get_builtin(x, self[0]).invoke
+
+            def apply(operands):
+                scalar, value = operands
+                return t(*(invoke((scalar, a)) for a in value))
+
+        elif cw and types_equal(x, t):
+            # Component-wise operation.
+            invoke = op.get_builtin(x[0], self[0]).invoke
+
+            def apply(operands):
+                return t(*(invoke(pair) for pair in zip(*operands, strict=True)))
+
+        else:
+            raise
+
+    _rbinary_builtin_cache[key] = apply
+    return apply
 
 
 @functools.cache
@@ -1650,40 +1647,64 @@ def vector(length, dtype):
             return super().__setattr__(name, value)
 
         def __add__(self, y):
-            return _binary_op(self, warp.add, y, vec_t)
+            key = ("add", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __radd__(self, y):
-            return _rbinary_op(self, warp.add, y, vec_t)
+            key = ("add", vec_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __sub__(self, y):
-            return _binary_op(self, warp.sub, y, vec_t)
+            key = ("sub", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __rsub__(self, y):
-            return _rbinary_op(self, warp.sub, y, vec_t)
+            key = ("sub", vec_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __mul__(self, y):
-            return _binary_op(self, warp.mul, y, vec_t, cw=False)
+            key = ("mul", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rmul__(self, x):
-            return _rbinary_op(self, warp.mul, x, vec_t, cw=False)
+            key = ("mul", vec_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __truediv__(self, y):
-            return _binary_op(self, warp.div, y, vec_t, cw=False)
+            key = ("div", vec_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rtruediv__(self, x):
-            return _rbinary_op(self, warp.div, x, vec_t, cw=False)
+            key = ("div", vec_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __mod__(self, x):
-            return _binary_op(self, warp.mod, x, vec_t)
+            key = ("mod", vec_t, type(x))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, x)
+            return apply((self, x))
 
         def __rmod__(self, x):
-            return _rbinary_op(self, warp.mod, x, vec_t)
+            key = ("mod", vec_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x)
+            return apply((x, self))
 
         def __pos__(self):
-            return _unary_op(self, warp.pos, vec_t)
+            key = ("pos", vec_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __neg__(self):
-            return _unary_op(self, warp.neg, vec_t)
+            key = ("neg", vec_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __str__(self):
             return f"[{', '.join(map(str, self))}]"
@@ -1969,22 +1990,34 @@ def matrix(shape, dtype):
             return self._shape_[0]
 
         def __add__(self, y):
-            return _binary_op(self, warp.add, y, mat_t)
+            key = ("add", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __radd__(self, y):
-            return _rbinary_op(self, warp.add, y, mat_t)
+            key = ("add", mat_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __sub__(self, y):
-            return _binary_op(self, warp.sub, y, mat_t)
+            key = ("sub", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y)
+            return apply((self, y))
 
         def __rsub__(self, y):
-            return _rbinary_op(self, warp.sub, y, mat_t)
+            key = ("sub", mat_t, type(y))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, y)
+            return apply((y, self))
 
         def __mul__(self, y):
-            return _binary_op(self, warp.mul, y, mat_t, cw=False)
+            key = ("mul", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rmul__(self, x):
-            return _rbinary_op(self, warp.mul, x, mat_t, cw=False)
+            key = ("mul", mat_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __matmul__(self, y):
             return warp.mul(self, y)
@@ -1993,22 +2026,34 @@ def matrix(shape, dtype):
             return warp.mul(x, self)
 
         def __truediv__(self, y):
-            return _binary_op(self, warp.div, y, mat_t, cw=False)
+            key = ("div", mat_t, type(y))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, y, cw=False)
+            return apply((self, y))
 
         def __rtruediv__(self, x):
-            return _rbinary_op(self, warp.div, x, mat_t, cw=False)
+            key = ("div", mat_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x, cw=False)
+            return apply((x, self))
 
         def __mod__(self, x):
-            return _binary_op(self, warp.mod, x, mat_t)
+            key = ("mod", mat_t, type(x))
+            apply = _binary_builtin_cache.get(key) or _resolve_binary_op(key, self, x)
+            return apply((self, x))
 
         def __rmod__(self, x):
-            return _rbinary_op(self, warp.mod, x, mat_t)
+            key = ("mod", mat_t, type(x))
+            apply = _rbinary_builtin_cache.get(key) or _resolve_rbinary_op(key, self, x)
+            return apply((x, self))
 
         def __pos__(self):
-            return _unary_op(self, warp.pos, mat_t)
+            key = ("pos", mat_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __neg__(self):
-            return _unary_op(self, warp.neg, mat_t)
+            key = ("neg", mat_t)
+            apply = _unary_builtin_cache.get(key) or _resolve_unary_op(key, self)
+            return apply((self,))
 
         def __str__(self):
             row_str = []
@@ -4321,6 +4366,7 @@ class array(Array[DType, NDim]):
 
         """  # noqa: RUF002
 
+        # _wrap_ptr() sets the same attributes, in the same order, up to the construction path below
         self.ctype = None
 
         # properties
@@ -4788,6 +4834,34 @@ class array(Array[DType, NDim]):
                 src._ref = arr
                 warp.copy(self, src)
 
+    @classmethod
+    def _wrap_ptr(cls, ptr, dtype, shape, strides, device, pinned) -> array:
+        """Return an array that aliases ``ptr``, skipping the constructor's argument checks.
+
+        Builds the array that ``array(ptr=ptr, dtype=dtype, shape=shape, strides=strides, copy=False, device=device,
+        pinned=pinned)`` builds, with the same attributes set in the same order, at a fraction of the cost. The caller
+        must have validated the arguments: ``shape`` is a tuple of 1 to ``ARRAY_MAX_DIMS`` Python ints in
+        ``[0, 2**31)``, ``strides`` is ``None`` or a tuple of ``len(shape)`` byte strides, ``dtype`` is a Warp scalar
+        type, and ``device`` is a :class:`Device`.
+        """
+        a = object.__new__(cls)
+        # the attributes that __new__() and then __init__() set before _init_from_ptr(), in the same order
+        a.deleter = None
+        a._memory_kind = None
+        a.ctype = None
+        a._requires_grad = False
+        a._retain_grad = False
+        a._grad = None
+        a._array_interface = None
+        a.is_transposed = False
+        a._ref = None
+        a._storage_base_ptr = None
+        a._storage_nbytes = None
+        a._set_ptr_fields(ptr, dtype, shape, strides, None, device, pinned, None)
+        # what mark_init() sets
+        a._is_read = False
+        return a
+
     def _init_from_ptr(self, ptr, dtype, shape, strides, capacity, device, pinned, deleter):
         try:
             # Performance note: try first, ask questions later
@@ -4798,20 +4872,34 @@ class array(Array[DType, NDim]):
             device = warp._src.context.get_device(device)
 
         check_array_shape(shape)
+        self._set_ptr_fields(ptr, dtype, shape, strides, capacity, device, pinned, deleter)
+
+    def _set_ptr_fields(self, ptr, dtype, shape, strides, capacity, device, pinned, deleter):
+        """Set the fields of an array that aliases the memory at ``ptr``, from arguments already validated."""
         ndim = len(shape)
-        dtype_size = type_size_in_bytes(dtype)
+        dtype_size = _type_size_cache.get(dtype)
+        if dtype_size is None:
+            dtype_size = type_size_in_bytes(dtype)
 
         # compute size and contiguous strides
-        # Performance note: we could use strides_from_shape() here, but inlining it is faster.
-        contiguous_strides = [None] * ndim
-        i = ndim - 1
-        contiguous_strides[i] = dtype_size
-        size = shape[i]
-        while i > 0:
-            contiguous_strides[i - 1] = contiguous_strides[i] * shape[i]
-            i -= 1
-            size *= shape[i]
-        contiguous_strides = tuple(contiguous_strides)
+        # Performance note: we could use strides_from_shape() here, but inlining it, with the most common numbers of
+        # dimensions unrolled, is faster.
+        if ndim == 1:
+            size = shape[0]
+            contiguous_strides = (dtype_size,)
+        elif ndim == 2:
+            size = shape[0] * shape[1]
+            contiguous_strides = (shape[1] * dtype_size, dtype_size)
+        else:
+            contiguous_strides = [None] * ndim
+            i = ndim - 1
+            contiguous_strides[i] = dtype_size
+            size = shape[i]
+            while i > 0:
+                contiguous_strides[i - 1] = contiguous_strides[i] * shape[i]
+                i -= 1
+                size *= shape[i]
+            contiguous_strides = tuple(contiguous_strides)
 
         if strides is None:
             strides = contiguous_strides
@@ -4824,6 +4912,15 @@ class array(Array[DType, NDim]):
             if capacity is None:
                 capacity = shape[0] * strides[0]
 
+        # Performance note: read the device property and the enum once.
+        is_cpu = device.is_cpu
+        if is_cpu:
+            memory_kind = warp._src.context.MemoryKind
+            memory_kind = memory_kind.PINNED if pinned else memory_kind.HOST
+        else:
+            pinned = False
+            memory_kind = None
+
         self.dtype = dtype
         self.ndim = ndim
         self.size = size
@@ -4832,15 +4929,10 @@ class array(Array[DType, NDim]):
         self.strides = strides
         self.ptr = ptr
         self.device = device
-        self.pinned = pinned if device.is_cpu else False
+        self.pinned = pinned
         self.is_contiguous = is_contiguous
         self.deleter = deleter
-        if device.is_cpu:
-            self._memory_kind = (
-                warp._src.context.MemoryKind.PINNED if self.pinned else warp._src.context.MemoryKind.HOST
-            )
-        else:
-            self._memory_kind = None
+        self._memory_kind = memory_kind
 
     def _init_new(self, dtype, shape, strides, device, pinned):
         try:
@@ -7330,12 +7422,14 @@ class Mesh:
         "points": _Var("points", array(dtype=vec3)),
         "velocities": _Var("velocities", array(dtype=vec3)),
         "indices": _Var("indices", array(dtype=int32)),
+        "triangle_neighbors": _Var("triangle_neighbors", array(dtype=int32)),
     }
 
     def __new__(cls, *args, **kwargs):
         instance = super().__new__(cls)
         instance.id = None
         instance._capture_retained_arrays = []
+        instance._triangle_neighbors = None
         return instance
 
     def __init__(
@@ -7347,6 +7441,7 @@ class Mesh:
         bvh_constructor: BvhConstructor | str | None = None,
         bvh_leaf_size: int | None = None,
         groups: array | None = None,
+        support_sign_normal_with_topology: builtins.bool = False,
     ):
         """Class representing a triangle mesh.
 
@@ -7358,7 +7453,13 @@ class Mesh:
         Args:
             points: Array of vertex positions of data type :class:`warp.vec3`.
             indices: Array of triangle indices of data type :class:`warp.int32`.
-              Should be a 1D array with shape ``(num_tris * 3)``.
+              Should be a 1D array with shape ``(num_tris * 3)``, otherwise a
+              :class:`RuntimeError` is raised. Each index must be
+              in ``[0, len(points))``. On the CPU, an out-of-range index raises a
+              :class:`RuntimeError`. On CUDA, indices are only checked when
+              ``warp.config.mode`` is ``"debug"`` and no graph capture is in
+              progress, in which case an out-of-range index raises a
+              :class:`RuntimeError` too.
             velocities: Optional array of vertex velocities of data type :class:`warp.vec3`.
             support_winding_number: If ``True``, the mesh will build additional
               data structures to support ``wp.mesh_query_point_sign_winding_number()`` queries.
@@ -7374,6 +7475,14 @@ class Mesh:
             groups: Optional array of triangle group indices of data type :class:`warp.int32`. Any ``int32`` value
               is a valid group index, negative values included.
               Should be a 1D array with shape ``(num_tris)``.
+            support_sign_normal_with_topology: Build triangle adjacency for
+              :func:`warp.geometry.mesh_query_point_sign_normal_with_topology`. Requires indexed,
+              consistently oriented, vertex- and edge-manifold triangles. Coincident
+              vertices with different indices are not welded. Adjacency uses three
+              ``int32`` values per triangle. After changing triangle indices, call
+              ``refit(rebuild_topology=True)`` to refresh adjacency.
+              Captured queries support CPU/CUDA graph replay and serialization with
+              :func:`warp.capture_save` and :func:`warp.capture_load`.
 
         Raises:
             NotImplementedError: If called during CPU graph capture, which cannot record the build. Build the mesh
@@ -7396,6 +7505,9 @@ class Mesh:
         if indices.ndim > 1:
             raise RuntimeError("Mesh indices should be a flattened 1d array of indices")
 
+        if indices.size % 3 != 0:
+            raise RuntimeError(f"Mesh indices length should be a multiple of 3, got {indices.size}")
+
         if groups is not None:
             if groups.dtype != int32 or not groups.is_contiguous:
                 raise RuntimeError("groups should be a contiguous array of type wp.int32")
@@ -7413,6 +7525,14 @@ class Mesh:
         """Whether the mesh was built with the data structures that
         :func:`warp.mesh_query_point_sign_winding_number` requires."""
         self.runtime = warp._src.context.runtime
+
+        self.support_sign_normal_with_topology = support_sign_normal_with_topology
+        """Whether the mesh was built with the triangle adjacency that
+        :func:`warp.geometry.mesh_query_point_sign_normal_with_topology` requires."""
+        self._triangle_neighbors = None
+        if support_sign_normal_with_topology:
+            # filled in once the indices have been checked with the creation of the native mesh
+            self._triangle_neighbors = warp.empty(indices.size, dtype=int32, device=self.device)
 
         if bvh_constructor is None:
             if self.device.is_cpu:
@@ -7438,6 +7558,11 @@ class Mesh:
             elif bvh_leaf_size < 1:
                 raise ValueError(f"bvh_leaf_size must be greater than or equal to 1, current value: {bvh_leaf_size}")
 
+        # one empty descriptor stands in for every optional array that is absent
+        empty_arg = array().__ctype__() if not velocities or self._triangle_neighbors is None else None
+        velocities_arg = velocities.__ctype__() if velocities else empty_arg
+        neighbors_arg = self._triangle_neighbors.__ctype__() if self._triangle_neighbors is not None else empty_arg
+
         if self.device.is_cpu:
             if bvh_constructor == BvhConstructor.LBVH:
                 log_warning(
@@ -7447,7 +7572,7 @@ class Mesh:
 
             self.id = self.runtime.core.wp_mesh_create_host(
                 points.__ctype__(),
-                velocities.__ctype__() if velocities else array().__ctype__(),
+                velocities_arg,
                 indices.__ctype__(),
                 len(points),
                 int(indices.size // 3),
@@ -7455,12 +7580,14 @@ class Mesh:
                 bvh_constructor,
                 ctypes.c_void_p(groups.ptr) if groups else ctypes.c_void_p(0),
                 bvh_leaf_size,
+                neighbors_arg,
             )
         else:
+            self._check_indices_device("create mesh")
             self.id = self.runtime.core.wp_mesh_create_device(
                 self.device.context,
                 points.__ctype__(),
-                velocities.__ctype__() if velocities else array().__ctype__(),
+                velocities_arg,
                 indices.__ctype__(),
                 len(points),
                 int(indices.size // 3),
@@ -7468,10 +7595,13 @@ class Mesh:
                 bvh_constructor,
                 ctypes.c_void_p(groups.ptr) if groups else ctypes.c_void_p(0),
                 bvh_leaf_size,
+                neighbors_arg,
             )
 
         if not self.id:
             raise RuntimeError(f"Failed to create mesh: {self.runtime.get_error_string()}")
+
+        self._refit_topology()
 
     def __del__(self):
         if not self.id:
@@ -7488,24 +7618,72 @@ class Mesh:
             # Suppress TypeError and AttributeError when callables become None during shutdown
             pass
 
-    def refit(self):
+    def _check_indices_device(self, action):
+        """Raise on an out-of-range index on CUDA when ``warp.config.mode`` is ``"debug"``.
+
+        Reading the result back synchronizes the stream, so skip the check
+        during graph capture.
+        """
+        if warp.config.mode == "debug" and not self.device.is_capturing:
+            if not self.runtime.core.wp_mesh_check_indices_device(
+                self.device.context, self.indices.__ctype__(), len(self._points)
+            ):
+                raise RuntimeError(f"Failed to {action}: {self.runtime.get_error_string()}")
+
+    def refit(self, *, rebuild_topology: builtins.bool = False):
         """Refit the BVH to the current vertex positions and triangle indices.
 
         Call after modifying vertex positions or triangle indices in place. The
-        number of vertices and triangles must stay fixed.
+        number of vertices and triangles must stay fixed, and each index must stay
+        in ``[0, len(points))``. A refit that fails on an index can leave the mesh
+        partly refit, so fix the indices and refit again before querying it.
+        Position-only updates preserve triangle adjacency. For meshes constructed with
+        ``support_sign_normal_with_topology=True``, pass ``rebuild_topology=True``
+        after changing triangle indices, including changes to face or corner order.
+
+        Args:
+            rebuild_topology: Rebuild stored triangle adjacency from the current
+                indices. Has no effect on meshes without topology support. BVH
+                bounds and any winding-number data are updated regardless.
 
         Note:
             Under a CPU graph capture the refit is recorded and re-run on replay against the
             current ``points``. Such a graph is replay-only and cannot be serialized
             with :func:`warp.capture_save`.
+
+            Rebuilding the adjacency allocates memory, so capturing
+            ``refit(rebuild_topology=True)`` on a CUDA device requires the
+            device's memory pool to be enabled, see
+            :func:`warp.set_mempool_enabled`.
+
+        Raises:
+            RuntimeError: On the CPU, if an index is out of range. Under a CPU
+                graph capture, :func:`warp.capture_launch` raises it instead. On
+                CUDA, indices are only checked when ``warp.config.mode`` is
+                ``"debug"`` and no graph capture is in progress.
         """
 
         if self.device.is_cpu:
-            self.runtime.core.wp_mesh_refit_host(self.id)
+            if not self.runtime.core.wp_mesh_refit_host(self.id):
+                raise RuntimeError(f"Failed to refit mesh: {self.runtime.get_error_string()}")
         else:
+            self._check_indices_device("refit mesh")
             if not self.runtime.core.wp_mesh_refit_device(self.id):
                 raise RuntimeError(f"Failed to refit mesh: {self.runtime.get_error_string()}")
             self.runtime.verify_cuda_device(self.device)
+        # The refit checks the indices, so rebuild the adjacency from them afterwards.
+        if rebuild_topology:
+            self._refit_topology()
+
+    def _refit_topology(self):
+        if self._triangle_neighbors is not None:
+            from warp._src.geometry.delaunay import tri_tri_adjacency  # noqa: PLC0415
+
+            neighbors = tri_tri_adjacency(
+                self.indices.reshape((-1, 3)), vertex_count=len(self.points), return_neighbor_edge_indices=False
+            )
+            # Keep the native descriptor and captured queries pointing at the same allocation.
+            warp.copy(self._triangle_neighbors, neighbors.flatten())
 
     def _retain_assigned_arrays(self, current, new):
         """Keep the arrays an assignment swaps alive while the native mesh can still read them.
@@ -7547,16 +7725,19 @@ class Mesh:
 
         This property is read-only, because the mesh keeps reading the array it was
         constructed with. Modify the array in place and call :meth:`refit` before
-        querying. The array's shape must remain unchanged. Construct a new mesh to
-        use a different index array.
+        querying. For meshes with topology support, use
+        ``refit(rebuild_topology=True)`` after index edits. The array's shape must
+        remain unchanged. Construct a new mesh to use a different index array.
         """
         return self._indices
 
     @indices.setter
     def indices(self, value):
+        # a mesh with topology support must rebuild its adjacency from the edited indices
+        refit = "refit(rebuild_topology=True)" if self._triangle_neighbors is not None else "refit()"
         raise AttributeError(
             "Mesh.indices is read-only because the mesh keeps reading the array it was constructed with. "
-            "Edit that array in place and call refit(), or construct a new Mesh."
+            f"Edit that array in place and call {refit}, or construct a new Mesh."
         )
 
     @property
@@ -7567,6 +7748,8 @@ class Mesh:
         but :meth:`refit` must be called manually after such modifications. Alternatively, assigning a new array
         to this property is also supported. The new array must have the same shape as the original, and once assigned,
         The :class:`Mesh` will automatically perform a refit operation based on the new vertex positions.
+        Assigning points preserves triangle adjacency. If triangle indices also changed,
+        call ``refit(rebuild_topology=True)`` on meshes with topology support before querying.
 
         Under a CPU graph capture, an assignment is recorded and applied on each replay, in capture order, followed by
         the refit. The property returns the new array immediately, but kernels see it only once the graph is
@@ -7590,10 +7773,13 @@ class Mesh:
 
         if self.device.is_cpu:
             self._retain_assigned_arrays(self._points, points_new)
-            self._points = points_new
-            self.runtime.core.wp_mesh_set_points_host(self.id, points_new.__ctype__())
+            succeeded = self.runtime.core.wp_mesh_set_points_host(self.id, points_new.__ctype__())
             self._release_unread_arrays()
+            if not succeeded:
+                raise RuntimeError(f"Failed to set mesh points: {self.runtime.get_error_string()}")
+            self._points = points_new
         else:
+            self._check_indices_device("set mesh points")
             if not self.runtime.core.wp_mesh_set_points_device(self.id, points_new.__ctype__()):
                 raise RuntimeError(f"Failed to set mesh points: {self.runtime.get_error_string()}")
             self._points = points_new

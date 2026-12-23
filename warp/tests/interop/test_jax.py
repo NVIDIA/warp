@@ -3,6 +3,8 @@
 
 import concurrent.futures
 import contextlib
+import ctypes
+import gc
 import io
 import os
 import socket
@@ -11,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+import weakref
 from functools import cache, partial
 from typing import Any
 from unittest import mock
@@ -1290,6 +1293,40 @@ def test_ffi_jax_callable_cache_stage_argnames(test, device):
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
+def test_ffi_jax_callable_clear_staged(test, device):
+    """Clearing a staged callable releases its staging buffers, and the next call captures again."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    values = np.arange(8, dtype=np.float32)
+
+    # the function runs only during capture, where it receives the staging buffers
+    staging_buffers = []
+
+    def double(a: wp.array[float], b: wp.array[float]):
+        staging_buffers.append(weakref.ref(a))
+        double_func(a, b)
+
+    for graph_mode in (wp.JaxCallableGraphMode.WARP_STAGED, wp.JaxCallableGraphMode.WARP_STAGED_EX):
+        with test.subTest(graph_mode=graph_mode):
+            staging_buffers.clear()
+            callback = wp.jax_callable(double, graph_mode=graph_mode)
+            run = jax.jit(lambda a, callback=callback: callback(a)[0])
+
+            # clear one callable, then all callables of one graph mode
+            for i, clear_args in enumerate(({"callable": callback}, {"graph_mode": graph_mode})):
+                a = jax.device_put(values + i, jax_device)
+                assert_np_equal(np.asarray(run(a)), 2.0 * (values + i))
+                test.assertEqual(len(staging_buffers), i + 1)
+
+                # another graph mode leaves this callable alone
+                wp.clear_jax_callable_graph_cache(graph_mode=wp.JaxCallableGraphMode.WARP)
+                test.assertIsNotNone(staging_buffers[i]())
+
+                wp.clear_jax_callable_graph_cache(**clear_args)
+                test.assertIsNone(staging_buffers[i]())
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
 def test_ffi_jax_callable_graph_cache(test, device):
     """Test FFI callable graph-cache limits."""
     jax = _import_jax()
@@ -1409,6 +1446,67 @@ def test_ffi_jax_callable_graph_replay_skips_module_load(test, device):
                         jax.block_until_ready(y)
 
                 assert_np_equal(np.asarray(y), 2.0 * np.arange(32, dtype=np.float32))
+
+
+# in its own module, so that reloading it does not affect other tests
+@wp.kernel(module="unique")
+def jax_graph_scale_kernel(a: wp.array[float], b: wp.array[float]):
+    i = wp.tid()
+    b[i] = 2.0 * a[i]
+
+
+def jax_graph_scale_func(a: wp.array[float], b: wp.array[float]):
+    wp.launch(jax_graph_scale_kernel, dim=a.shape, inputs=[a], outputs=[b])
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_graph_retains_modules(test, device):
+    """Test that graphs captured by JAX keep their Warp modules loaded across a module reload.
+
+    JAX replays the graphs it captured without calling back into Warp, so the module executables
+    those graphs launch from must stay loaded after the module is reloaded, including when JAX
+    captures the same call again.
+    """
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+
+    module = jax_graph_scale_kernel.module
+    num_calls = 8  # JAX only captures a graph when a function has enough operations
+    data = np.arange(32, dtype=np.float32)
+    expected = data * 2.0**num_calls
+
+    for jax_scale in (wp.jax_kernel(jax_graph_scale_kernel), wp.jax_callable(jax_graph_scale_func)):
+        with test.subTest(type(jax_scale).__name__):
+
+            @jax.jit
+            def run(x, jax_scale=jax_scale):
+                for _ in range(num_calls):
+                    (x,) = jax_scale(x)
+                return x
+
+            # JAX captures its graph after a warm-up run
+            inputs = [jax.device_put(data, jax_device)]
+            for _ in range(3):
+                assert_np_equal(np.asarray(run(inputs[0])), expected)
+
+            (module_exec,) = [e for (context, _), e in module.execs.items() if context == device.context]
+            module_exec_ref = weakref.ref(module_exec)
+            del module_exec
+
+            # the graph that JAX captured still launches kernels from the old module
+            module.unload()
+            gc.collect()
+            test.assertIsNotNone(module_exec_ref())
+
+            # a different input buffer makes JAX capture the calls again, now using the reloaded module
+            for _ in range(2):
+                inputs.append(jax.device_put(data, jax_device))
+                assert_np_equal(np.asarray(run(inputs[-1])), expected)
+
+            # capturing again must not release the old module, which the first graph still uses
+            gc.collect()
+            wp.synchronize_device(device)
+            test.assertIsNotNone(module_exec_ref())
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
@@ -1827,6 +1925,37 @@ def test_ffi_jax_callable_shard_map_graph_modes(test, device):
             for scale in (1.0, 3.0):
                 y = double(scale * x)
                 assert_np_equal(np.asarray(y), 2.0 * scale * np.asarray(x))
+
+
+@unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+def test_ffi_jax_callable_graph_shapes(test, device):
+    """Run one traced call with several buffer shapes by batching a function that is already traced."""
+    jax = _import_jax()
+    jax_device = wp.device_to_jax(device)
+    values = np.arange(8, dtype=np.float32) + 1.0
+    small_batch = np.stack([values, values + 10.0, values + 20.0])
+    large_batch = np.stack([values + i for i in range(5)])
+
+    for graph_mode in wp.JaxCallableGraphMode:
+        with test.subTest(graph_mode=graph_mode):
+            callback = wp.jax_callable(double_func, graph_mode=graph_mode)
+            double = jax.jit(lambda a, callback=callback: callback(a)[0])
+            batched_double = jax.vmap(double)
+
+            # each shape is run twice to also replay its graph
+            for _ in range(2):
+                for batch in (small_batch, large_batch):
+                    a = jax.device_put(values, jax_device)
+                    assert_np_equal(np.asarray(double(a)), 2.0 * values)
+                    a = jax.device_put(batch, jax_device)
+                    assert_np_equal(np.asarray(batched_double(a)), 2.0 * batch)
+
+            # batch layouts that reach the function as the same array share a graph
+            nested_double = jax.vmap(batched_double)
+            for layout in ((2, 3), (3, 2)):
+                batch = np.stack([values + i for i in range(6)]).reshape(*layout, -1)
+                a = jax.device_put(batch, jax_device)
+                assert_np_equal(np.asarray(nested_double(a)), 2.0 * batch)
 
 
 @unittest.skipUnless(_jax_version() >= (0, 5, 0), "Jax version too old")
@@ -2767,6 +2896,14 @@ def test_bf16_interop_jax(test, device):
 
 
 class TestJax(unittest.TestCase):
+    def setUp(self):
+        # tests that wrap the same function get the same callable, so each one starts with empty graph caches
+        wp.clear_jax_callable_graph_cache()
+
+    def tearDown(self):
+        # release the graphs that the test captured
+        wp.clear_jax_callable_graph_cache()
+
     def _get_jax_cpu_device(self):
         jax = _import_jax()
         try:
@@ -2896,6 +3033,66 @@ class TestJax(unittest.TestCase):
         )
 
         self.assertIs(jax_func.graph_mode, wp.JaxCallableGraphMode.WARP)
+
+    @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
+    def test_ffi_scalar_output(self):
+        """Test that declaring a scalar output raises, since only inputs can be scalars."""
+        # the scalar argument ``s`` becomes the first output
+        with self.assertRaisesRegex(TypeError, "All output arguments must be arrays"):
+            wp.jax_kernel(scale_kernel, num_outputs=2)
+
+        with self.assertRaisesRegex(TypeError, "All output arguments must be arrays"):
+            wp.jax_callable(scale_func, num_outputs=3)
+
+    def test_xla_ffi_hash_buffers(self):
+        """Test hashing the array buffers of an XLA FFI call by shape and by data pointer."""
+        from warp._src.jax.xla_ffi import XLA_FFI_Buffer, XLA_FFI_CallFrame  # noqa: PLC0415
+
+        wp.init()
+        runtime = wp._src.context.runtime
+
+        def hash_buffers(shapes, ndims, pointers):
+            dims = [(ctypes.c_int64 * len(shape))(*shape) for shape in shapes]
+            buffers = [
+                ctypes.pointer(XLA_FFI_Buffer(data=pointer, rank=len(shape), dims=d))
+                for shape, pointer, d in zip(shapes, pointers, dims, strict=True)
+            ]
+
+            # the first buffer is the input of the call, the others are its outputs
+            call_frame = XLA_FFI_CallFrame()
+            call_frame.args.size = 1
+            call_frame.args.args = (ctypes.POINTER(XLA_FFI_Buffer) * 1)(*buffers[:1])
+            call_frame.rets.size = len(buffers) - 1
+            call_frame.rets.rets = (ctypes.POINTER(XLA_FFI_Buffer) * (len(buffers) - 1))(*buffers[1:])
+
+            buffer_ndims = (ctypes.c_int * len(buffers))(*ndims)
+            shape_hash = ctypes.c_uint64()
+            buffer_hash = ctypes.c_uint64()
+            runtime.core.wp_xla_ffi_hash_buffers(ctypes.addressof(call_frame), buffer_ndims, shape_hash, buffer_hash)
+            return shape_hash.value, buffer_hash.value
+
+        rows = hash_buffers([(48,), (8,)], [1, 1], [0x1000, 0x2000])
+
+        # batch dimensions are rolled into the first array dimension
+        for batch_shape in ((6, 8), (2, 3, 8), (3, 2, 8)):
+            self.assertEqual(hash_buffers([batch_shape, (8,)], [1, 1], [0x1000, 0x2000]), rows)
+
+        # another shape with the same number of elements
+        other_shape = hash_buffers([(8,), (48,)], [1, 1], [0x1000, 0x2000])
+        self.assertNotEqual(other_shape[0], rows[0])
+        self.assertNotEqual(other_shape[1], rows[1])
+        self.assertNotEqual(hash_buffers([(4, 6)], [2], [0x1000])[0], hash_buffers([(6, 4)], [2], [0x1000])[0])
+
+        # another data pointer
+        other_pointer = hash_buffers([(48,), (8,)], [1, 1], [0x1000, 0x3000])
+        self.assertEqual(other_pointer[0], rows[0])
+        self.assertNotEqual(other_pointer[1], rows[1])
+
+        # buffers with a negative number of dimensions are skipped
+        self.assertEqual(
+            hash_buffers([(48,), (7,)], [1, -1], [0x1000, 0x2000]),
+            hash_buffers([(48,), (9, 9)], [1, -1], [0x1000, 0x3000]),
+        )
 
     @unittest.skipUnless(_jax_version() >= (0, 5, 0), "JAX version too old")
     def test_ffi_jax_module_load_failure(self):
@@ -3385,8 +3582,11 @@ else:
 
     if jax_cuda_candidate_devices and jax.__version_info__ >= (0, 5, 0):
         cuda_only_jax_tests = (
+            test_ffi_jax_callable_clear_staged,
             test_ffi_jax_callable_graph_cache,
             test_ffi_jax_callable_graph_replay_skips_module_load,
+            test_ffi_jax_callable_graph_shapes,
+            test_ffi_jax_graph_retains_modules,
             test_ffi_jax_callable_staged_allocation_types,
             test_ffi_jax_callable_staged_ex_without_inputs,
             test_ffi_jax_cuda_requires_cuda_support,
