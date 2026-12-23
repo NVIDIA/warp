@@ -1385,6 +1385,32 @@ def func_match_args(func, arg_types, kwarg_types, allow_erasure=False):
     return _match_bound_arg_types(func, tuple(bound_arg_types.arguments.values()), allow_erasure)
 
 
+def _tile_shapes_match(param_type, arg_type):
+    """Return whether two matched types have identical concrete tile shapes."""
+    if is_tile(param_type) and is_tile(arg_type):
+        if isinstance(param_type.shape, (list, tuple)) and isinstance(arg_type.shape, (list, tuple)):
+            return tuple(param_type.shape) == tuple(arg_type.shape)
+        return True
+
+    if is_tuple(param_type):
+        param_types = param_type.types
+    elif isinstance(param_type, Sequence):
+        param_types = param_type
+    else:
+        return True
+
+    if is_tuple(arg_type):
+        arg_types = arg_type.types
+    elif isinstance(arg_type, Sequence):
+        arg_types = arg_type
+    else:
+        return True
+
+    return len(param_types) == len(arg_types) and all(
+        _tile_shapes_match(p, a) for p, a in zip(param_types, arg_types, strict=True)
+    )
+
+
 def _match_bound_arg_types(func, bound_arg_types, allow_erasure):
     # Check the given argument types against the ones defined on the function.
     for bound_arg_type, func_arg_type in zip(bound_arg_types, func.input_types.values(), strict=True):
@@ -1427,6 +1453,12 @@ def _match_bound_arg_types(func, bound_arg_types, allow_erasure):
             # (allow_erasure) so exact overloads always win over parent-typed ones.
             if allow_erasure and type_erased_parent(bound_arg_type_stripped) is param_type:
                 continue
+            return False
+
+        # An instantiation of a generic function was specialized for its tile
+        # argument shapes (and inferred return/local types from them), so do not
+        # reuse it for a tile with a different shape.
+        if func.generic_parent is not None and not _tile_shapes_match(param_type, bound_arg_type_stripped):
             return False
 
     return True
