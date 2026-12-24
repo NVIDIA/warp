@@ -23,17 +23,17 @@ template <typename T> void dyn_len_sum(const T* val, T* sum, int value_size)
     }
 }
 
-template <int N, typename T> void fixed_len_inner(const T* a, const T* b, T* dot, int value_size)
+template <int N, typename T> void fixed_len_inner(const T* a, const T* b, double* dot, int value_size)
 {
     for (int i = 0; i < N; ++i, ++a, ++b) {
-        *dot += *a * *b;
+        *dot += static_cast<double>(*a) * *b;
     }
 }
 
-template <typename T> void dyn_len_inner(const T* a, const T* b, T* dot, int value_size)
+template <typename T> void dyn_len_inner(const T* a, const T* b, double* dot, int value_size)
 {
     for (int i = 0; i < value_size; ++i, ++a, ++b) {
-        *dot += *a * *b;
+        *dot += static_cast<double>(*a) * *b;
     }
 }
 
@@ -102,7 +102,7 @@ void array_inner_host(
     const int stride_a = byte_stride_a / sizeof(T);
     const int stride_b = byte_stride_b / sizeof(T);
 
-    void (*inner_func)(const T*, const T*, T*, int);
+    void (*inner_func)(const T*, const T*, double*, int);
     switch (type_length) {
     case 1:
         inner_func = fixed_len_inner<1, T>;
@@ -120,10 +120,12 @@ void array_inner_host(
         inner_func = dyn_len_inner<T>;
     }
 
-    *ptr_out = 0.0f;
+    // A float running sum drops products smaller than half its rounding step.
+    double dot = 0.0;
     for (int i = 0; i < count; ++i) {
-        inner_func(ptr_a + i * stride_a, ptr_b + i * stride_b, ptr_out, type_length);
+        inner_func(ptr_a + i * stride_a, ptr_b + i * stride_b, &dot, type_length);
     }
+    *ptr_out = static_cast<T>(dot);
 }
 
 template <typename T> void array_sum_host(const T* ptr_a, T* ptr_out, int count, int byte_stride, int type_length)

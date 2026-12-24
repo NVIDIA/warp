@@ -81,6 +81,14 @@ def make_test_array_inner(dtype):
     return test_array_inner
 
 
+def test_array_inner_small_contributions(test, device):
+    """Check that small products are not rounded away once the running sum is large."""
+    n = 1 << 20
+    a = wp.full(n, wp.vec2(1.0, 0.125), device=device)
+
+    np.testing.assert_allclose(array_inner(a, a), n * (1.0 + 0.125**2), rtol=1e-6)
+
+
 def make_test_array_inner_axis(dtype):
     I = 5
     J = 10
@@ -260,6 +268,12 @@ add_function_test(TestArrayReduce, "test_array_inner_double", make_test_array_in
 add_function_test(TestArrayReduce, "test_array_inner_vec3", make_test_array_inner(wp.vec3), devices=devices)
 add_function_test(
     TestArrayReduce, "test_array_inner_axis_float", make_test_array_inner_axis(wp.float32), devices=devices
+)
+add_function_test(
+    TestArrayReduce,
+    "test_array_inner_small_contributions",
+    test_array_inner_small_contributions,
+    devices=devices,
 )
 add_function_test(TestArrayReduce, "test_array_inner_empty", test_array_inner_empty, devices=devices)
 add_function_test(TestArrayReduce, "test_array_sum_stride_range", test_array_sum_stride_range, devices=devices)
