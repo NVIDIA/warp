@@ -5576,6 +5576,7 @@ class Module:
         output_arch: int | None = None,
         use_ptx: bool | None = None,
         options: dict | None = None,
+        codegen_only: bool = False,
     ) -> bool:
         """Compile this module for a specific device.
 
@@ -5591,10 +5592,14 @@ class Module:
                 auto-determined from the device and architecture.
             options: Resolved module options dict. If ``None``, resolved from
                 current config.
+            codegen_only: If ``True``, emit only the generated source (``.cpp``
+                or ``.cu``) and metadata (``.meta``) files without invoking the
+                native compiler to produce object, PTX, or CUBIN binaries.
 
         Returns:
-            ``True`` if compilation was performed, ``False`` if a cached
-            binary already exists and compilation was skipped.
+            ``True`` if compilation (or code generation when ``codegen_only`` is
+            ``True``) was performed, ``False`` if cached outputs already exist
+            and the step was skipped.
         """
         if options is None:
             options = self.resolve_options(warp.config)
@@ -5645,9 +5650,11 @@ class Module:
         # module-level default in ``self.options["block_dim"]``.
         active_block_dim = options["block_dim"]
 
-        # Resolve the arch suffix once for both the output filename and the build call
-        if not is_cpu:
+        if not is_cpu or output_dir is None:
             init()
+
+        # Resolve the arch suffix once for both the output filename and the build call
+        if not is_cpu and not codegen_only:
             arch_suffix = _validate_cuda_arch_suffix(
                 output_arch,
                 device_arch=device.arch if device else output_arch,
@@ -5657,13 +5664,15 @@ class Module:
         else:
             arch_suffix = ""
 
-        if output_name is None:
+        # Resolve output directory early so we can check for cached outputs
+        module_name_short = self.get_module_identifier(block_dim=active_block_dim)
+
+        if codegen_only:
+            output_name = f"{module_name_short}.{'cpp' if is_cpu else 'cu'}"
+        elif output_name is None:
             output_name = self._get_compile_output_name(
                 device, output_arch, arch_suffix, use_ptx, block_dim=active_block_dim
             )
-
-        # Resolve output directory early so we can check for cached binaries
-        module_name_short = self.get_module_identifier(block_dim=active_block_dim)
 
         if output_dir is None:
             output_dir = os.path.join(warp.config.kernel_cache_dir, f"{module_name_short}")
@@ -5703,6 +5712,40 @@ class Module:
         # dir may exist from previous attempts / runs / archs
         Path(build_dir).mkdir(parents=True, exist_ok=True)
 
+        # Keep the documented architecture-neutral source filename used by AOT
+        # workflows. APIC reads this file only when source fallback is requested.
+        source_code_path = os.path.join(build_dir, f"{module_name_short}.{source_code_ext}")
+        try:
+            with open(source_code_path, "w", encoding="utf-8") as source_file:
+                source_file.write(source_str)
+        except FileNotFoundError as e:
+            # Same reasoning as the native build below: record whichever error the caller
+            # sees, so a module that could not write its source replays that on later launches.
+            try:
+                _check_and_raise_long_path_error(e)
+            except Exception as reported:
+                self._record_build_failure(device, is_cpu, active_block_dim, reported)
+                raise
+
+        if codegen_only:
+            output_meta_path = os.path.join(build_dir, self._get_meta_name(block_dim=active_block_dim))
+            self._write_meta(output_meta_path, meta)
+            warp._src.build.safe_rename(build_dir, output_dir)
+            if os.path.exists(output_dir):
+                replace = self.options["strip_hash"] or not warp.config.cache_kernels
+                for src, dst in (
+                    (output_meta_path, meta_path),
+                    (source_code_path, os.path.join(output_dir, output_name)),
+                ):
+                    if not os.path.exists(dst) or replace:
+                        try:
+                            os.replace(src, dst)
+                        except OSError:
+                            # another process likely updated the module dir first
+                            pass
+                shutil.rmtree(build_dir, ignore_errors=True)
+            return True
+
         mode = options["mode"]
         opt = options["optimization_level"]
         if opt is None:
@@ -5724,21 +5767,6 @@ class Module:
                 "unsafe; using optimization level 1 instead.",
                 once=True,
             )
-
-        # Keep the documented architecture-neutral source filename used by AOT
-        # workflows. APIC reads this file only when source fallback is requested.
-        source_code_path = os.path.join(build_dir, f"{module_name_short}.{source_code_ext}")
-        try:
-            with open(source_code_path, "w", encoding="utf-8") as source_file:
-                source_file.write(source_str)
-        except FileNotFoundError as e:
-            # Same reasoning as the native build below: record whichever error the caller
-            # sees, so a module that could not write its source replays that on later launches.
-            try:
-                _check_and_raise_long_path_error(e)
-            except Exception as reported:
-                self._record_build_failure(device, is_cpu, active_block_dim, reported)
-                raise
 
         output_path = os.path.join(build_dir, output_name)
 
@@ -13976,13 +14004,17 @@ def _get_module_artifact_path(
     output_arch: int | None,
     module_dir: str | os.PathLike | None,
     use_ptx: bool | None,
+    codegen_only: bool = False,
 ) -> Path:
     active_block_dim = module.options["block_dim"]
 
     if output_arch is None:
         output_arch = module._get_compile_arch(device)
 
-    if output_arch is None:
+    if codegen_only:
+        ext = "cpp" if output_arch is None else "cu"
+        output_name = f"{module.get_module_identifier(block_dim=active_block_dim)}.{ext}"
+    elif output_arch is None:
         output_name = module._get_compile_output_name(device, None, use_ptx=use_ptx, block_dim=active_block_dim)
     else:
         arch_suffix = _validate_cuda_arch_suffix(
@@ -14014,6 +14046,7 @@ def compile_aot_module(
     module_dir: str | os.PathLike | None = None,
     use_ptx: bool | None = None,
     strip_hash: bool | None = None,
+    codegen_only: bool = False,
 ) -> list[Path]:
     """Compile a module (ahead of time) for a given device.
 
@@ -14026,8 +14059,9 @@ def compile_aot_module(
         module_dir: The directory to save the source, meta, and compiled files to.
           If not specified, the module will be compiled to the default cache directory.
         use_ptx: Whether to compile the module to PTX. This setting is only used
-          when compiling modules for the GPU. If ``None``, Warp will decide an
-          appropriate setting based on the runtime environment.
+          when compiling modules for the GPU and is ignored when ``codegen_only``
+          is ``True``. If ``None``, Warp will decide an appropriate setting based
+          on the runtime environment.
         strip_hash: Whether to strip the hash from the module and kernel names.
           Setting this value to ``True`` or ``False`` will update the module's
           ``"strip_hash"`` option. If left at ``None``, the current value will
@@ -14037,13 +14071,19 @@ def compile_aot_module(
           kernels. Generic kernels compile to multiple overloads, and the
           per-overload hash is required to distinguish them. Stripping the hash
           in this case will cause the module to fail to compile.
+        codegen_only: Whether to emit only the generated C++/CUDA source
+          (``.cpp`` or ``.cu``) and metadata (``.meta``) files without invoking
+          the native compiler to produce object, PTX, or CUBIN binaries. Useful
+          when an external build system compiles the generated source directly.
 
     Raises:
         TypeError: If the module argument is not a Module, a types.ModuleType, or a string.
 
     Returns:
-        The paths to the compiled artifacts, in target order. The exact artifact paths and their
-        ordering are experimental and may change without deprecation in future releases.
+        The paths to the generated artifacts, in target order (compiled binaries, or
+        source files when ``codegen_only`` is ``True``). The exact artifact paths and
+        their ordering are experimental and may change without deprecation in future
+        releases.
     """
 
     if is_cuda_driver_initialized():
@@ -14116,7 +14156,7 @@ def compile_aot_module(
     elif device is not None:
         aot_targets_cpu = get_device(device).is_cpu
 
-    if aot_targets_cpu and _uses_march_native(resolved_cpu_flags):
+    if not codegen_only and aot_targets_cpu and _uses_march_native(resolved_cpu_flags):
         log_warning(
             "compile_aot_module: CPU module is being compiled with -march=native. "
             "The result requires this CPU's instruction set extensions "
@@ -14138,16 +14178,22 @@ def compile_aot_module(
     artifact_paths = []
 
     for d in devices:
-        module_object._compile(d, module_dir, use_ptx=use_ptx)
-        artifact_paths.append(_get_module_artifact_path(module_object, d, None, module_dir, use_ptx))
+        module_object._compile(d, module_dir, use_ptx=use_ptx, codegen_only=codegen_only)
+        artifact_paths.append(
+            _get_module_artifact_path(module_object, d, None, module_dir, use_ptx, codegen_only=codegen_only)
+        )
 
     if arch:
         if isinstance(arch, str) or not hasattr(arch, "__iter__"):
             arch = [arch]
 
         for arch_value in arch:
-            module_object._compile(None, module_dir, output_arch=arch_value, use_ptx=use_ptx)
-            artifact_paths.append(_get_module_artifact_path(module_object, None, arch_value, module_dir, use_ptx))
+            module_object._compile(None, module_dir, output_arch=arch_value, use_ptx=use_ptx, codegen_only=codegen_only)
+            artifact_paths.append(
+                _get_module_artifact_path(
+                    module_object, None, arch_value, module_dir, use_ptx, codegen_only=codegen_only
+                )
+            )
 
     if is_cuda_available():
         # restore original context to avoid side effects
