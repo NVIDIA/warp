@@ -17,6 +17,7 @@ import unittest
 import numpy as np
 
 import warp as wp
+import warp.geometry
 from warp.tests.unittest_utils import (
     add_function_test,
     get_test_devices_with_cuda_graph_module_load,
@@ -26,6 +27,7 @@ from warp.tests.unittest_utils import (
 
 # On-disk record used to construct malformed relocations for loader validation.
 _WRP_HANDLE_LOCATION = struct.Struct("<IQQQ")  # region ID, byte offset, byte stride, element count
+_WRP_MESH_RECORD = struct.Struct("<iiBBHIIIQII")
 
 
 def create_unit_cube_mesh(device):
@@ -111,6 +113,36 @@ def create_tetrahedron_mesh(device):
 # ---------------------------------------------------------------------------
 # Kernels
 # ---------------------------------------------------------------------------
+
+
+@wp.kernel
+def mesh_topology_query_kernel(mesh_id: wp.handle, points: wp.array[wp.vec3], results: wp.array2d[float]):
+    tid = wp.tid()
+    query = wp.geometry.mesh_query_point_sign_normal_with_topology(mesh_id, points[tid], 10.0)
+    results[tid, 0] = float(query.result)
+    results[tid, 1] = query.sign
+    if query.result:
+        closest = wp.mesh_eval_position(mesh_id, query.face, query.u, query.v)
+        for axis in range(3):
+            results[tid, axis + 2] = closest[axis]
+
+
+@wp.kernel
+def mesh_read_adjacency_kernel(
+    mesh_id: wp.handle, indices: wp.array[int], saved_indices: wp.array[int], saved_neighbors: wp.array[int]
+):
+    tid = wp.tid()
+    mesh = wp.mesh_get(mesh_id)
+    # ``indices`` starts with the mesh's own index array and continues past it.
+    saved_indices[tid] = indices[tid]
+    if tid < mesh.triangle_neighbors.shape[0]:
+        saved_neighbors[tid] = mesh.triangle_neighbors[tid]
+
+
+@wp.kernel
+def copy_points_kernel(points: wp.array[wp.vec3], saved_points: wp.array[wp.vec3]):
+    tid = wp.tid()
+    saved_points[tid] = points[tid]
 
 
 @wp.kernel
@@ -278,10 +310,145 @@ def replay_in_new_process(test, device, graph_path, name, shape):
     result_path = graph_path + "_result.npy"
     shape_arg = ",".join(str(dim) for dim in shape)
     result = run_python_subprocess(
-        _REPLAY_SCRIPT, graph_path, str(device), name, shape_arg, result_path, hide_gpu=device.is_cpu
+        _REPLAY_SCRIPT, graph_path, str(device), name, shape_arg, result_path, hide_gpu=device.is_cpu, timeout=60
     )
     test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     return np.load(result_path)
+
+
+def test_apic_mesh_topology_query(test, device):
+    """Restore adjacency and face, edge, and vertex signs without the original mesh."""
+    mesh = wp.Mesh(
+        wp.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=wp.vec3, device=device),
+        wp.array([0, 2, 1, 0, 3, 2, 0, 1, 3, 1, 2, 3], dtype=int, device=device),
+        support_sign_normal_with_topology=True,
+    )
+    positions = wp.array(
+        [[0.1, 0.2, 0.3], [-0.2, 0.2, 0.2], [-0.2, -0.2, 0.2], [-0.2, -0.2, -0.2], [1.15, 1.2, 2.1]],
+        dtype=wp.vec3,
+        device=device,
+    )
+    results = wp.zeros((len(positions), 5), device=device)
+    wp.launch(mesh_topology_query_kernel, len(positions), inputs=[mesh.id, positions, results], device=device)
+    expected = results.numpy().copy()
+    np.testing.assert_array_equal(expected[:, 0], 1)
+    np.testing.assert_array_equal(expected[:, 1], [-1, 1, 1, 1, 1])
+    np.testing.assert_allclose(expected[1:4, 2:], [[0, 0.2, 0.2], [0, 0, 0.2], [0, 0, 0]], atol=1e-7)
+
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(mesh_topology_query_kernel, len(positions), inputs=[mesh.id, positions, results], device=device)
+    results.zero_()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "topology")
+        wp.capture_save(capture.graph, path, inputs={"positions": positions}, outputs={"results": results})
+        actual = replay_in_new_process(test, device, path, "results", expected.shape)
+        np.testing.assert_allclose(actual, expected, atol=1e-6)
+
+
+def test_apic_mesh_topology_resave(test, device):
+    """Save adjacency that matches the indices written by each save of one graph."""
+    # The mesh uses the first twelve entries of an array that a kernel reads in full.
+    all_indices = wp.array([0, 2, 1, 0, 3, 2, 0, 1, 3, 1, 2, 3, 70, 80, 90, 100], dtype=int, device=device)
+    mesh = wp.Mesh(
+        wp.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=wp.vec3, device=device),
+        all_indices[:12],
+        support_sign_normal_with_topology=True,
+    )
+    indices = wp.zeros(len(all_indices), dtype=int, device=device)
+    neighbors = wp.zeros(len(mesh.indices), dtype=int, device=device)
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(
+            mesh_read_adjacency_kernel,
+            len(all_indices),
+            inputs=[mesh.id, all_indices, indices, neighbors],
+            device=device,
+        )
+    wp.capture_launch(capture.graph)
+    first_neighbors = neighbors.numpy().copy()
+    outputs = {"indices": indices, "neighbors": neighbors}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "resave")
+        wp.capture_save(capture.graph, path, outputs=outputs)
+        # Swap two faces in place: the same surface with different indices and adjacency.
+        mesh.indices.assign(mesh.indices.numpy().reshape(-1, 3)[[1, 0, 2, 3]].flatten())
+        mesh.refit(rebuild_topology=True)
+        wp.capture_launch(capture.graph)
+        expected_indices = indices.numpy().copy()
+        expected_neighbors = neighbors.numpy().copy()
+        test.assertFalse(np.array_equal(expected_neighbors, first_neighbors))
+        wp.capture_save(capture.graph, path, outputs=outputs)
+        loaded = wp.capture_load(path, device=device)
+        wp.capture_launch(loaded)
+        loaded.get_param("indices", indices)
+        loaded.get_param("neighbors", neighbors)
+    np.testing.assert_array_equal(indices.numpy(), expected_indices)
+    np.testing.assert_array_equal(neighbors.numpy(), expected_neighbors)
+
+
+def test_apic_mesh_topology_resave_positions(test, device):
+    """Save the current positions with the current indices of a mesh when its graph is saved again."""
+    points = wp.array([[0, 0, -2], [1, 0, -2], [0, 1, -2]], dtype=wp.vec3, device=device)
+    indices = wp.array([0, 1, 2], dtype=int, device=device)
+    # The graph reads the mesh only through its handle.
+    mesh = wp.Mesh(points, indices, support_sign_normal_with_topology=True)
+    positions = wp.array([[0.25, 0.25, 0.0]], dtype=wp.vec3, device=device)
+    results = wp.zeros((1, 5), device=device)
+    wp.load_module(device=device)
+    with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+        wp.launch(mesh_topology_query_kernel, 1, inputs=[mesh.id, positions, results], device=device)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "resave_positions")
+        wp.capture_save(capture.graph, path, outputs={"results": results})
+        # Move the triangle to the other side of the query point and reverse its winding, in place.
+        points.assign([[0, 0, 2], [1, 0, 2], [0, 1, 2]])
+        indices.assign([0, 2, 1])
+        mesh.refit(rebuild_topology=True)
+        wp.capture_launch(capture.graph)
+        expected = results.numpy().copy()
+        np.testing.assert_array_equal(expected, [[1, 1, 0.25, 0.25, 2]])
+        wp.capture_save(capture.graph, path, outputs={"results": results})
+        loaded = wp.capture_load(path, device=device)
+        results.zero_()
+        wp.capture_launch(loaded)
+        loaded.get_param("results", results)
+    np.testing.assert_array_equal(results.numpy(), expected)
+
+
+def test_apic_mesh_topology_resave_replaced_points(test, device):
+    """Save the points assigned to a mesh since the last save beside the array that a kernel still reads."""
+    for extra_points in ([], [[7, 7, 7], [8, 8, 8]]):
+        with test.subTest(extra_points=len(extra_points)):
+            # The mesh starts on the first three entries of an array that a kernel reads in full.
+            all_points = wp.array([[0, 0, -2], [1, 0, -2], [0, 1, -2], *extra_points], dtype=wp.vec3, device=device)
+            indices = wp.array([0, 1, 2], dtype=int, device=device)
+            mesh = wp.Mesh(all_points[:3], indices, support_sign_normal_with_topology=True)
+            positions = wp.array([[0.25, 0.25, 0.0]], dtype=wp.vec3, device=device)
+            results = wp.zeros((1, 5), device=device)
+            saved_points = wp.zeros(len(all_points), dtype=wp.vec3, device=device)
+            wp.load_module(device=device)
+            with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
+                wp.launch(mesh_topology_query_kernel, 1, inputs=[mesh.id, positions, results], device=device)
+                wp.launch(copy_points_kernel, len(all_points), inputs=[all_points, saved_points], device=device)
+            outputs = {"results": results, "saved_points": saved_points}
+            with tempfile.TemporaryDirectory() as tmpdir:
+                path = os.path.join(tmpdir, "resave_replaced_points")
+                wp.capture_save(capture.graph, path, outputs=outputs)
+                # Give the mesh a new array, on the other side of the query point.
+                mesh.points = wp.array([[0, 0, 2], [1, 0, 2], [0, 1, 2]], dtype=wp.vec3, device=device)
+                mesh.refit()
+                wp.capture_launch(capture.graph)
+                expected = results.numpy().copy()
+                np.testing.assert_array_equal(expected, [[1, -1, 0.25, 0.25, 2]])
+                wp.capture_save(capture.graph, path, outputs=outputs)
+                loaded = wp.capture_load(path, device=device)
+                results.zero_()
+                saved_points.zero_()
+                wp.capture_launch(loaded)
+                loaded.get_param("results", results)
+                loaded.get_param("saved_points", saved_points)
+            np.testing.assert_array_equal(results.numpy(), expected)
+            np.testing.assert_array_equal(saved_points.numpy(), all_points.numpy())
 
 
 def test_apic_mesh_query_point(test, device):
@@ -829,6 +996,35 @@ def test_capture_save_unsupported_handle_message_and_publication(test, device):
 
 
 class TestApicMesh(unittest.TestCase):
+    def test_mesh_adjacency_region_validation(self):
+        """Reject missing or undersized adjacency before creating a loaded mesh."""
+        from warp.tests.test_apic import _read_apic_section, _replace_apic_section  # noqa: PLC0415
+
+        mesh = wp.Mesh(
+            wp.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=wp.vec3, device="cpu"),
+            wp.array([0, 1, 2], dtype=int, device="cpu"),
+            support_sign_normal_with_topology=True,
+        )
+        positions = wp.array([[0, 0, 1]], dtype=wp.vec3, device="cpu")
+        results = wp.zeros((1, 5), device="cpu")
+        small = wp.zeros(1, dtype=int, device="cpu")
+        wp.load_module(device="cpu")
+        with wp.ScopedCapture(device="cpu", apic=True, force_module_load=False) as capture:
+            wp.launch(mesh_topology_query_kernel, 1, inputs=[mesh.id, positions, results], device="cpu")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "invalid_adjacency.wrp")
+            wp.capture_save(capture.graph, path, outputs={"small": small})
+            metadata = _read_apic_section(path, 1)
+            # One binding precedes the only mesh record; there are no handle arrays.
+            mesh_offset = len(metadata) - _WRP_MESH_RECORD.size
+            small_region = struct.unpack_from("<I", metadata, mesh_offset - 4)[0]
+            for region in (0xFFFFFFFE, small_region):
+                with self.subTest(region=region):
+                    struct.pack_into("<I", metadata, mesh_offset + 32, region)
+                    _replace_apic_section(path, 1, metadata)
+                    with self.assertRaisesRegex(RuntimeError, "mesh triangle adjacency region.*missing, undersized"):
+                        wp.capture_load(path, device="cpu")
+
     def test_save_numpy_handle_alias_preserves_integers(self):
         """Only slots exposed as handles may change when overlapping views are restored."""
         mesh = create_unit_cube_mesh("cpu")
@@ -986,6 +1182,20 @@ class TestApicMesh(unittest.TestCase):
 # Register the replay tests on CPU and CUDA devices.
 devices = get_test_devices_with_cuda_graph_module_load()
 
+add_function_test(TestApicMesh, "test_apic_mesh_topology_query", test_apic_mesh_topology_query, devices=devices)
+add_function_test(TestApicMesh, "test_apic_mesh_topology_resave", test_apic_mesh_topology_resave, devices=devices)
+add_function_test(
+    TestApicMesh,
+    "test_apic_mesh_topology_resave_positions",
+    test_apic_mesh_topology_resave_positions,
+    devices=devices,
+)
+add_function_test(
+    TestApicMesh,
+    "test_apic_mesh_topology_resave_replaced_points",
+    test_apic_mesh_topology_resave_replaced_points,
+    devices=devices,
+)
 add_function_test(TestApicMesh, "test_apic_mesh_query_point", test_apic_mesh_query_point, devices=devices)
 add_function_test(TestApicMesh, "test_apic_mesh_query_ray", test_apic_mesh_query_ray, devices=devices)
 add_function_test(TestApicMesh, "test_apic_mesh_eval_position", test_apic_mesh_eval_position, devices=devices)

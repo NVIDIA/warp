@@ -18,6 +18,7 @@ struct Mesh {
     array_t<vec3> velocities;
 
     array_t<int> indices;
+    array_t<int> triangle_neighbors;
 
     vec3* lowers;
     vec3* uppers;
@@ -591,6 +592,138 @@ mesh_query_furthest_point_no_sign(uint64_t id, const vec3& point, float min_dist
         u = 1.0f - max_v - max_w;
         v = max_v;
         face = max_face;
+
+        return true;
+    } else {
+        return false;
+    }
+}
+
+template <typename PseudonormalSign>
+CUDA_CALLABLE inline bool mesh_query_point_sign_normal_with_topology(
+    uint64_t id,
+    const vec3& point,
+    float max_dist,
+    float& inside,
+    int& face,
+    float& u,
+    float& v,
+    PseudonormalSign pseudonormal_sign
+)
+{
+    Mesh mesh = mesh_get(id);
+
+    if (mesh.num_tris == 0 || !(max_dist > 0.0f))
+        return false;
+    if (!mesh.triangle_neighbors.data) {
+#ifndef NDEBUG
+        printf("mesh_query_point_sign_normal_with_topology requires support_sign_normal_with_topology=True\n");
+#endif
+        return false;
+    }
+
+    int stack[BVH_QUERY_STACK_SIZE];
+    stack[0] = *mesh.bvh.root;
+
+    int count = 1;
+
+    float min_dist_sq = max_dist * max_dist;
+    int min_face;
+    int min_feature;
+    vec3 min_weights;
+    vec3 min_offset;
+
+    while (count) {
+        const int node_index = stack[--count];
+        BVHPackedNodeHalf lower = bvh_load_node(mesh.bvh.node_lowers, node_index);
+        BVHPackedNodeHalf upper = bvh_load_node(mesh.bvh.node_uppers, node_index);
+        const float node_dist_sq
+            = distance_to_aabb_sq(point, vec3(lower.x, lower.y, lower.z), vec3(upper.x, upper.y, upper.z));
+        if (node_dist_sq > min_dist_sq)
+            continue;
+
+        const int left_index = lower.i;
+        const int right_index = upper.i;
+
+        if (lower.b) {
+            const int start = left_index;
+            const int end = right_index;
+            // loops through primitives in the leaf
+            for (int primitive_counter = start; primitive_counter < end; primitive_counter++) {
+                int primitive_index = bvh_load_int(mesh.bvh.primitive_indices, primitive_counter);
+                int i = bvh_load_int(mesh.indices, primitive_index * 3 + 0);
+                int j = bvh_load_int(mesh.indices, primitive_index * 3 + 1);
+                int k = bvh_load_int(mesh.indices, primitive_index * 3 + 2);
+
+                vec3 p = mesh.points[i];
+                vec3 q = mesh.points[j];
+                vec3 r = mesh.points[k];
+
+                // The offset to the query point comes from the region test, which forms it from a
+                // corner of the closest feature. The distance and the sign then depend neither on
+                // where the mesh sits nor on the order of the triangle's corners.
+                int feature;
+                vec3 offset;
+                vec3 weights = closest_point_to_triangle_feature(p, q, r, point, feature, offset);
+                float dist_sq = length_sq(offset);
+
+                if (dist_sq < min_dist_sq) {
+                    // A zero computed area cannot supply a normal; no sliver threshold is used.
+                    if (length_sq(cross(q - p, r - p)) == 0.0f)
+                        continue;
+                    min_dist_sq = dist_sq;
+                    min_weights = weights;
+                    min_offset = offset;
+                    min_feature = feature;
+                    min_face = primitive_index;
+                }
+            }
+        } else {
+            BVHPackedNodeHalf left_lower = bvh_load_node(mesh.bvh.node_lowers, left_index);
+            BVHPackedNodeHalf left_upper = bvh_load_node(mesh.bvh.node_uppers, left_index);
+
+            BVHPackedNodeHalf right_lower = bvh_load_node(mesh.bvh.node_lowers, right_index);
+            BVHPackedNodeHalf right_upper = bvh_load_node(mesh.bvh.node_uppers, right_index);
+
+            float left_dist_sq = distance_to_aabb_sq(
+                point, vec3(left_lower.x, left_lower.y, left_lower.z), vec3(left_upper.x, left_upper.y, left_upper.z)
+            );
+            float right_dist_sq = distance_to_aabb_sq(
+                point, vec3(right_lower.x, right_lower.y, right_lower.z),
+                vec3(right_upper.x, right_upper.y, right_upper.z)
+            );
+
+            wp::vec2i child_indices;
+            wp::vec2 child_dist;
+            if (left_dist_sq < right_dist_sq) {
+                child_indices = wp::vec2i(right_index, left_index);
+                child_dist = wp::vec2(right_dist_sq, left_dist_sq);
+            } else {
+                child_indices = wp::vec2i(left_index, right_index);
+                child_dist = wp::vec2(left_dist_sq, right_dist_sq);
+            }
+
+            if (child_dist[0] < min_dist_sq)
+                stack[count++] = child_indices[0];
+
+            if (child_dist[1] < min_dist_sq)
+                stack[count++] = child_indices[1];
+        }
+    }
+
+    // check if we found a point, and write outputs
+    if (min_dist_sq < max_dist * max_dist) {
+        u = min_weights[0];
+        v = min_weights[1];
+        face = min_face;
+
+        // NaN when the pseudonormal of the closest feature is undefined or the adjacency cannot be
+        // traversed. The closest point is still valid, so the sign is returned as it is.
+        inside = pseudonormal_sign(mesh.points, mesh.indices, mesh.triangle_neighbors, face, min_feature, min_offset);
+#ifndef NDEBUG
+        if (!isfinite(inside))
+            printf("mesh_query_point_sign_normal_with_topology: undefined sign at face %d\n", face);
+#endif
 
         return true;
     } else {
@@ -1243,6 +1376,39 @@ mesh_query_furthest_point_no_sign(uint64_t id, const vec3& point, float min_dist
     query.sign = 0.0;
     query.result = mesh_query_furthest_point_no_sign(id, point, min_dist, query.face, query.u, query.v);
     return query;
+}
+
+template <typename PseudonormalSign>
+CUDA_CALLABLE inline mesh_query_point_t mesh_query_point_sign_normal_with_topology(
+    uint64_t id, const vec3& point, float max_dist, PseudonormalSign pseudonormal_sign
+)
+{
+    mesh_query_point_t query;
+    query.result = mesh_query_point_sign_normal_with_topology(
+        id, point, max_dist, query.sign, query.face, query.u, query.v, pseudonormal_sign
+    );
+    return query;
+}
+
+template <typename PseudonormalSign, typename AdjointPseudonormalSign>
+CUDA_CALLABLE inline void adj_mesh_query_point_sign_normal_with_topology(
+    uint64_t id,
+    const vec3& point,
+    float max_dist,
+    PseudonormalSign pseudonormal_sign,
+    const mesh_query_point_t& ret,
+    uint64_t adj_id,
+    vec3& adj_point,
+    float& adj_max_dist,
+    AdjointPseudonormalSign adj_pseudonormal_sign,
+    mesh_query_point_t& adj_ret
+)
+{
+    if (ret.result)
+        adj_mesh_query_point_no_sign(
+            id, point, max_dist, ret.face, ret.u, ret.v, adj_id, adj_point, adj_max_dist, adj_ret.face, adj_ret.u,
+            adj_ret.v, adj_ret.result
+        );
 }
 
 CUDA_CALLABLE inline mesh_query_point_t

@@ -5,6 +5,7 @@
 # https://dmlc.github.io/dlpack/latest/python_spec.html
 
 import ctypes
+import struct
 
 import warp
 from warp._src.function_dispatch import warp_function
@@ -17,8 +18,40 @@ from warp._src.thirdparty.dlpack import (
     DLTensor,
     _c_str_dltensor,
 )
+from warp._src.types import ARRAY_MAX_DIMS
 
 _c_str_used_dltensor = b"used_dltensor"
+
+# The fields of a DLTensor, read in one call: data, device type, device id, ndim, type code, bits, lanes, shape,
+# strides, and byte offset.
+_tensor_struct = struct.Struct("=QiiiBBHQQQ")
+if _tensor_struct.size != ctypes.sizeof(DLTensor):
+    raise RuntimeError(
+        f"DLPack import expects a {_tensor_struct.size}-byte DLTensor, "
+        f"got {ctypes.sizeof(DLTensor)} bytes on this platform"
+    )
+
+# The shape or strides of a tensor of each supported number of dimensions.
+_int64_structs = tuple(struct.Struct(f"={ndim}q") for ndim in range(ARRAY_MAX_DIMS + 1))
+
+# The Warp scalar type of each DLPack (type code, bits) pair that Warp supports.
+_dtypes_from_dlpack = {
+    (DLDataTypeCode.kDLBool, 8): warp._src.types.bool,
+    (DLDataTypeCode.kDLInt, 8): warp._src.types.int8,
+    (DLDataTypeCode.kDLInt, 16): warp._src.types.int16,
+    (DLDataTypeCode.kDLInt, 32): warp._src.types.int32,
+    (DLDataTypeCode.kDLInt, 64): warp._src.types.int64,
+    (DLDataTypeCode.kDLUInt, 8): warp._src.types.uint8,
+    (DLDataTypeCode.kDLUInt, 16): warp._src.types.uint16,
+    (DLDataTypeCode.kDLUInt, 32): warp._src.types.uint32,
+    (DLDataTypeCode.kDLUInt, 64): warp._src.types.uint64,
+    (DLDataTypeCode.kDLFloat, 16): warp._src.types.float16,
+    (DLDataTypeCode.kDLBfloat, 16): warp._src.types.bfloat16,
+    (DLDataTypeCode.kDLFloat, 32): warp._src.types.float32,
+    (DLDataTypeCode.kDLFloat, 64): warp._src.types.float64,
+}
+
+_wrap_ptr = warp._src.types.array._wrap_ptr
 
 PyMem_RawMalloc = ctypes.pythonapi.PyMem_RawMalloc
 PyMem_RawMalloc.argtypes = [ctypes.c_size_t]
@@ -51,24 +84,32 @@ PyCapsule_SetName.argtypes = [ctypes.py_object, ctypes.c_char_p]
 PyCapsule_SetName.restype = ctypes.c_int
 
 
+# Read the deleter of a DLManagedTensor as an address, without building a ctypes structure.
+_read_pointer = ctypes.c_void_p.from_address
+_deleter_offset = DLManagedTensor.deleter.offset
+
+# The type of a DLManagedTensor deleter. Like the deleter field of DLManagedTensor, it releases the GIL during the call.
+_DLManagedTensorDeleter = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+
 class _DLPackTensorHolder:
     """Class responsible for deleting DLManagedTensor memory after ownership is transferred from a capsule."""
 
-    def __new__(cls, *args, **kwargs):
-        instance = super().__new__(cls)
-        instance.mem_ptr = None
-        return instance
+    # __del__() also runs when __init__() raised, so mem_ptr needs a default: a class attribute gives one without the
+    # per-import cost of a __new__() method
+    mem_ptr = None
 
     def __init__(self, mem_ptr):
         self.mem_ptr = mem_ptr
 
     def __del__(self):
-        if not self.mem_ptr:
+        mem_ptr = self.mem_ptr
+        if not mem_ptr:
             return
 
-        managed_tensor = DLManagedTensor.from_address(self.mem_ptr)
-        if managed_tensor.deleter:
-            managed_tensor.deleter(self.mem_ptr)
+        deleter_ptr = _read_pointer(mem_ptr + _deleter_offset).value
+        if deleter_ptr:
+            _DLManagedTensorDeleter(deleter_ptr)(mem_ptr)
 
 
 @ctypes.CFUNCTYPE(None, ctypes.c_void_p)
@@ -148,37 +189,12 @@ def dtype_from_dlpack(dl_dtype):
     # unpack to tuple for easier comparison
     dl_dtype = (dl_dtype.type_code.value, dl_dtype.bits)
 
-    if dl_dtype == (DLDataTypeCode.kDLUInt, 1):
+    wp_dtype = _dtypes_from_dlpack.get(dl_dtype)
+    if wp_dtype is not None:
+        return wp_dtype
+    elif dl_dtype == (DLDataTypeCode.kDLUInt, 1):
         raise RuntimeError("Warp does not support bit boolean types")
-    elif dl_dtype == (DLDataTypeCode.kDLBool, 8):
-        return warp._src.types.bool
-    elif dl_dtype == (DLDataTypeCode.kDLInt, 8):
-        return warp._src.types.int8
-    elif dl_dtype == (DLDataTypeCode.kDLInt, 16):
-        return warp._src.types.int16
-    elif dl_dtype == (DLDataTypeCode.kDLInt, 32):
-        return warp._src.types.int32
-    elif dl_dtype == (DLDataTypeCode.kDLInt, 64):
-        return warp._src.types.int64
-    elif dl_dtype == (DLDataTypeCode.kDLUInt, 8):
-        return warp._src.types.uint8
-    elif dl_dtype == (DLDataTypeCode.kDLUInt, 16):
-        return warp._src.types.uint16
-    elif dl_dtype == (DLDataTypeCode.kDLUInt, 32):
-        return warp._src.types.uint32
-    elif dl_dtype == (DLDataTypeCode.kDLUInt, 64):
-        return warp._src.types.uint64
-    elif dl_dtype == (DLDataTypeCode.kDLFloat, 16):
-        return warp._src.types.float16
-    elif dl_dtype == (DLDataTypeCode.kDLBfloat, 16):
-        return warp._src.types.bfloat16
-    elif dl_dtype == (DLDataTypeCode.kDLFloat, 32):
-        return warp._src.types.float32
-    elif dl_dtype == (DLDataTypeCode.kDLFloat, 64):
-        return warp._src.types.float64
-    elif dl_dtype == (DLDataTypeCode.kDLComplex, 64):
-        raise RuntimeError("Warp does not support complex types")
-    elif dl_dtype == (DLDataTypeCode.kDLComplex, 128):
+    elif dl_dtype in ((DLDataTypeCode.kDLComplex, 64), (DLDataTypeCode.kDLComplex, 128)):
         raise RuntimeError("Warp does not support complex types")
     else:
         raise RuntimeError(f"Unknown DLPack datatype {dl_dtype}")
@@ -392,6 +408,7 @@ def _dtype_name(dl_dtype: DLDataType) -> str:
 
 
 def _unpack_array(dlt: DLTensor, dtype=None):
+    # _unpack_scalar_array() builds the same array for the tensors it accepts: keep the two in sync
     device = device_from_dlpack(dlt.device)
     pinned = dlt.device.device_type.value == DLDeviceType.kDLCUDAHost
     shape = tuple(dlt.shape[dim] for dim in range(dlt.ndim))
@@ -447,11 +464,66 @@ def _unpack_array(dlt: DLTensor, dtype=None):
             f"Incompatible data types: DLPack {_dtype_name(dlt.dtype)} and Warp {warp._src.types.type_repr(dtype)}"
         )
 
+    # DLPack places element (0, ..., 0) at data + byte_offset; a null data pointer stays null
+    ptr = dlt.data
+    if ptr is not None:
+        ptr += dlt.byte_offset
+
     a = warp._src.types.array(
-        ptr=dlt.data, dtype=dtype, shape=shape, strides=strides, copy=False, device=device, pinned=pinned
+        ptr=ptr, dtype=dtype, shape=shape, strides=strides, copy=False, device=device, pinned=pinned
     )
 
     return a
+
+
+def _unpack_scalar_array(tensor_ptr: int) -> warp.array | None:
+    """Convert a plain tensor of a Warp scalar type into a Warp array, or return ``None``.
+
+    Builds the array that ``_unpack_array()`` builds when no dtype is requested, but reads the DLTensor at
+    ``tensor_ptr`` in one call instead of field by field through ctypes, and skips the array constructor. Returns
+    ``None`` for every tensor that ``_unpack_array()`` might handle differently or reject, to leave it to that
+    function: a lane count other than one, an unsupported dtype, device, or number of dimensions, a null data or shape
+    pointer, or a dimension outside ``[0, 2**31)``.
+    """
+    data, device_type, device_id, ndim, type_code, bits, lanes, shape_ptr, strides_ptr, byte_offset = (
+        _tensor_struct.unpack(ctypes.string_at(tensor_ptr, _tensor_struct.size))
+    )
+    if not data or not shape_ptr or lanes != 1 or not 0 < ndim <= ARRAY_MAX_DIMS:
+        return None
+
+    dtype = _dtypes_from_dlpack.get((type_code, bits))
+    runtime = warp._src.context.runtime
+    if dtype is None or runtime is None:
+        return None
+
+    if device_type == DLDeviceType.kDLCPU:
+        device = runtime.cpu_device
+        pinned = False
+    elif device_type == DLDeviceType.kDLCUDAHost:
+        device = runtime.cpu_device
+        pinned = True
+    elif device_type == DLDeviceType.kDLCUDA or device_type == DLDeviceType.kDLCUDAManaged:
+        if not 0 <= device_id < len(runtime.cuda_devices):
+            return None
+        device = runtime.cuda_devices[device_id]
+        pinned = False
+    else:
+        return None
+
+    int64s = _int64_structs[ndim]
+    shape = int64s.unpack(ctypes.string_at(shape_ptr, int64s.size))
+    for dim_size in shape:
+        if not 0 <= dim_size < 2**31:
+            return None
+
+    if strides_ptr:
+        # DLPack strides count elements, Warp strides count bytes
+        itemsize = bits // 8
+        strides = tuple([stride * itemsize for stride in int64s.unpack(ctypes.string_at(strides_ptr, int64s.size))])
+    else:
+        strides = None
+
+    return _wrap_ptr(data + byte_offset, dtype, shape, strides, device, pinned)
 
 
 def _unpack_texture(dlt: DLTensor, TextureClass: type):
@@ -475,22 +547,29 @@ def _from_dlpack(capsule, dtype=None, hint=None) -> warp.array | warp.Texture:
         A new Warp array or texture that uses the same underlying memory as the input capsule.
     """
 
-    if not PyCapsule_IsValid(capsule, _c_str_dltensor):
+    # PyCapsule_GetPointer() fails exactly when PyCapsule_IsValid() does: on an object that is not a capsule, and on a
+    # capsule of another kind or one already consumed, whose name differs
+    try:
+        mem_ptr = PyCapsule_GetPointer(capsule, _c_str_dltensor)
+    except ValueError:
+        mem_ptr = None
+    if not mem_ptr:
         raise TypeError(f"Expected a valid DLPack capsule, got {type(capsule).__name__}")
-    mem_ptr = PyCapsule_GetPointer(capsule, _c_str_dltensor)
-    managed_tensor = DLManagedTensor.from_address(mem_ptr)
 
-    dlt = managed_tensor.dl_tensor
+    # the DLTensor is the first field of the DLManagedTensor
+    obj = _unpack_scalar_array(mem_ptr) if dtype is None else None
+    if obj is None:
+        dlt = DLManagedTensor.from_address(mem_ptr).dl_tensor
 
-    if dlt.dtype.type_code.value != DLDataTypeCode.kDLOpaquePointer:
-        # regular array
-        obj = _unpack_array(dlt, dtype=dtype)
-    else:
-        # opaque pointers need a hint to interpret them correctly
-        if hint in (warp.Texture1D, warp.Texture2D, warp.Texture3D):
-            obj = _unpack_texture(dlt, hint)
+        if dlt.dtype.type_code.value != DLDataTypeCode.kDLOpaquePointer:
+            # regular array
+            obj = _unpack_array(dlt, dtype=dtype)
         else:
-            raise ValueError(f"Unable to interpret opaque pointer (hint={hint})")
+            # opaque pointers need a hint to interpret them correctly
+            if hint in (warp.Texture1D, warp.Texture2D, warp.Texture3D):
+                obj = _unpack_texture(dlt, hint)
+            else:
+                raise ValueError(f"Unable to interpret opaque pointer (hint={hint})")
 
     # take ownership of the DLManagedTensor
     obj._dlpack_tensor_holder = _DLPackTensorHolder(mem_ptr)
@@ -586,13 +665,9 @@ def from_dlpack(source, dtype=None, hint=None) -> warp.array | warp.Texture:
             # Assume that the caller will use the array on its device's current stream.
             # Note that we pass 1 for the null stream, per DLPack spec.
             cuda_stream = warp.get_cuda_device(device_id).stream.cuda_stream or 1
-        elif device_type == DLDeviceType.kDLCPU:
-            # No stream sync for CPU arrays.
+        elif device_type == DLDeviceType.kDLCPU or device_type == DLDeviceType.kDLCUDAHost:
+            # Host memory, pinned included, has no stream: the DLPack spec only allows None.
             cuda_stream = None
-        elif device_type == DLDeviceType.kDLCUDAHost:
-            # For pinned memory, we sync with the current CUDA device's stream.
-            # Note that we pass 1 for the null stream, per DLPack spec.
-            cuda_stream = warp.get_cuda_device().stream.cuda_stream or 1
         else:
             raise TypeError(f"Unsupported source device for DLPack: device_type={device_type}, device_id={device_id}")
 

@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+import contextlib
 import ctypes
 import gc
 import itertools
@@ -1026,6 +1027,165 @@ def test_mesh_exceptions(test, device):
         wp.Mesh(points=points, indices=indices, bvh_constructor="cuqbl")
 
 
+def test_mesh_indices_not_multiple_of_3(test, device):
+    """Reject index arrays that don't describe whole triangles."""
+    points = wp.array(POINT_POSITIONS, dtype=wp.vec3, device=device)
+    for indices in ([0, 1, 2, 3], [0, 1]):
+        with test.subTest(num_indices=len(indices)):
+            with test.assertRaisesRegex(RuntimeError, rf"multiple of 3, got {len(indices)}"):
+                wp.Mesh(points=points, indices=wp.array(indices, dtype=wp.int32, device=device))
+
+
+def _make_points_view(device):
+    """Return 4 points viewing ``parent[1:5]``.
+
+    Out-of-range indices such as 4 or -1 then read the sentinels in ``parent``
+    instead of unmapped memory, so unvalidated code builds a mesh rather than
+    crashing the test process.
+    """
+    parent = np.zeros((8, 3), dtype=np.float32)
+    parent[0] = (1000.0, 1000.0, 1000.0)
+    parent[1:5] = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    parent[5] = (1000.0, 1000.0, 1000.0)
+    parent = wp.array(parent, dtype=wp.vec3, device=device)
+    return parent, parent[1:5]
+
+
+@contextlib.contextmanager
+def _debug_mode():
+    """Set ``wp.config.mode`` to ``"debug"`` for the duration of the block."""
+    saved_mode = wp.config.mode
+    wp.config.mode = "debug"
+    try:
+        yield
+    finally:
+        wp.config.mode = saved_mode
+
+
+def _make_two_triangle_points(device, shift=0.0):
+    """Return points for triangles at x=``shift`` and x=``10 + shift``, viewing ``parent[1:7]``.
+
+    Out-of-range indices such as 6 or -1 then read the sentinels in ``parent``
+    instead of unmapped memory, so code that doesn't check them computes wrong
+    bounds rather than crashing the test process.
+    """
+    sentinel = np.full((1, 3), 1000.0, dtype=np.float32)
+    parent = np.concatenate((sentinel, _triangle_at(shift), _triangle_at(10.0 + shift), sentinel))
+    parent = wp.array(parent, dtype=wp.vec3, device=device)
+    return parent, parent[1:7]
+
+
+def _count_two_triangle_hits(mesh, device):
+    """Count the triangles overlapping the boxes around x=0, 10, 100, and 110."""
+    hits = wp.zeros(4, dtype=wp.int32, device=device)
+    _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+    _launch_count_aabb_hits(mesh, 10.0, hits, 1, device)
+    _launch_count_aabb_hits(mesh, 100.0, hits, 2, device)
+    _launch_count_aabb_hits(mesh, 110.0, hits, 3, device)
+    return hits.numpy()
+
+
+def test_mesh_create_index_out_of_range_cuda_debug(test, device):
+    """Raise on the first out-of-range index at construction on CUDA in debug mode, leaving the device usable."""
+    _parent, points = _make_two_triangle_points(device)
+    past_end = wp.array([0, 1, 2, 3, 7, 6], dtype=wp.int32, device=device)
+    negative = wp.array([0, 1, 2, -1, 4, 5], dtype=wp.int32, device=device)
+
+    with _debug_mode(), suppress_native_error_output():
+        with test.assertRaisesRegex(
+            RuntimeError, r"Failed to create mesh: .*index 7 at position 4 is out of range \[0, 6\)"
+        ):
+            wp.Mesh(points=points, indices=past_end)
+        with test.assertRaisesRegex(
+            RuntimeError, r"Failed to create mesh: .*index -1 at position 3 is out of range \[0, 6\)"
+        ):
+            wp.Mesh(points=points, indices=negative)
+
+    mesh = wp.Mesh(points=points, indices=wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device))
+    np.testing.assert_array_equal(_count_two_triangle_hits(mesh, device), np.array([1, 1, 0, 0], dtype=np.int32))
+
+
+def test_mesh_refit_index_out_of_range_cuda_debug(test, device):
+    """Raise on an out-of-range index at refit on CUDA in debug mode, before any refit kernel runs."""
+    _parent, points = _make_two_triangle_points(device)
+    indices = wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device)
+    mesh = wp.Mesh(points=points, indices=indices)
+
+    # Move the points in place: a refit that ran would move the bounds with them.
+    _moved_parent, moved_points = _make_two_triangle_points(device, shift=100.0)
+    points.assign(moved_points)
+    indices.assign(np.array([0, 1, 2, 3, 4, 6], dtype=np.int32))
+    with _debug_mode(), suppress_native_error_output():
+        with test.assertRaisesRegex(
+            RuntimeError, r"Failed to refit mesh: .*index 6 at position 5 is out of range \[0, 6\)"
+        ):
+            mesh.refit()
+
+    indices.assign(np.array([0, 1, 2, 3, 4, 5], dtype=np.int32))
+    np.testing.assert_array_equal(_count_two_triangle_hits(mesh, device), np.array([1, 1, 0, 0], dtype=np.int32))
+
+
+def test_mesh_points_setter_index_out_of_range_cuda_debug(test, device):
+    """Raise on an out-of-range index at points assignment on CUDA in debug mode, keeping the old points."""
+    _parent, points = _make_two_triangle_points(device)
+    indices = wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device)
+    mesh = wp.Mesh(points=points, indices=indices)
+
+    _new_parent, new_points = _make_two_triangle_points(device, shift=100.0)
+    indices.assign(np.array([0, 1, 2, 3, 4, 6], dtype=np.int32))
+    with _debug_mode(), suppress_native_error_output():
+        with test.assertRaisesRegex(
+            RuntimeError, r"Failed to set mesh points: .*index 6 at position 5 is out of range \[0, 6\)"
+        ):
+            mesh.points = new_points
+
+    test.assertIs(mesh.points, points)
+    indices.assign(np.array([0, 1, 2, 3, 4, 5], dtype=np.int32))
+    np.testing.assert_array_equal(_count_two_triangle_hits(mesh, device), np.array([1, 1, 0, 0], dtype=np.int32))
+
+    # A refit reads the points the native mesh holds, which must still be the old ones.
+    mesh.refit()
+    np.testing.assert_array_equal(_count_two_triangle_hits(mesh, device), np.array([1, 1, 0, 0], dtype=np.int32))
+
+
+def test_mesh_points_setter_cuda_error_keeps_new_points(test, device):
+    """Hold the new points when a CUDA error is reported after the native mesh switched to them."""
+    _parent, points = _make_two_triangle_points(device)
+    indices = wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device)
+    mesh = wp.Mesh(points=points, indices=indices)
+
+    _new_parent, new_points = _make_two_triangle_points(device, shift=100.0)
+    cuda_error = RuntimeError("CUDA error 700 detected")
+    with mock.patch.object(wp._src.context.runtime, "verify_cuda_device", side_effect=cuda_error):
+        with test.assertRaisesRegex(RuntimeError, "CUDA error 700 detected"):
+            mesh.points = new_points
+
+    # The native mesh reads the new points, so the mesh must keep them alive.
+    np.testing.assert_array_equal(_count_two_triangle_hits(mesh, device), np.array([0, 0, 1, 1], dtype=np.int32))
+    test.assertIs(mesh.points, new_points)
+
+
+def test_mesh_refit_capture_skips_index_check_cuda_debug(test, device):
+    """Skip the index check when capturing a refit on CUDA in debug mode, since it reads its result back."""
+    _parent, points = _make_two_triangle_points(device)
+    indices = wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device)
+    mesh = wp.Mesh(points=points, indices=indices)
+    core = wp._src.context.runtime.core
+
+    with _debug_mode(), mock.patch.object(core, "wp_mesh_check_indices_device", return_value=1) as check:
+        mesh.refit()
+        test.assertEqual(check.call_count, 1)
+
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            mesh.refit()
+        test.assertEqual(check.call_count, 1)
+
+    _moved_parent, moved_points = _make_two_triangle_points(device, shift=100.0)
+    points.assign(moved_points)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(_count_two_triangle_hits(mesh, device), np.array([0, 0, 1, 1], dtype=np.int32))
+
+
 devices = get_test_devices()
 cuda_devices_with_mempool = get_selected_cuda_test_devices_with_mempool()
 
@@ -1052,6 +1212,9 @@ class TestMesh(unittest.TestCase):
         mesh = wp.Mesh.__new__(wp.Mesh)
         mesh.id = 123
         mesh.device = mock.Mock(is_cpu=False)
+        # The debug-mode index check reads the points and indices before refitting.
+        mesh._points = wp.array(POINT_POSITIONS, dtype=wp.vec3, device="cpu")
+        mesh._indices = wp.array(RIGHT_HANDED_FACE_VERTEX_INDICES, dtype=int, device="cpu")
         mesh.runtime = mock.Mock()
         mesh.runtime.core.wp_mesh_refit_device.return_value = 0
         mesh.runtime.get_error_string.return_value = "native refit failure"
@@ -1067,6 +1230,8 @@ class TestMesh(unittest.TestCase):
         mesh.id = 123
         mesh.device = mock.Mock(is_cpu=False)
         mesh._points = points
+        # The debug-mode index check reads the indices before setting the points.
+        mesh._indices = wp.array(RIGHT_HANDED_FACE_VERTEX_INDICES, dtype=int, device="cpu")
         mesh.runtime = mock.Mock()
         mesh.runtime.core.wp_mesh_set_points_device.return_value = 0
         mesh.runtime.get_error_string.return_value = "native refit failure"
@@ -1198,6 +1363,178 @@ class TestMesh(unittest.TestCase):
         mesh = wp.Mesh(points=points, indices=indices)
         self.assertNotEqual(mesh.id, 0)
 
+    def test_mesh_create_index_out_of_range_cpu(self):
+        """Reject a triangle index past the last point on every CPU construction path."""
+        _parent, points = _make_points_view("cpu")
+        configs = [("sah", False), ("median", False), ("sah", True)]
+        if wp.is_cubql_available():
+            configs.append(("cubql", False))
+
+        for constructor, winding in configs:
+            with self.subTest(constructor=constructor, support_winding_number=winding):
+                # The bad index is the last slot of the last triangle.
+                indices = wp.array([0, 1, 2, 3, 0, 4], dtype=wp.int32, device="cpu")
+                with suppress_native_error_output():
+                    with self.assertRaisesRegex(
+                        RuntimeError, r"Failed to create mesh: .*index 4 at position 5 .*\[0, 4\)"
+                    ):
+                        wp.Mesh(
+                            points=points,
+                            indices=indices,
+                            bvh_constructor=constructor,
+                            support_winding_number=winding,
+                        )
+
+    def test_mesh_create_negative_index_cpu(self):
+        """Reject a negative triangle index instead of reading before the points."""
+        _parent, points = _make_points_view("cpu")
+        indices = wp.array([0, 1, 2, -1, 1, 2], dtype=wp.int32, device="cpu")
+        with suppress_native_error_output():
+            with self.assertRaisesRegex(RuntimeError, r"Failed to create mesh: .*index -1 at position 3 .*\[0, 4\)"):
+                wp.Mesh(points=points, indices=indices)
+
+    def test_mesh_refit_index_out_of_range_cpu(self):
+        """Reject indices edited in place to be out of range when refitting."""
+        for winding in (False, True):
+            with self.subTest(support_winding_number=winding):
+                _parent, points = _make_points_view("cpu")
+                indices = wp.array([0, 1, 2], dtype=wp.int32, device="cpu")
+                mesh = wp.Mesh(points=points, indices=indices, support_winding_number=winding)
+
+                indices.assign(np.array([0, 1, 4], dtype=np.int32))
+                with suppress_native_error_output():
+                    with self.assertRaisesRegex(
+                        RuntimeError, r"Failed to refit mesh: .*index 4 at position 2 .*\[0, 4\)"
+                    ):
+                        mesh.refit()
+
+    def test_mesh_refit_negative_index_cpu(self):
+        """Reject negative indices edited in place when refitting."""
+        for winding in (False, True):
+            with self.subTest(support_winding_number=winding):
+                _parent, points = _make_points_view("cpu")
+                indices = wp.array([0, 1, 2], dtype=wp.int32, device="cpu")
+                mesh = wp.Mesh(points=points, indices=indices, support_winding_number=winding)
+
+                indices.assign(np.array([-1, 1, 2], dtype=np.int32))
+                with suppress_native_error_output():
+                    with self.assertRaisesRegex(
+                        RuntimeError, r"Failed to refit mesh: .*index -1 at position 0 .*\[0, 4\)"
+                    ):
+                        mesh.refit()
+
+    def test_mesh_set_points_index_out_of_range_cpu(self):
+        """Reject out-of-range indices when assigning new points, leaving the mesh unchanged."""
+        _parent, points = _make_points_view("cpu")
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device="cpu")
+        mesh = wp.Mesh(points=points, indices=indices)
+
+        indices.assign(np.array([0, 4, 2], dtype=np.int32))
+        new_points = wp.array(points.numpy() + 10.0, dtype=wp.vec3, device="cpu")
+        with suppress_native_error_output():
+            with self.assertRaisesRegex(RuntimeError, r"Failed to set mesh points: .*index 4 at position 1 .*\[0, 4\)"):
+                mesh.points = new_points
+
+        # The failed assignment must not replace the points on either the Python or the native side,
+        # or the mesh would pair new points with bounds built from the old ones.
+        self.assertIs(mesh.points, points)
+        native_points = wp.empty(len(points), dtype=wp.vec3, device="cpu")
+        wp.launch(read_points_kernel, dim=len(points), inputs=[mesh.id, native_points], device="cpu")
+        np.testing.assert_array_equal(native_points.numpy(), points.numpy())
+
+    def test_mesh_set_points_negative_index_cpu(self):
+        """Reject negative indices when assigning new points, leaving the mesh unchanged."""
+        _parent, points = _make_points_view("cpu")
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device="cpu")
+        mesh = wp.Mesh(points=points, indices=indices)
+
+        indices.assign(np.array([0, 1, -1], dtype=np.int32))
+        new_points = wp.array(points.numpy() + 10.0, dtype=wp.vec3, device="cpu")
+        with suppress_native_error_output():
+            with self.assertRaisesRegex(
+                RuntimeError, r"Failed to set mesh points: .*index -1 at position 2 .*\[0, 4\)"
+            ):
+                mesh.points = new_points
+
+        self.assertIs(mesh.points, points)
+        native_points = wp.empty(len(points), dtype=wp.vec3, device="cpu")
+        wp.launch(read_points_kernel, dim=len(points), inputs=[mesh.id, native_points], device="cpu")
+        np.testing.assert_array_equal(native_points.numpy(), points.numpy())
+
+    def test_mesh_set_points_index_out_of_range_keeps_bounds_cpu(self):
+        """Keep the triangle bounds that queries read when an assignment fails past the first triangle."""
+        device = "cpu"
+        points = wp.array(np.concatenate((_triangle_at(0.0), _triangle_at(10.0))), dtype=wp.vec3, device=device)
+        indices = wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device)
+        mesh = wp.Mesh(points=points, indices=indices)
+
+        # The bad index is in the second triangle, so the refit processes the first one before failing.
+        indices.assign(np.array([0, 1, 2, 3, 4, 6], dtype=np.int32))
+        new_points = wp.array(points.numpy() + 100.0, dtype=wp.vec3, device=device)
+        with suppress_native_error_output():
+            with self.assertRaisesRegex(RuntimeError, r"Failed to set mesh points: .*index 6 at position 5 .*\[0, 6\)"):
+                mesh.points = new_points
+
+        indices.assign(np.array([0, 1, 2, 3, 4, 5], dtype=np.int32))
+        hits = wp.zeros(2, dtype=wp.int32, device=device)
+        _launch_count_aabb_hits(mesh, 0.0, hits, 0, device)
+        _launch_count_aabb_hits(mesh, 10.0, hits, 1, device)
+        np.testing.assert_array_equal(hits.numpy(), np.array([1, 1], dtype=np.int32))
+
+    def test_mesh_set_points_index_out_of_range_keeps_edited_triangle_bounds_cpu(self):
+        """Keep the bounds of a triangle whose indices were edited when an assignment fails on a later one."""
+        device = "cpu"
+        points = wp.array(np.concatenate((_triangle_at(0.0), _triangle_at(10.0))), dtype=wp.vec3, device=device)
+        indices = wp.array([0, 1, 2, 3, 4, 5], dtype=wp.int32, device=device)
+        mesh = wp.Mesh(points=points, indices=indices)
+
+        # The first triangle now names the second one's points, and the bad index is in the second triangle.
+        indices.assign(np.array([3, 4, 5, 3, 4, 6], dtype=np.int32))
+        new_points = wp.array(points.numpy() + 100.0, dtype=wp.vec3, device=device)
+        with suppress_native_error_output():
+            with self.assertRaisesRegex(RuntimeError, r"Failed to set mesh points: .*index 6 at position 5 .*\[0, 6\)"):
+                mesh.points = new_points
+
+        self.assertIs(mesh.points, points)
+        indices.assign(np.array([0, 1, 2, 3, 4, 5], dtype=np.int32))
+        np.testing.assert_array_equal(_count_two_triangle_hits(mesh, device), np.array([1, 1, 0, 0], dtype=np.int32))
+
+    def test_mesh_refit_capture_replay_index_out_of_range_cpu(self):
+        """Reject indices edited in place to be out of range when replaying a captured refit."""
+        device = "cpu"
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+        mesh = wp.Mesh(points=points, indices=indices)
+
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            mesh.refit()
+
+        indices.assign(np.array([0, 3, 2], dtype=np.int32))
+        with suppress_native_error_output():
+            with self.assertRaisesRegex(RuntimeError, r"CPU graph replay failed: .*index 3 at position 1 .*\[0, 3\)"):
+                wp.capture_launch(capture.graph)
+
+    def test_mesh_points_setter_capture_replay_index_out_of_range_cpu(self):
+        """Reject out-of-range indices when replaying a captured points assignment, leaving the native points unchanged."""
+        device = "cpu"
+        points = wp.array(_triangle_at(0.0), dtype=wp.vec3, device=device)
+        indices = wp.array([0, 1, 2], dtype=wp.int32, device=device)
+        mesh = wp.Mesh(points=points, indices=indices)
+        new_points = wp.array(_triangle_at(10.0), dtype=wp.vec3, device=device)
+
+        with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+            mesh.points = new_points
+
+        indices.assign(np.array([0, 1, -1], dtype=np.int32))
+        with suppress_native_error_output():
+            with self.assertRaisesRegex(RuntimeError, r"CPU graph replay failed: .*index -1 at position 2 .*\[0, 3\)"):
+                wp.capture_launch(capture.graph)
+
+        # The native mesh must keep reading the old points, which its bounds were built from.
+        native_points = wp.empty(3, dtype=wp.vec3, device=device)
+        wp.launch(read_points_kernel, dim=3, inputs=[mesh.id, native_points], device=device)
+        np.testing.assert_array_equal(native_points.numpy(), _triangle_at(0.0))
+
 
 add_function_test(TestMesh, "test_mesh_read_properties", test_mesh_read_properties, devices=devices)
 add_function_test(TestMesh, "test_mesh_zero_triangles", test_mesh_zero_triangles, devices=devices)
@@ -1208,6 +1545,7 @@ add_function_test(TestMesh, "test_mesh_refit", test_mesh_refit, devices=devices)
 add_function_test(TestMesh, "test_mesh_indices_read_only", test_mesh_indices_read_only, devices=devices)
 add_function_test(TestMesh, "test_mesh_indices_edit_in_place", test_mesh_indices_edit_in_place, devices=devices)
 add_function_test(TestMesh, "test_mesh_refit_graph", test_mesh_refit_graph, devices=cuda_devices_with_mempool)
+add_function_test(TestMesh, "test_mesh_indices_not_multiple_of_3", test_mesh_indices_not_multiple_of_3, devices=devices)
 add_function_test(
     TestMesh,
     "test_mesh_refit_capture_replay",
@@ -1300,6 +1638,36 @@ add_function_test(
     "test_mesh_velocities_keep_normal_sign",
     test_mesh_velocities_keep_normal_sign,
     devices=get_selected_cuda_test_devices(),
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_create_index_out_of_range_cuda_debug",
+    test_mesh_create_index_out_of_range_cuda_debug,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_refit_index_out_of_range_cuda_debug",
+    test_mesh_refit_index_out_of_range_cuda_debug,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_points_setter_index_out_of_range_cuda_debug",
+    test_mesh_points_setter_index_out_of_range_cuda_debug,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_points_setter_cuda_error_keeps_new_points",
+    test_mesh_points_setter_cuda_error_keeps_new_points,
+    devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestMesh,
+    "test_mesh_refit_capture_skips_index_check_cuda_debug",
+    test_mesh_refit_capture_skips_index_check_cuda_debug,
+    devices=cuda_devices_with_mempool,
 )
 add_function_test(TestMesh, "test_mesh_exceptions", test_mesh_exceptions, devices=get_selected_cuda_test_devices())
 

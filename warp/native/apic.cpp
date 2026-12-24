@@ -1446,9 +1446,38 @@ bool apic_register_cpu_mesh(APICState* state, uint64_t mesh_id)
     if (!state || mesh_id == 0)
         return true;
 
-    for (const auto& rec : state->mesh_records) {
-        if (rec.original_ptr == mesh_id)
-            return true;
+    for (auto& rec : state->mesh_records) {
+        if (rec.original_ptr != mesh_id)
+            continue;
+        // A saved mesh with adjacency must be one that existed: the adjacency describes
+        // the indices saved with it, and the indices refer to the points saved with them.
+        // Each save takes a new snapshot of any of these arrays that is also a kernel
+        // argument, so take a new snapshot of all of them here.
+        wp::Mesh mesh;
+        if (rec.triangle_neighbors_region_id != 0 && wp::mesh_get_descriptor_host(mesh_id, mesh)) {
+            // An array assigned to the mesh since the last save has a region of its own,
+            // so find the region of each array again. A larger snapshot belongs to an
+            // array that starts with the mesh's data. This save has already copied that
+            // array, so leave it whole.
+            auto refresh = [&](uint32_t& region_id, uint64_t size, uint32_t element_size, const void* data) {
+                region_id = wp_apic_register_memory_region_by_ptr(
+                    state, reinterpret_cast<uint64_t>(data), size, element_size
+                );
+                const auto region = state->memory_regions.find(region_id);
+                if (region == state->memory_regions.end() || region->second.size <= size)
+                    wp_apic_register_memory_region(state, region_id, size, element_size, data);
+            };
+            const uint64_t points_size = mesh.num_points * sizeof(wp::vec3);
+            const uint64_t indices_size = mesh.num_tris * (3 * sizeof(int));
+            refresh(rec.points_region_id, points_size, sizeof(wp::vec3), mesh.points.data);
+            if (rec.velocities_region_id != 0 && mesh.velocities.data)
+                refresh(rec.velocities_region_id, points_size, sizeof(wp::vec3), mesh.velocities.data);
+            refresh(rec.indices_region_id, indices_size, sizeof(int), mesh.indices.data);
+            wp_apic_register_memory_region(
+                state, rec.triangle_neighbors_region_id, indices_size, sizeof(int), mesh.triangle_neighbors.data
+            );
+        }
+        return true;
     }
 
     wp::Mesh mesh;
@@ -1479,6 +1508,16 @@ bool apic_register_cpu_mesh(APICState* state, uint64_t mesh_id)
         wp_apic_register_memory_region(state, velocities_region_id, vel_size, sizeof(wp::vec3), mesh.velocities.data);
     }
 
+    uint32_t triangle_neighbors_region_id = 0;
+    if (mesh.triangle_neighbors.data) {
+        triangle_neighbors_region_id = wp_apic_register_memory_region_by_ptr(
+            state, reinterpret_cast<uint64_t>(mesh.triangle_neighbors.data), indices_size, sizeof(int)
+        );
+        wp_apic_register_memory_region(
+            state, triangle_neighbors_region_id, indices_size, sizeof(int), mesh.triangle_neighbors.data
+        );
+    }
+
     APICMeshRecord rec = {};
     rec.num_points = mesh.num_points;
     rec.num_tris = mesh.num_tris;
@@ -1489,6 +1528,7 @@ bool apic_register_cpu_mesh(APICState* state, uint64_t mesh_id)
     rec.indices_region_id = indices_region_id;
     rec.velocities_region_id = velocities_region_id;
     rec.original_ptr = mesh_id;
+    rec.triangle_neighbors_region_id = triangle_neighbors_region_id;
 
     state->mesh_records.push_back(rec);
     return true;
@@ -2019,6 +2059,10 @@ bool apic_parse_memory_regions(const uint8_t* data, size_t size, APICGraph* grap
 bool apic_create_meshes(APICGraph* graph)
 {
     for (const APICMeshRecord& rec : graph->mesh_records) {
+        if (rec.num_points < 0 || rec.num_tris < 0 || rec.num_tris > INT_MAX / 3) {
+            wp::set_error_string("Warp APIC error: invalid mesh vertex or triangle count");
+            return false;
+        }
         auto points_it = graph->regions.find(rec.points_region_id);
         auto indices_it = graph->regions.find(rec.indices_region_id);
 
@@ -2054,16 +2098,34 @@ bool apic_create_meshes(APICGraph* graph)
             }
         }
 
+        wp::array_t<int> triangle_neighbors = {};
+        if (rec.triangle_neighbors_region_id != 0) {
+            const size_t neighbors_size = size_t(rec.num_tris) * 3 * sizeof(int);
+            const auto neighbors_it = graph->regions.find(rec.triangle_neighbors_region_id);
+            if (neighbors_it == graph->regions.end() || !neighbors_it->second.ptr
+                || neighbors_it->second.size < neighbors_size || !neighbors_it->second.has_initial_data) {
+                wp::set_error_string(
+                    "Warp APIC error: mesh triangle adjacency region %u is missing, undersized, or uninitialized",
+                    rec.triangle_neighbors_region_id
+                );
+                return false;
+            }
+            triangle_neighbors.data = static_cast<int*>(neighbors_it->second.ptr);
+            triangle_neighbors.shape[0] = rec.num_tris * 3;
+            triangle_neighbors.strides[0] = sizeof(int);
+            triangle_neighbors.ndim = 1;
+        }
+
         uint64_t new_mesh_id;
         if (graph->device_type == APIC_DEVICE_CPU) {
             new_mesh_id = wp_mesh_create_host(
                 points, velocities, indices, rec.num_points, rec.num_tris, rec.support_winding_number,
-                rec.bvh_constructor, nullptr, rec.bvh_leaf_size
+                rec.bvh_constructor, nullptr, rec.bvh_leaf_size, triangle_neighbors
             );
         } else {
             new_mesh_id = wp_mesh_create_device(
                 graph->cuda_context, points, velocities, indices, rec.num_points, rec.num_tris,
-                rec.support_winding_number, rec.bvh_constructor, nullptr, rec.bvh_leaf_size
+                rec.support_winding_number, rec.bvh_constructor, nullptr, rec.bvh_leaf_size, triangle_neighbors
             );
         }
 
@@ -2865,50 +2927,65 @@ static bool apic_live_only_op_name(uint32_t op_type, const char** op_name, const
     }
 }
 
-// Returns the op_type of the first operation in `data` whose replay depends on a
-// process-local handle -- BVH refit/rebuild (a live BVH pointer), a HashGrid
-// update (a live grid_id), or a child graph (a live APICState) -- or that saving
-// does not support yet, such as a non-contiguous array copy, or 0 if the stream
-// is fully serializable. Recurses into capture_if / capture_while branch bodies.
-// Deriving non-serializability from the finalized stream, rather than from a flag
-// set eagerly when an op is recorded, means an op that a branch body discards when
-// it unwinds no longer blocks a later save. Callers validate the stream first, so
-// record sizes and nested operation counts are trusted here.
-static uint32_t apic_stream_first_nonserializable_op(const uint8_t* data, uint32_t operation_count)
+// Returns the op_type of the first operation in `data` that `matches` accepts, or 0 if there
+// is none. Recurses into capture_if / capture_while branch bodies. Callers validate the stream
+// first, so record sizes and nested operation counts are trusted here.
+static uint32_t apic_stream_first_op(const uint8_t* data, uint32_t operation_count, bool (*matches)(uint32_t op_type))
 {
     const uint8_t* ptr = data;
     for (uint32_t i = 0; i < operation_count; ++i) {
         const auto* header = reinterpret_cast<const APICOpHeader*>(ptr);
-        switch (header->op_type) {
-        case APIC_OP_BVH_REFIT:
-        case APIC_OP_BVH_REBUILD:
-        case APIC_OP_HASH_GRID_UPDATE:
-        case APIC_OP_CHILD_GRAPH:
-        case APIC_OP_MESH_REFIT:
-        case APIC_OP_MESH_SET_POINTS:
-        case APIC_OP_MESH_SET_VELOCITIES:
-        case APIC_OP_VOLUME_REBUILD:
-        case APIC_OP_VOLUME_GET_TILES:
-        case APIC_OP_VOLUME_GET_VOXELS:
-        case APIC_OP_ARRAY_COPY:
+        if (matches(header->op_type))
             return header->op_type;
-        case APIC_OP_IF:
-        case APIC_OP_WHILE: {
+        if (header->op_type == APIC_OP_IF || header->op_type == APIC_OP_WHILE) {
             const auto* rec = reinterpret_cast<const APICCondRecord*>(ptr);
             const uint8_t* branch_a = ptr + sizeof(APICCondRecord);
             const uint8_t* branch_b = branch_a + rec->branch_a_size;
-            if (uint32_t op = apic_stream_first_nonserializable_op(branch_a, rec->branch_a_op_count))
+            if (uint32_t op = apic_stream_first_op(branch_a, rec->branch_a_op_count, matches))
                 return op;
-            if (uint32_t op = apic_stream_first_nonserializable_op(branch_b, rec->branch_b_op_count))
+            if (uint32_t op = apic_stream_first_op(branch_b, rec->branch_b_op_count, matches))
                 return op;
-            break;
-        }
-        default:
-            break;
         }
         ptr += header->total_size;
     }
     return 0;
+}
+
+static bool apic_op_is_nonserializable(uint32_t op_type)
+{
+    switch (op_type) {
+    case APIC_OP_BVH_REFIT:
+    case APIC_OP_BVH_REBUILD:
+    case APIC_OP_HASH_GRID_UPDATE:
+    case APIC_OP_CHILD_GRAPH:
+    case APIC_OP_MESH_REFIT:
+    case APIC_OP_MESH_SET_POINTS:
+    case APIC_OP_MESH_SET_VELOCITIES:
+    case APIC_OP_VOLUME_REBUILD:
+    case APIC_OP_VOLUME_GET_TILES:
+    case APIC_OP_VOLUME_GET_VOXELS:
+    case APIC_OP_ARRAY_COPY:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool apic_op_is_mesh_array_assignment(uint32_t op_type)
+{
+    return op_type == APIC_OP_MESH_SET_POINTS || op_type == APIC_OP_MESH_SET_VELOCITIES;
+}
+
+// Returns the op_type of the first operation in `data` whose replay depends on a
+// process-local handle -- BVH refit/rebuild (a live BVH pointer), a HashGrid
+// update (a live grid_id), or a child graph (a live APICState) -- or that saving
+// does not support yet, such as a non-contiguous array copy, or 0 if the stream
+// is fully serializable. Deriving non-serializability from the finalized stream,
+// rather than from a flag set eagerly when an op is recorded, means an op that a
+// branch body discards when it unwinds no longer blocks a later save.
+static uint32_t apic_stream_first_nonserializable_op(const uint8_t* data, uint32_t operation_count)
+{
+    return apic_stream_first_op(data, operation_count, apic_op_is_nonserializable);
 }
 
 // ============================================================================
@@ -3677,8 +3754,10 @@ static bool apic_cpu_replay_stream(
             const auto* rec = reinterpret_cast<const APICMeshUpdateRecord*>(ptr);
             // g_apic_state is null during replay, so this re-runs the real refit
             // against the replay-time points. Same entry point wp.Mesh.refit()
-            // dispatches to.
-            wp_mesh_refit_host(remap_handle(rec->mesh_id));
+            // dispatches to. A failure, such as an out-of-range index, has set
+            // the error string.
+            if (!wp_mesh_refit_host(remap_handle(rec->mesh_id)))
+                return false;
             break;
         }
 
@@ -3716,9 +3795,10 @@ static bool apic_cpu_replay_stream(
                 array.data = resolved[0];
                 array.grad = resolved[1];
             }
-            if (header->op_type == APIC_OP_MESH_SET_POINTS)
-                wp_mesh_set_points_host(remap_handle(rec->mesh_id), array);
-            else
+            if (header->op_type == APIC_OP_MESH_SET_POINTS) {
+                if (!wp_mesh_set_points_host(remap_handle(rec->mesh_id), array))
+                    return false;
+            } else
                 wp_mesh_set_velocities_host(remap_handle(rec->mesh_id), array);
             break;
         }
@@ -4088,16 +4168,30 @@ bool wp_apic_state_save(APICState* state, const char* path, int target_arch, voi
     // actionable error instead of writing a .wrp that crashes at replay. The
     // check scans the finalized stream, so ops discarded by branch-capture
     // unwinding do not count.
-    const uint32_t nonserializable_op
+    uint32_t nonserializable_op
         = apic_stream_first_nonserializable_op(state->operation_stream.data(), state->operation_count);
+    // A CUDA capture of a mesh array assignment records a copy of the mesh descriptor from the
+    // host stack of that call, so replaying the graph in-process is not an alternative to offer.
+    // Report such an assignment wherever it sits in the stream: the errors for the operations
+    // that can precede it recommend in-process replay.
+    bool cuda_mesh_assignment = false;
+    if (device_type == APIC_DEVICE_CUDA) {
+        if (const uint32_t assignment = apic_stream_first_op(
+                state->operation_stream.data(), state->operation_count, apic_op_is_mesh_array_assignment
+            )) {
+            nonserializable_op = assignment;
+            cuda_mesh_assignment = true;
+        }
+    }
     const char* live_only_op;
     const char* handle_kind;
     if (apic_live_only_op_name(nonserializable_op, &live_only_op, &handle_kind)) {
         wp::set_error_string(
             "Warp APIC error: Cannot serialize a captured graph that records %s: the %s handle is process-local and "
-            "cannot be "
-            "saved to a .wrp. Replay the captured graph in-process instead of saving it.",
-            live_only_op, handle_kind
+            "cannot be saved to a .wrp. %s",
+            live_only_op, handle_kind,
+            cuda_mesh_assignment ? "Make the assignment before the capture instead."
+                                 : "Replay the captured graph in-process instead of saving it."
         );
         return false;
     }

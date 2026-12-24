@@ -3,6 +3,8 @@
 
 #include "warp.h"
 
+#include "apic.h"
+#include "apic_internal.h"
 #include "bvh.h"
 #include "cuda_util.h"
 #include "error.h"
@@ -32,6 +34,20 @@ __global__ void compute_triangle_bounds(int n, const vec3* points, const int* in
 
         lowers[tid] = lower;
         uppers[tid] = upper;
+    }
+}
+
+// Debug-mode check that every triangle index addresses one of the mesh points.
+// Record the smallest position of an out-of-range index, so the host can read
+// it back and report the first one.
+__global__ void find_first_invalid_mesh_index(int n, const int* indices, int num_points, int* first_invalid)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (tid < n) {
+        const int index = indices[tid];
+        if (index < 0 || index >= num_points)
+            atomicMin(first_invalid, tid);
     }
 }
 
@@ -256,12 +272,14 @@ uint64_t wp_mesh_create_device(
     int support_winding_number,
     int constructor_type,
     int* groups,
-    int bvh_leaf_size
+    int bvh_leaf_size,
+    wp::array_t<int> triangle_neighbors
 )
 {
     ContextGuard guard(context);
 
     wp::Mesh mesh(points, velocities, indices, num_points, num_tris);
+    mesh.triangle_neighbors = triangle_neighbors;
     const bool use_cubql = (constructor_type == BVH_CONSTRUCTOR_CUBQL);
 
     mesh.context = context ? context : wp_cuda_context_get_current();
@@ -349,6 +367,48 @@ uint64_t wp_mesh_create_device(
     return mesh_id;
 }
 
+int wp_mesh_check_indices_device(void* context, wp::array_t<int> indices, int num_points)
+{
+    int n = indices.shape[0];
+    if (n == 0)
+        return 1;
+
+    ContextGuard guard(context);
+
+    int* first_invalid_device = (int*)wp_alloc_device(WP_CURRENT_CONTEXT, sizeof(int), "(native:mesh)");
+    if (!first_invalid_device)
+        return 0;
+    if (!wp_memcpy_h2d(WP_CURRENT_CONTEXT, first_invalid_device, &n, sizeof(int))) {
+        wp_free_device(WP_CURRENT_CONTEXT, first_invalid_device);
+        return 0;
+    }
+    wp_launch_device(
+        WP_CURRENT_CONTEXT, wp::find_first_invalid_mesh_index, n, (n, indices.data, num_points, first_invalid_device)
+    );
+
+    // CUDA doesn't promise that a copy to pageable host memory completes before
+    // it returns, so wait for the stream before reading each result.
+    void* stream = wp_cuda_stream_get_current();
+    int first_invalid = n;
+    const bool copied = wp_memcpy_d2h(WP_CURRENT_CONTEXT, &first_invalid, first_invalid_device, sizeof(int), stream)
+        && wp_cuda_stream_synchronize(stream);
+    wp_free_device(WP_CURRENT_CONTEXT, first_invalid_device);
+    if (!copied)
+        return 0;
+    if (first_invalid == n)
+        return 1;
+
+    int index = 0;
+    if (!wp_memcpy_d2h(WP_CURRENT_CONTEXT, &index, indices.data + first_invalid, sizeof(int), stream)
+        || !wp_cuda_stream_synchronize(stream))
+        return 0;
+
+    wp::set_error_string(
+        "Warp error: mesh triangle index %d at position %d is out of range [0, %d)", index, first_invalid, num_points
+    );
+    return 0;
+}
+
 void wp_mesh_destroy_device(uint64_t id)
 {
     wp::Mesh mesh;
@@ -423,8 +483,16 @@ static bool mesh_refit_device(wp::Mesh& m, wp::Mesh* mesh_device, bool update_po
 int wp_mesh_refit_device(uint64_t id)
 {
     wp::Mesh m;
-    if (mesh_get_descriptor(id, m))
+    if (mesh_get_descriptor(id, m)) {
+        ContextGuard guard(m.context);
+
+        // Native CUDA graph nodes replay this update in-process, but the APIC
+        // stream cannot reconstruct it. Record the operation so saving rejects it.
+        if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM))
+            apic_record_mesh_refit(state, id);
+
         return mesh_refit_device(m, reinterpret_cast<wp::Mesh*>(id), /*update_points=*/false);
+    }
 
     wp::set_error_string("Warp error: invalid mesh id");
     return 0;
@@ -440,6 +508,16 @@ int wp_mesh_set_points_device(uint64_t id, wp::array_t<wp::vec3> points)
             );
             return 0;
         }
+
+        // Check for a recording capture on the mesh's device, where the update is enqueued, not
+        // on whichever device is current.
+        ContextGuard guard(m.context);
+
+        // Record that the assignment happened, so that saving rejects the graph, and leave the
+        // array out of the record. Registering its buffer would make a later save read the
+        // buffer, which may be released by then if a branch body that assigned it was discarded.
+        if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM))
+            apic_record_mesh_set_array(state, APIC_OP_MESH_SET_POINTS, id, nullptr, nullptr, 0, 0, 0);
 
         m.points = points;
         if (!mesh_refit_device(m, reinterpret_cast<wp::Mesh*>(id), /*update_points=*/true))
@@ -466,9 +544,14 @@ void wp_mesh_set_velocities_device(uint64_t id, wp::array_t<wp::vec3> velocities
             return;
         }
 
+        // As for points: check on the mesh's device and record the operation only, without the
+        // array.
+        ContextGuard guard(m.context);
+        if (APICState* state = wp_apic_get_cuda_recording_state(WP_CURRENT_STREAM))
+            apic_record_mesh_set_array(state, APIC_OP_MESH_SET_VELOCITIES, id, nullptr, nullptr, 0, 0, 0);
+
         m.velocities = velocities;
 
-        ContextGuard guard(m.context);
         wp::Mesh* mesh_device = (wp::Mesh*)id;
         wp_memcpy_h2d(WP_CURRENT_CONTEXT, &mesh_device->velocities, &m.velocities, sizeof(m.velocities));
         mesh_set_descriptor(id, m);

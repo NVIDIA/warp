@@ -6,6 +6,7 @@ from warp._src.context import get_builtin_call_desc
 from warp._src.types import _binary_builtin_cache, _rbinary_builtin_cache, _unary_builtin_cache
 
 mat = wp.mat44(*range(16))
+vec = wp.vec3(*range(3))
 xform = wp.transform(*range(7))
 
 
@@ -21,6 +22,21 @@ class PythonBuiltins:
 
     def time_call_builtin_transform_identity_fn(self):
         wp.transform_identity()
+
+    def time_call_builtin_transform_multiply_fn(self):
+        wp.transform_multiply(xform, xform)
+
+    def time_call_builtin_transform_multiply_kwargs_fn(self):
+        # Keywords are matched to the arguments by name on every call.
+        wp.transform_multiply(a=xform, b=xform)
+
+    def time_call_builtin_sin_fn(self):
+        # Scalar arguments are packed into their C type on every call.
+        wp.sin(0.5)
+
+    def time_call_builtin_length_fn(self):
+        # A scalar result is read back from its C type.
+        wp.length(vec)
 
     def time_call_builtin_synthetic_workload(self):
         value = wp.min(wp.max(1.0, 2.0), 3.0)
@@ -52,7 +68,8 @@ class PythonBuiltinsDescriptorCold:
     so the warm-path benchmarks above cannot detect regressions in descriptor
     construction. Clearing the caches in ``setup()`` leaves cache invalidation
     outside the timed region while making every measured call exercise the cold
-    path. Operators keep their own descriptor caches in front of
+    path. Clearing the descriptors also drops what function calls resolved
+    to. Operators keep their own caches in front of
     ``get_builtin_call_desc()``, so those are cleared too.
     """
 

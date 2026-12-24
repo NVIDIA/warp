@@ -345,7 +345,7 @@ CPU object files are tied to the platform, architecture, compiler ABI, and Warp 
 
 #### ``.wrp`` format
 
-The feature is experimental. The current constants in ``warp/native/apic_types.h`` define writer and reader version 20. Version 20 adds records for strided and indexed array fills, version 19 added BSR compression records, and version 18 added explicit element counts to memory handle relocations; graphs saved with earlier formats must be recaptured. The metadata also records the producer Warp version, and the loader requires both versions to match exactly before loading modules or allocating resources. These numbers describe the operation and metadata wire format, not the Python package version.
+The feature is experimental. The current constants in ``warp/native/apic_types.h`` define writer and reader version 21. Version 21 adds an optional triangle-adjacency memory region to mesh records and a field to the native ``Mesh`` struct that saved kernels are compiled against, version 20 added records for strided and indexed array fills, version 19 added BSR compression records, and version 18 added explicit element counts to memory handle relocations; graphs saved with earlier formats must be recaptured. The metadata also records the producer Warp version, and the loader requires both versions to match exactly before loading modules or allocating resources. These numbers describe the operation and metadata wire format, not the Python package version.
 
 Contributors must follow these rules:
 
