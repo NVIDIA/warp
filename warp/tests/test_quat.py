@@ -1324,6 +1324,44 @@ def test_slerp_grad(test, device, dtype, register_kernels=False):
     if register_kernels:
         return
 
+    # The composition through axis-angle is singular at identity. Check the
+    # smooth interpolation directly, also for the other sign of the endpoint.
+    q0 = wp.array([[0, 0, 0, 1]] * 4, dtype=quat_type, device=device, requires_grad=True)
+    q1 = wp.array([[0, 0, 0, 1]] * 3 + [[0, 0, 0, -1]], dtype=quat_type, device=device, requires_grad=True)
+    t = wp.array([0.0, 0.5, 1.0, 0.5], dtype=wptype, device=device, requires_grad=True)
+    loss = wp.zeros(1, dtype=wptype, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(slerp_kernel, dim=4, inputs=(q0, q1, t, loss, 0), device=device)
+    tape.backward(loss=loss)
+    np.testing.assert_array_equal(q0.grad.numpy()[:, 0], [1.0, 0.5, 0.0, 0.5])
+    np.testing.assert_array_equal(q1.grad.numpy()[:, 0], [0.0, 0.5, 1.0, -0.5])
+    np.testing.assert_array_equal(t.grad.numpy(), np.zeros(4))
+
+    # Also check a non-identity unit quaternion whose components all mix, for
+    # both q1 = q0 and q1 = -q0 across every output component (including w).
+    q_nonid = np.array([0.5, -0.5, 0.5, 0.5], dtype=dtype)
+    q0_vals = np.tile(q_nonid, (6, 1))
+    signs = np.array([1, 1, 1, -1, -1, -1], dtype=dtype)
+    q1_vals = q0_vals * signs[:, None]
+    t_vals = np.array([0.0, 0.5, 1.0, 0.0, 0.5, 1.0], dtype=dtype)
+    q0_ni = wp.array(q0_vals, dtype=quat_type, device=device, requires_grad=True)
+    q1_ni = wp.array(q1_vals, dtype=quat_type, device=device, requires_grad=True)
+    t_ni = wp.array(t_vals, dtype=wptype, device=device, requires_grad=True)
+    for comp in range(4):
+        loss_ni = wp.zeros(1, dtype=wptype, device=device, requires_grad=True)
+        with wp.Tape() as tape:
+            wp.launch(slerp_kernel, dim=6, inputs=(q0_ni, q1_ni, t_ni, loss_ni, comp), device=device)
+        tape.backward(loss=loss_ni)
+        g = np.zeros(4, dtype=np.float64)
+        g[comp] = 1.0
+        g_perp = g - np.dot(q_nonid.astype(np.float64), g) * q_nonid.astype(np.float64)
+        expected_dq0 = g - t_vals[:, None].astype(np.float64) * g_perp
+        expected_dq1 = (signs * t_vals)[:, None].astype(np.float64) * g_perp
+        np.testing.assert_allclose(q0_ni.grad.numpy(), expected_dq0, atol=0.0, rtol=0.0)
+        np.testing.assert_allclose(q1_ni.grad.numpy(), expected_dq1, atol=0.0, rtol=0.0)
+        np.testing.assert_array_equal(t_ni.grad.numpy(), np.zeros(6))
+        tape.zero()
+
     rng = np.random.default_rng(123)
     N = 50
 
