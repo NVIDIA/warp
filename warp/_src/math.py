@@ -704,6 +704,11 @@ def create_transform_decompose_func(dtype):
         * :math:`p` is the 3D position vector :math:`[p_x, p_y, p_z]` extracted from the input matrix.
         * :math:`s` is the 3D scale vector :math:`[s_x, s_y, s_z]` extracted from the input matrix.
 
+        If the upper-left 3x3 submatrix includes a reflection (negative determinant), the
+        reflection is absorbed by negating :math:`s_x` and the first column of :math:`R` so that
+        :math:`R` remains a proper rotation (:math:`\\det(R) > 0`) and
+        :func:`transform_compose` reconstructs the original matrix.
+
         Args:
             m (Matrix[Float, 4, 4]): The matrix to decompose.
 
@@ -733,8 +738,13 @@ def create_transform_decompose_func(dtype):
             r02 /= sz
             r12 /= sz
             r22 /= sz
+        # extract rotation matrix, absorbing any reflection into sx
+        rot = mat33(r00, r01, r02, r10, r11, r12, r20, r21, r22)
+        if wp.determinant(rot) < zero:
+            sx = -sx
+            rot = mat33(-r00, r01, r02, -r10, r11, r12, -r20, r21, r22)
         # extract rotation (quaternion)
-        rotation = wp.quat_from_matrix(mat33(r00, r01, r02, r10, r11, r12, r20, r21, r22))
+        rotation = wp.quat_from_matrix(rot)
         # extract scale
         scale = vec3(sx, sy, sz)
         return position, rotation, scale
