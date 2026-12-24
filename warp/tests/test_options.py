@@ -525,6 +525,29 @@ class TestOptions(unittest.TestCase):
             wp.config.cpu_compiler_flags = old_flags
             module.hashers.clear()
 
+    def test_cpu_isa_aot_warning_skipped_for_codegen_only(self):
+        """Verify that compile_aot_module with codegen_only=True does not emit the -march=native warning."""
+        module = wp.get_module(__name__)
+        old_flags = wp.config.cpu_compiler_flags
+
+        saved_warnings = wp._src.logger._warnings_seen.copy()
+        wp._src.logger._warnings_seen.clear()
+
+        try:
+            wp.config.cpu_compiler_flags = None  # resolves to -march=native
+            module.hashers.clear()
+
+            stderr_capture = io.StringIO()
+            with contextlib.redirect_stderr(stderr_capture):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    wp.compile_aot_module(module, device="cpu", module_dir=tmpdir, codegen_only=True)
+
+            self.assertNotIn("-march=native", stderr_capture.getvalue())
+        finally:
+            wp.config.cpu_compiler_flags = old_flags
+            module.hashers.clear()
+            wp._src.logger._warnings_seen.update(saved_warnings)
+
     def test_get_caller_module_name_error_message(self):
         """Verify that _get_caller_module_name should raise RuntimeError with a helpful message when all fallbacks fail."""
         # Build a fake frame where all fallback steps fail:
