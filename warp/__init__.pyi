@@ -112,6 +112,7 @@ from warp._src.types import constant as constant
 from warp._src.types import address_of as address_of
 from warp._src.utils import map as map
 from warp._src.builtins import static as static
+from warp._src.builtins import where as where
 from warp._src.context import Kernel as Kernel
 from warp._src.context import Function as Function
 from warp._src.context import Launch as Launch
@@ -10421,20 +10422,6 @@ def select(arr: Array[Any], value_if_false: Any, value_if_true: Any) -> Any:
             ``where(arr, value_if_true, value_if_false)``.
 
     .. deprecated:: 1.7"""
-    ...
-
-@over
-def where(
-    cond: bool | int8 | uint8 | int16 | uint16 | int32 | uint32 | int64 | uint64 | _builtins.bool | int,
-    value_if_true: Any,
-    value_if_false: Any,
-) -> Any:
-    """Select between two arguments, if ``cond`` is ``True`` then return ``value_if_true``, otherwise return ``value_if_false``."""
-    ...
-
-@over
-def where(arr: Array[Any], value_if_true: Any, value_if_false: Any) -> Any:
-    """Select between two arguments, if ``arr`` is not null then return ``value_if_true``, otherwise return ``value_if_false``."""
     ...
 
 @over
