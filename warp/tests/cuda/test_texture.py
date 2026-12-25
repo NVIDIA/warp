@@ -2149,6 +2149,30 @@ def test_texture3d_address_mode_tuple(test, device):
     test.assertEqual(tex.address_mode_w, wp.TextureAddressMode.MIRROR)
 
 
+def test_texture2d_wrap_closest(test, device):
+    """Check nearest sampling at negative texel centers and exact WRAP seams on each axis."""
+    data = np.arange(1, 17, dtype=np.float32).reshape(4, 4)
+    # -0.125 and 0.875 select the last texel. Integer periods select the first.
+    coords = [-1.0, -0.125, 0.0, 0.875, 1.0]
+    wrap, clamp = wp.TextureAddressMode.WRAP, wp.TextureAddressMode.CLAMP
+    for modes, points, expected in (
+        ((wrap, clamp), [(u, 0.125) for u in coords], [1, 4, 1, 4, 1]),
+        ((clamp, wrap), [(0.125, v) for v in coords], [1, 13, 1, 13, 1]),
+    ):
+        with test.subTest(address_mode=modes):
+            tex = wp.Texture2D(
+                data,
+                filter_mode=wp.TextureFilterMode.CLOSEST,
+                address_mode=modes,
+                normalized_coords=True,
+                device=device,
+            )
+            uvs = wp.array(points, dtype=wp.vec2f, device=device)
+            output = wp.zeros(len(points), dtype=float, device=device)
+            wp.launch(sample_texture2d_outside_bounds, dim=len(points), inputs=[tex, uvs, output], device=device)
+            np.testing.assert_array_equal(output.numpy(), expected)
+
+
 def test_texture2d_wrap_linear_edge(test, device):
     """Test WRAP mode with LINEAR filtering at texture edge.
 
@@ -4934,6 +4958,7 @@ add_function_test(
 add_function_test(
     TestTexture, "test_texture3d_address_mode_tuple", test_texture3d_address_mode_tuple, devices=all_devices
 )
+add_function_test(TestTexture, "test_texture2d_wrap_closest", test_texture2d_wrap_closest, devices=all_devices)
 add_function_test(TestTexture, "test_texture2d_wrap_linear_edge", test_texture2d_wrap_linear_edge, devices=all_devices)
 add_function_test(
     TestTexture, "test_texture2d_mirror_linear_edge", test_texture2d_mirror_linear_edge, devices=all_devices
