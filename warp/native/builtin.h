@@ -2149,6 +2149,23 @@ CUDA_CALLABLE inline void slice_assert_step_nonzero(const slice_t& slice)
 #endif
 }
 
+CUDA_CALLABLE inline int slice_clamp_bound(int bound, int length, int step)
+{
+    if (bound < 0) {
+        bound += length;
+        if (bound < 0) {
+            return step < 0 ? -1 : 0;
+        }
+        return bound;
+    }
+
+    if (bound >= length) {
+        return step < 0 ? length - 1 : length;
+    }
+
+    return bound;
+}
+
 CUDA_CALLABLE inline slice_t slice_adjust_indices(const slice_t& slice, int length)
 {
     slice_assert_step_nonzero(slice);
@@ -2158,15 +2175,13 @@ CUDA_CALLABLE inline slice_t slice_adjust_indices(const slice_t& slice, int leng
     if (slice.start == SLICE_BEGIN) {
         start = slice.step < 0 ? length - 1 : 0;
     } else {
-        start = min(max(slice.start, -length), length);
-        start = start < 0 ? start + length : start;
+        start = slice_clamp_bound(slice.start, length, slice.step);
     }
 
     if (slice.stop == SLICE_END) {
         stop = slice.step < 0 ? -1 : length;
     } else {
-        stop = min(max(slice.stop, -length), length);
-        stop = stop < 0 ? stop + length : stop;
+        stop = slice_clamp_bound(slice.stop, length, slice.step);
     }
 
     return { start, stop, slice.step };
