@@ -1162,6 +1162,101 @@ def test_svd_2D_polar_grad(test, device, dtype, register_kernels=False):
         tape.zero()
 
 
+def test_svd_3D_polar_grad(test, device, dtype, register_kernels=False):
+    tol = {
+        np.float32: 1.0e-6,
+        np.float64: 1.0e-11,
+    }.get(dtype, 0)
+
+    wptype = wp.dtype_from_numpy(np.dtype(dtype))
+    vec3 = wp.types.vector(length=3, dtype=wptype)
+    mat33 = wp.types.matrix(shape=(3, 3), dtype=wptype)
+
+    def check_mat_svd3_polar(
+        m3: wp.array[mat33],
+        out: wp.array[wptype],
+    ):
+        tid = wp.tid()
+
+        U = mat33()
+        sigma = vec3()
+        V = mat33()
+
+        wp.svd3(m3[tid], U, sigma, V)
+
+        W = U * wp.transpose(V)
+        for i in range(3):
+            for j in range(3):
+                out[tid * 9 + i * 3 + j] = W[i, j]
+
+    kernel = getkernel(kernel_cache, check_mat_svd3_polar, suffix=dtype.__name__)
+
+    if register_kernels:
+        return
+
+    axis = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+    axis /= np.linalg.norm(axis)
+    angle = 0.7
+    K = np.array(
+        [
+            [0.0, -axis[2], axis[1]],
+            [axis[2], 0.0, -axis[0]],
+            [-axis[1], axis[0], 0.0],
+        ],
+        dtype=np.float64,
+    )
+    rot = np.eye(3) + np.sin(angle) * K + (1.0 - np.cos(angle)) * (K @ K)
+
+    mats = np.array(
+        [
+            np.eye(3),
+            2.0 * np.eye(3),
+            rot,
+            2.0 * rot,
+            np.diag([2.0, 1.0, -0.5]),
+            [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]],
+            [[3.0, 0.0, 0.0], [0.0, 4.0, 5.0], [0.0, 0.0, 6.0]],
+            np.eye(3) + 1.0e-3 * np.array([[1.0, 1.0, -1.0], [-1.0, -1.0, 1.0], [1.0, -1.0, 0.5]]),
+        ]
+    ).astype(dtype)
+    M = len(mats)
+    m3 = wp.array(mats, dtype=mat33, requires_grad=True, device=device)
+    out = wp.zeros(9 * M, dtype=wptype, requires_grad=True, device=device)
+
+    def polar3(A):
+        U_np, _, Vt_np = np.linalg.svd(A)
+        if np.linalg.det(U_np) * np.linalg.det(Vt_np) < 0.0:
+            U_np[:, 2] *= -1.0
+        return U_np @ Vt_np
+
+    def central_difference(A, dA):
+        return (polar3(A + dA) - polar3(A - dA)) / 2.0
+
+    mats64 = mats.astype(np.float64)
+    h = 1.0e-3
+    expected = np.zeros((9, M, 3, 3))
+    for k in range(M):
+        for ii in range(3):
+            for jj in range(3):
+                dA = np.zeros((3, 3))
+                dA[ii, jj] = h
+                coarse = central_difference(mats64[k], dA) / h
+                fine = central_difference(mats64[k], 0.5 * dA) / (0.5 * h)
+                expected[:, k, ii, jj] = ((4.0 * fine - coarse) / 3.0).reshape(9)
+
+    for component in range(9):
+        seed = np.zeros(9 * M, dtype=dtype)
+        seed[component::9] = 1.0
+
+        tape = wp.Tape()
+        with tape:
+            wp.launch(kernel, dim=M, inputs=[m3], outputs=[out], device=device)
+        tape.backward(grads={out: wp.array(seed, dtype=wptype, device=device)})
+
+        assert_np_equal(m3.grad.numpy().astype(np.float64), expected[component], tol=30 * tol)
+        tape.zero()
+
+
 def test_svd_2D_scale(test, device, dtype, register_kernels=False):
     tol = {
         np.float16: 3.0e-3,
@@ -4139,6 +4234,13 @@ for dtype in (np.float32, np.float64):
         TestMat,
         f"test_svd_2D_polar_grad_{dtype.__name__}",
         test_svd_2D_polar_grad,
+        devices=devices,
+        dtype=dtype,
+    )
+    add_function_test_register_kernel(
+        TestMat,
+        f"test_svd_3D_polar_grad_{dtype.__name__}",
+        test_svd_3D_polar_grad,
         devices=devices,
         dtype=dtype,
     )

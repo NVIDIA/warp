@@ -1428,6 +1428,148 @@ def test_slerp_grad(test, device, dtype, register_kernels=False):
     assert_np_equal(wcmp, wcmp_auto, tol=loss_tol)
 
 
+def test_slerp_near_rest_grad(test, device, dtype, register_kernels=False):
+    wptype = wp.dtype_from_numpy(np.dtype(dtype))
+    quat_type = wp.types.quaternion(wptype)
+
+    def slerp_near_rest_kernel(
+        q0: wp.array[quat_type],
+        q1: wp.array[quat_type],
+        t: wp.array[wptype],
+        out: wp.array[wptype],
+    ):
+        tid = wp.tid()
+        q = wp.quat_slerp(q0[tid], q1[tid], t[tid])
+        out[tid * 4 + 0] = q[0]
+        out[tid * 4 + 1] = q[1]
+        out[tid * 4 + 2] = q[2]
+        out[tid * 4 + 3] = q[3]
+
+    kernel = getkernel(slerp_near_rest_kernel, suffix=dtype.__name__)
+
+    if register_kernels:
+        return
+
+    def normalize_quat(q):
+        q = np.asarray(q, dtype=np.float64)
+        return q / np.linalg.norm(q)
+
+    def quat_mul(a, b):
+        ax, ay, az, aw = a
+        bx, by, bz, bw = b
+        return np.array(
+            [
+                aw * bx + ax * bw + ay * bz - az * by,
+                aw * by - ax * bz + ay * bw + az * bx,
+                aw * bz + ax * by - ay * bx + az * bw,
+                aw * bw - ax * bx - ay * by - az * bz,
+            ],
+            dtype=np.float64,
+        )
+
+    def quat_inv(q):
+        n2 = float(np.dot(q, q))
+        return np.array([-q[0], -q[1], -q[2], q[3]], dtype=np.float64) / n2
+
+    def quat_from_axis_angle(axis, angle):
+        axis = np.asarray(axis, dtype=np.float64)
+        axis = axis / np.linalg.norm(axis)
+        half = 0.5 * angle
+        s = np.sin(half)
+        return np.array([axis[0] * s, axis[1] * s, axis[2] * s, np.cos(half)], dtype=np.float64)
+
+    def slerp_ref(a, b, s):
+        q_inc = quat_mul(quat_inv(a), b)
+        v = q_inc[:3]
+        w = q_inc[3]
+        length = np.linalg.norm(v)
+        flip = -1.0 if w < 0.0 else 1.0
+        half_angle = np.arctan2(length, abs(w))
+        cs = np.cos(s * half_angle)
+        sn = np.sin(s * half_angle)
+        axis = (v / length) * flip if length > 0.0 else np.zeros(3, dtype=np.float64)
+        return quat_mul(a, np.array([axis[0] * sn, axis[1] * sn, axis[2] * sn, cs], dtype=np.float64))
+
+    q_id = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
+    q_a = normalize_quat([0.3, -0.5, 0.4, 0.7])
+    q_b = normalize_quat([-0.2, 0.6, -0.3, 0.7])
+    q_c = normalize_quat([0.2, 0.4, -0.5, 0.7])
+    q_d = normalize_quat([-0.4, 0.2, 0.5, 0.7])
+    q_e = normalize_quat([0.5, -0.3, -0.2, 0.8])
+
+    q0_np = np.array([q_id, q_a, q_b, q_c, q_d, q_e], dtype=dtype)
+    q1_np = np.array(
+        [
+            q_id,
+            q_a,
+            -q_b,
+            normalize_quat(quat_mul(q_c, quat_from_axis_angle([1.0, -2.0, 3.0], 1.0e-4))),
+            normalize_quat(quat_mul(q_d, quat_from_axis_angle([-3.0, 1.0, 2.0], 1.0e-6))),
+            normalize_quat(quat_mul(q_e, quat_from_axis_angle([2.0, 3.0, -1.0], 1.0e-8))),
+        ],
+        dtype=dtype,
+    )
+    t_np = np.array([0.35, 0.7, 0.25, 0.6, 0.5, 0.4], dtype=dtype)
+    n = len(q0_np)
+
+    q0 = wp.array(q0_np, dtype=quat_type, device=device, requires_grad=True)
+    q1 = wp.array(q1_np, dtype=quat_type, device=device, requires_grad=True)
+    t = wp.array(t_np, dtype=wptype, device=device, requires_grad=True)
+    out = wp.zeros(4 * n, dtype=wptype, device=device, requires_grad=True)
+
+    q0_64 = q0_np.astype(np.float64)
+    q1_64 = q1_np.astype(np.float64)
+    t_64 = t_np.astype(np.float64)
+    h = 1.0e-5
+
+    expected_q0 = np.zeros((4, n, 4), dtype=np.float64)
+    expected_q1 = np.zeros((4, n, 4), dtype=np.float64)
+    expected_t = np.zeros((4, n), dtype=np.float64)
+
+    for k in range(n):
+        for c in range(4):
+            dq = np.zeros(4, dtype=np.float64)
+            dq[c] = h
+            coarse = (slerp_ref(q0_64[k] + dq, q1_64[k], t_64[k]) - slerp_ref(q0_64[k] - dq, q1_64[k], t_64[k])) / (
+                2.0 * h
+            )
+            fine = (
+                slerp_ref(q0_64[k] + 0.5 * dq, q1_64[k], t_64[k]) - slerp_ref(q0_64[k] - 0.5 * dq, q1_64[k], t_64[k])
+            ) / h
+            expected_q0[:, k, c] = (4.0 * fine - coarse) / 3.0
+
+            coarse = (slerp_ref(q0_64[k], q1_64[k] + dq, t_64[k]) - slerp_ref(q0_64[k], q1_64[k] - dq, t_64[k])) / (
+                2.0 * h
+            )
+            fine = (
+                slerp_ref(q0_64[k], q1_64[k] + 0.5 * dq, t_64[k]) - slerp_ref(q0_64[k], q1_64[k] - 0.5 * dq, t_64[k])
+            ) / h
+            expected_q1[:, k, c] = (4.0 * fine - coarse) / 3.0
+
+        coarse = (slerp_ref(q0_64[k], q1_64[k], t_64[k] + h) - slerp_ref(q0_64[k], q1_64[k], t_64[k] - h)) / (2.0 * h)
+        fine = (slerp_ref(q0_64[k], q1_64[k], t_64[k] + 0.5 * h) - slerp_ref(q0_64[k], q1_64[k], t_64[k] - 0.5 * h)) / h
+        expected_t[:, k] = (4.0 * fine - coarse) / 3.0
+
+    tol = {
+        np.float32: 3.0e-5,
+        np.float64: 1.0e-10,
+    }[dtype]
+
+    for comp in range(4):
+        seed = np.zeros(4 * n, dtype=dtype)
+        seed[comp::4] = 1.0
+
+        tape = wp.Tape()
+        with tape:
+            wp.launch(kernel, dim=n, inputs=[q0, q1, t], outputs=[out], device=device)
+        tape.backward(grads={out: wp.array(seed, dtype=wptype, device=device)})
+
+        assert_np_equal(q0.grad.numpy().astype(np.float64), expected_q0[comp], tol=tol)
+        assert_np_equal(q1.grad.numpy().astype(np.float64), expected_q1[comp], tol=tol)
+        assert_np_equal(t.grad.numpy().astype(np.float64), expected_t[comp], tol=tol)
+        tape.zero()
+
+
 ############################################################
 
 
@@ -2548,6 +2690,15 @@ add_function_test(TestQuat, "test_scalar_quat_div", test_scalar_quat_div, device
 add_function_test(TestQuat, "test_quat_indexing_assign", test_quat_indexing_assign, devices=devices)
 add_function_test(TestQuat, "test_quat_slicing_assign", test_quat_slicing_assign, devices=devices)
 add_function_test(TestQuat, "test_quat_slicing_assign_backward", test_quat_slicing_assign_backward, devices=devices)
+
+for dtype in (np.float32, np.float64):
+    add_function_test_register_kernel(
+        TestQuat,
+        f"test_slerp_near_rest_grad_{dtype.__name__}",
+        test_slerp_near_rest_grad,
+        devices=devices,
+        dtype=dtype,
+    )
 
 
 if __name__ == "__main__":
