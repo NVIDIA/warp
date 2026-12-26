@@ -973,7 +973,7 @@ inline CUDA_CALLABLE void adj_quat_to_axis_angle(
         Compute l_inv = Compute(1) / l;
         vec_t<3, Compute> u = v * l_inv;
         vec_t<3, Compute> wide_adj_axis(adj_axis);
-        adj_v = (wide_adj_axis - u * dot(u, wide_adj_axis)) * (flip * l_inv);
+        adj_v = cross(u, cross(wide_adj_axis, u)) * (flip * l_inv);
 
         Compute D = Compute(2) * flip / (l * l + qw * qw);
         t_qx = D * u[0] * qw;
