@@ -128,6 +128,23 @@ def test_lambda(test, device):
     assert_np_equal(out.numpy(), expected, tol=1e-6)
 
 
+def test_lambda_shared_line(test, device):
+    """Map the lambda that was passed when other code shares its source line."""
+    a = wp.array([1.0, 2.0, 3.0], dtype=float, device=device)
+
+    # Use the result in the same expression.
+    assert_np_equal(wp.map(lambda x: x + 1.0, a).numpy(), np.array([2.0, 3.0, 4.0], dtype=np.float32))
+
+    # Define two lambdas on one line.
+    add_one, times_ten = [lambda x: x + 1.0, lambda x: x * 10.0]
+    assert_np_equal(wp.map(add_one, a).numpy(), np.array([2.0, 3.0, 4.0], dtype=np.float32))
+    assert_np_equal(wp.map(times_ten, a).numpy(), np.array([10.0, 20.0, 30.0], dtype=np.float32))
+
+    # Nest one call in another.
+    out = wp.map(lambda x: x * 10.0, wp.map(lambda x: x + 1.0, a))
+    assert_np_equal(out.numpy(), np.array([20.0, 30.0, 40.0], dtype=np.float32))
+
+
 def test_multiple_return_values(test, device):
     @wp.func
     def multiple_return(a: float):
@@ -614,6 +631,7 @@ class TestMap(unittest.TestCase):
 
 add_function_test(TestMap, "test_mixed_inputs", test_mixed_inputs, devices=devices)
 add_function_test(TestMap, "test_lambda", test_lambda, devices=devices)
+add_function_test(TestMap, "test_lambda_shared_line", test_lambda_shared_line, devices=devices)
 add_function_test(TestMap, "test_multiple_return_values", test_multiple_return_values, devices=devices)
 add_function_test(TestMap, "test_custom_struct_operator", test_custom_struct_operator, devices=devices)
 add_function_test(TestMap, "test_name_clash", test_name_clash, devices=devices)

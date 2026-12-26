@@ -56,6 +56,9 @@ _TID_MAX_EXTENT = 2**31
 # code object re-extracts through linecache's checkcache refresh (test_reload_references).
 _shared_function_sources = {}
 
+# Same keys, for lambdas: id(code object) -> (weakref to the code object, (source, body source)).
+_shared_lambda_sources = {}
+
 
 def _escape_line_directive_filename(filename: str) -> str:
     """Return ``filename`` escaped for the quoted filename field of a C/CUDA ``#line`` directive."""
@@ -2187,25 +2190,25 @@ def _parse_function_source(source: str, name: str) -> ast.Module | None:
 _source_parse_lock = threading.Lock()
 
 
-def _shared_source_for_code(code):
-    rec = _shared_function_sources.get(id(code))
+def _shared_source_for_code(code, cache=_shared_function_sources):
+    rec = cache.get(id(code))
     if rec is not None and rec[0]() is code:
         return rec[1]
     return None
 
 
-def _store_shared_source(code, entry):
+def _store_shared_source(code, entry, cache=_shared_function_sources):
     # Concurrent first declarations may both store (dict ops are GIL-atomic); the
     # last one wins and the loser keeps a private, equally valid entry.
     key = id(code)
 
     def _remove(ref, _key=key):
         # The id may already back a newer entry; only remove our own record.
-        rec = _shared_function_sources.get(_key)
+        rec = cache.get(_key)
         if rec is not None and rec[0] is ref:
-            del _shared_function_sources[_key]
+            del cache[_key]
 
-    _shared_function_sources[key] = (weakref.ref(code, _remove), entry)
+    cache[key] = (weakref.ref(code, _remove), entry)
 
 
 class AdjointUnsupportedError(TypeError):
@@ -7479,42 +7482,54 @@ class Adjoint:
 
     @staticmethod
     def extract_lambda_source(func, only_body=False) -> str | None:
+        # ``wp.map()`` extracts its lambda on every call, so parse the file only once per lambda.
+        code = inspect.unwrap(func).__code__
+        sources = _shared_source_for_code(code, _shared_lambda_sources)
+        if sources is None:
+            sources = Adjoint._find_lambda_source(code)
+            _store_shared_source(code, sources, _shared_lambda_sources)
+        source, body_source = sources
+        return body_source if only_body else source
+
+    @staticmethod
+    def _find_lambda_source(code: types.CodeType) -> tuple[str, str]:
+        """Read the source of a lambda and of its body from the file it was compiled from."""
         try:
-            source_lines = inspect.getsourcelines(func)[0]
-            source_lines[0] = source_lines[0][source_lines[0].index("lambda") :]
-        except OSError as e:
+            source = "".join(inspect.findsource(code)[0])
+            tree = ast.parse(source)
+        except (OSError, SyntaxError) as e:
             raise WarpCodegenError(
                 "Could not access lambda function source code. Please use a named function instead."
             ) from e
-        source = "".join(source_lines)
-        source = source[source.index("lambda") :].rstrip()
-        # Remove trailing unbalanced parentheses
-        while source.count("(") < source.count(")"):
-            source = source[:-1]
-        # extract lambda expression up until a comma, e.g. in the case of
-        # "map(lambda a: (a + 2.0, a + 3.0), a, return_kernel=True)"
-        si = max(source.rfind(")"), source.find(":"))
-        ci = source.find(",", si)
-        if ci != -1:
-            source = source[:ci]
-        tree = ast.parse(source)
-        lambda_source = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Lambda):
-                if only_body:
-                    # extract the body of the lambda function
-                    lambda_source = Adjoint.extract_node_source_from_lines(source_lines, node.body)
-                    if lambda_source is not None and "\n" in lambda_source:
-                        try:
-                            # Probe parseability; missing outer parentheses are the only fixable case.
-                            ast.parse(lambda_source, mode="eval")
-                        except SyntaxError:
-                            lambda_source = f"({lambda_source})"
-                else:
-                    # extract the entire lambda function
-                    lambda_source = Adjoint.extract_node_source_from_lines(source_lines, node)
-                    break
-        return lambda_source
+
+        nodes = [n for n in ast.walk(tree) if isinstance(n, ast.Lambda) and n.lineno == code.co_firstlineno]
+        if len(nodes) > 1:
+            # Several lambdas start on this line. Keep those whose body spans every instruction
+            # of the code object. Positions are missing if Python runs with ``-X no_debug_ranges``.
+            positions = [p for p in code.co_positions() if None not in p and p[0::2] != p[1::2]]
+            start = min(((line, col) for line, _, col, _ in positions), default=(0, 0))
+            end = max(((line, col) for _, line, _, col in positions), default=(0, 0))
+            nodes = [
+                n
+                for n in nodes
+                if (n.body.lineno, n.body.col_offset) <= start and end <= (n.body.end_lineno, n.body.end_col_offset)
+            ]
+        if not nodes:
+            raise WarpCodegenError(
+                "Could not locate the lambda function in its source file. "
+                "Please put it on its own line or use a named function instead."
+            )
+
+        # ``ast.walk()`` visits outer nodes first, so the last match is the innermost lambda.
+        node = nodes[-1]
+        body_source = ast.get_source_segment(source, node.body)
+        if "\n" in body_source:
+            try:
+                # Probe parseability; missing outer parentheses are the only fixable case.
+                ast.parse(body_source, mode="eval")
+            except SyntaxError:
+                body_source = f"({body_source})"
+        return ast.get_source_segment(source, node), body_source
 
     def extract_node_source(adj, node) -> str | None:
         return adj.extract_node_source_from_lines(adj.source_lines, node)
