@@ -296,7 +296,7 @@ def test_conjugate_solver_restart_validation(test, device):
     A, b = _make_identity_system(n=3, seed=123, dtype=wp.float64, device=device)
     x = wp.zeros_like(b)
 
-    for solver, state_type in ((cg, CG), (cr, CR)):
+    for solver, state_type in ((cg, CG), (cr, CR), (gmres, GMRES)):
         for value in (True, 1.5):
             with test.assertRaises(TypeError):
                 solver(A, b, x, run=False, restart=value)

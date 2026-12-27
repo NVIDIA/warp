@@ -1528,6 +1528,19 @@ class LinearSolverState:
         return self._run(A_op, b_arr, x_arr, M_op)
 
 
+def _validate_restart(restart, expected: str) -> int:
+    """Return ``restart`` as an ``int``, or raise if it is not a positive integer."""
+    if isinstance(restart, bool):
+        raise TypeError(f"restart must be {expected}")
+    try:
+        restart = operator.index(restart)
+    except TypeError as error:
+        raise TypeError(f"restart must be {expected}") from error
+    if restart < 1:
+        raise ValueError("restart must be positive")
+    return restart
+
+
 class _RestartableLinearSolverState(LinearSolverState):
     """Shared optional restart configuration for CG and CR."""
 
@@ -1550,14 +1563,7 @@ class _RestartableLinearSolverState(LinearSolverState):
         use_graph = _resolve_use_graph(type(self).__name__, use_graph, use_cuda_graph)
 
         if restart is not None:
-            if isinstance(restart, bool):
-                raise TypeError("restart must be an integer or None")
-            try:
-                restart = operator.index(restart)
-            except TypeError as error:
-                raise TypeError("restart must be an integer or None") from error
-            if restart < 1:
-                raise ValueError("restart must be positive")
+            restart = _validate_restart(restart, expected="an integer or None")
 
         self._restart = restart
         super().__init__(
@@ -2414,7 +2420,7 @@ class GMRES(LinearSolverState):
     ):
         use_graph = _resolve_use_graph(type(self).__name__, use_graph, use_cuda_graph)
 
-        self._restart = restart
+        self._restart = _validate_restart(restart, expected="an integer")
         self._is_left_preconditioner = is_left_preconditioner
         super().__init__(
             A,
@@ -2437,7 +2443,7 @@ class GMRES(LinearSolverState):
         batch_count = self._batch_count
 
         # Cap restart at maxiter; align check_every with restart
-        restart = min(self._restart, self._maxiter)
+        restart = max(1, min(self._restart, self._maxiter))
         self._restart = restart
         if self._check_every > 0:
             self._check_every = max(restart, self._check_every)
@@ -2717,7 +2723,9 @@ def gmres(
         If ``run`` is ``False``: a :class:`~warp.optim.linear.GMRES` functor with all temporary buffers pre-allocated.
 
     Raises:
-        TypeError: If ``use_cuda_graph`` is passed with a ``use_graph`` other than ``None``.
+        TypeError: If ``restart`` is not an integer, or if ``use_cuda_graph`` is passed with a ``use_graph``
+            other than ``None``.
+        ValueError: If ``restart`` is not positive.
         RuntimeError: If ``run`` is ``True`` during graph capture with ``check_every`` > 0.
 
     If both `tol` and `atol` are provided, the absolute tolerance used as the termination criterion for the residual norm is ``max(atol, tol * norm(b))``.
