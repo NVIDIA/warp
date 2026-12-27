@@ -1660,6 +1660,23 @@ def test_array_cast_multidim(test, device):
     assert_np_equal(result.numpy(), np.array((1, 2), dtype=np.int32))
 
 
+def test_array_cast_half_and_bool(test, device):
+    dtypes = [wp.float16]
+    if device.is_cpu or device.arch >= 80:
+        dtypes.append(wp.bfloat16)
+
+    for dtype in dtypes:
+        with test.subTest(dtype=dtype.__name__):
+            values = wp.array((0.0, -0.0, 0.5, 2.0), dtype=dtype, device=device)
+            result = wp.zeros(4, dtype=wp.bool, device=device)
+            wp.utils.array_cast(values, result)
+            assert_np_equal(result.numpy(), np.array((False, False, True, True)))
+
+            weights = wp.zeros(4, dtype=dtype, device=device)
+            wp.utils.array_cast(result, weights)
+            test.assertEqual([float(w) for w in weights.list()], [0.0, 0.0, 1.0, 1.0])
+
+
 def test_array_cast_error_shape_mismatch(test, device):
     values = wp.zeros((2, 3), dtype=wp.float32, device=device)
     result = wp.zeros((3, 2), dtype=wp.float64, device=device)
@@ -2225,6 +2242,7 @@ add_function_test(
 )
 add_function_test(TestUtils, "test_array_cast", test_array_cast, devices=devices)
 add_function_test(TestUtils, "test_array_cast_multidim", test_array_cast_multidim, devices=devices)
+add_function_test(TestUtils, "test_array_cast_half_and_bool", test_array_cast_half_and_bool, devices=devices)
 add_function_test(
     TestUtils, "test_array_cast_error_shape_mismatch", test_array_cast_error_shape_mismatch, devices=devices
 )

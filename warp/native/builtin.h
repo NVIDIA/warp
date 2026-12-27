@@ -191,6 +191,7 @@ struct half {
     CUDA_CALLABLE inline operator uint32() const { return uint32(half_to_float(*this)); }
     CUDA_CALLABLE inline operator int64() const { return int64(half_to_float(*this)); }
     CUDA_CALLABLE inline operator uint64() const { return uint64(half_to_float(*this)); }
+    CUDA_CALLABLE inline operator bool() const { return half_to_float(*this) != 0; }
 };
 
 static_assert(sizeof(half) == 2, "Size of half / float16 type must be 2-bytes");
@@ -260,6 +261,7 @@ struct wp_bfloat16 {
     CUDA_CALLABLE inline operator uint32() const { return static_cast<uint32>(bfloat16_to_float(*this)); }
     CUDA_CALLABLE inline operator int64() const { return static_cast<int64>(bfloat16_to_float(*this)); }
     CUDA_CALLABLE inline operator uint64() const { return static_cast<uint64>(bfloat16_to_float(*this)); }
+    CUDA_CALLABLE inline operator bool() const { return bfloat16_to_float(*this) != 0; }
 };
 
 static_assert(sizeof(wp_bfloat16) == 2, "Size of wp_bfloat16 / bfloat16 type must be 2-bytes");
