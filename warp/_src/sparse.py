@@ -3127,18 +3127,21 @@ def bsr_set_transpose(
 def bsr_transposed(A: BsrMatrixOrExpression) -> BsrMatrix:
     """Return a copy of the transposed matrix ``A``."""
 
-    if A.block_shape == (1, 1):
-        block_type = A.values.dtype
+    # bsr_set_transpose() applies the scale, only the layout is needed here
+    mat, _ = _extract_matrix_and_scale(A)
+
+    if mat.block_shape == (1, 1):
+        block_type = mat.values.dtype
     else:
-        block_type = wp.types.matrix(shape=A.block_shape[::-1], dtype=A.scalar_type)
+        block_type = wp.types.matrix(shape=mat.block_shape[::-1], dtype=mat.scalar_type)
 
     transposed = bsr_zeros(
-        rows_of_blocks=A.ncol,
-        cols_of_blocks=A.nrow,
+        rows_of_blocks=mat.ncol,
+        cols_of_blocks=mat.nrow,
         block_type=block_type,
-        device=A.device,
+        device=mat.device,
     )
-    transposed.values.requires_grad = A.requires_grad
+    transposed.values.requires_grad = mat.requires_grad
     bsr_set_transpose(dest=transposed, src=A)
     return transposed
 

@@ -2194,6 +2194,20 @@ def test_bsr_scaled_expression_add_sub(test, device):
     assert_np_equal(_bsr_to_dense(y), y_dense, 0.0001)
 
 
+def test_bsr_transposed_scaled_expression(test, device):
+    # bsr_transposed() accepts scaled expressions and applies their scale
+    rows = wp.array([0, 0, 1, 2], dtype=int, device=device)
+    cols = wp.array([1, 3, 0, 2], dtype=int, device=device)
+    vals = wp.array([1.0, 2.0, 3.0, 4.0], dtype=float, device=device)
+    x = bsr_from_triplets(3, 4, rows, cols, vals)
+    x_dense = _bsr_to_dense(x)
+
+    assert_np_equal(_bsr_to_dense(bsr_transposed(2.0 * x)), 2.0 * x_dense.T, 0.0001)
+
+    # the operand must be left untouched
+    assert_np_equal(_bsr_to_dense(x), x_dense, 0.0001)
+
+
 def _bsr_with_values(bsr, values):
     """Return a matrix with the topology of ``bsr`` and the given values, for densifying gradients."""
     view = bsr_zeros(bsr.nrow, bsr.ncol, values.dtype, device=bsr.device)
@@ -3051,6 +3065,9 @@ add_function_test(
     devices=devices,
 )
 add_function_test(TestSparse, "test_bsr_scaled_expression_add_sub", test_bsr_scaled_expression_add_sub, devices=devices)
+add_function_test(
+    TestSparse, "test_bsr_transposed_scaled_expression", test_bsr_transposed_scaled_expression, devices=devices
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
