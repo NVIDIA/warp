@@ -12397,6 +12397,9 @@ class Launch:
             index: The index of the param to set.
             value: The value to set the param to.
         """
+        # the packed params hold the launch bounds first, so a negative index must be resolved
+        index = range(len(self.kernel.adj.args))[index]
+
         arg_type = self.kernel.adj.args[index].type
         arg_name = self.kernel.adj.args[index].label
 
@@ -12438,6 +12441,8 @@ class Launch:
             to track region IDs; passing a raw ctype struct bypasses that. Use
             ``set_param_at_index()`` instead when a CPU graph capture is active.
         """
+        index = range(len(self.kernel.adj.args))[index]
+
         if adjoint:
             params_index = index + len(self.kernel.adj.args) + 1
         else:
