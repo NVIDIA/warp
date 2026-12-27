@@ -920,6 +920,17 @@ def test_bsr_assign_masked(test, device):
     assert_np_equal(res, ref, 0.0001)
 
 
+def test_bsr_transposed_scaled(test, device):
+    rows = wp.array([0, 1], dtype=int, device=device)
+    cols = wp.array([2, 0], dtype=int, device=device)
+    values = wp.array([1.0, 3.0], dtype=wp.float64, device=device)
+    A = bsr_from_triplets(2, 3, rows, cols, values)
+
+    result = bsr_transposed(2.0 * A)
+    test.assertEqual(result.dtype, A.dtype)
+    assert_np_equal(_bsr_to_dense(result), 2.0 * _bsr_to_dense(A).T)
+
+
 def make_test_bsr_transpose(block_shape, scalar_type):
     def test_bsr_transpose(test, device):
         rng = np.random.default_rng(123)
@@ -2872,6 +2883,7 @@ add_function_test(TestSparse, "test_bsr_from_triplets_gradient", test_bsr_from_t
 add_function_test(TestSparse, "test_bsr_compress_gradient", test_bsr_compress_gradient, devices=devices)
 add_function_test(TestSparse, "test_bsr_compress_structure_only", test_bsr_compress_structure_only, devices=devices)
 
+add_function_test(TestSparse, "test_bsr_transposed_scaled", test_bsr_transposed_scaled, devices=devices)
 add_function_test(TestSparse, "test_csr_transpose", make_test_bsr_transpose((1, 1), wp.float32), devices=devices)
 add_function_test(
     TestSparse, "test_bsr_transpose_padded_column_bounds", test_bsr_transpose_padded_column_bounds, devices=devices
