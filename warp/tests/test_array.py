@@ -1238,6 +1238,21 @@ def test_full_scalar(test, device):
         assert_np_equal(na, np.full(shape, fill_value, dtype=np.float32))
 
 
+def test_full_numpy_scalar(test, device):
+    """Check that the dtype is inferred from NumPy scalars and 0-d arrays."""
+    for np_type, wp_type in wp._src.types.np_dtype_to_warp_type.items():
+        if not isinstance(np_type, type):
+            continue
+        for value in (np_type(1), np.array(1, dtype=np_type)):
+            with test.subTest(dtype=np_type.__name__, value_type=type(value).__name__):
+                a = wp.full(3, value, device=device)
+                test.assertEqual(a.dtype, wp_type)
+                assert_np_equal(a.numpy(), np.full(3, 1, dtype=np_type))
+
+    with test.assertRaisesRegex(ValueError, "Failed to convert complex128 to a Warp data type"):
+        wp.full(3, np.complex128(1), device=device)
+
+
 def test_full_vector(test, device):
     dim = 4
 
@@ -5228,6 +5243,7 @@ add_function_test(TestArray, "test_fill_matrix", test_fill_matrix, devices=devic
 add_function_test(TestArray, "test_fill_struct", test_fill_struct, devices=devices)
 add_function_test(TestArray, "test_fill_slices", test_fill_slices, devices=devices)
 add_function_test(TestArray, "test_full_scalar", test_full_scalar, devices=devices)
+add_function_test(TestArray, "test_full_numpy_scalar", test_full_numpy_scalar, devices=devices)
 add_function_test(TestArray, "test_full_vector", test_full_vector, devices=devices)
 add_function_test(TestArray, "test_full_matrix", test_full_matrix, devices=devices)
 add_function_test(TestArray, "test_full_struct", test_full_struct, devices=devices)
