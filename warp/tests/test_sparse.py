@@ -2259,6 +2259,153 @@ def make_test_bsr_mv_gradient(block_shape, scalar_type):
     return test_bsr_mv_gradient
 
 
+def _make_symmetric_gradient_test_bsr(nrow, block_shape, scalar_type, topology, rng, device):
+    """Build a symmetric matrix whose values require gradients, with compact or padded storage."""
+    block_type = wp.types.matrix(shape=block_shape, dtype=scalar_type) if block_shape != (1, 1) else scalar_type
+    base = _make_gradient_test_bsr(nrow, nrow, block_shape, scalar_type, "compact", rng, device, nnz=nrow * 2)
+    sym = bsr_axpy(base, bsr_transposed(base))
+    if topology == "padded":
+        rows = sym.uncompress_rows()
+        cols = sym.columns[: sym.nnz]
+        vals = sym.values[: sym.nnz]
+        bsr = bsr_zeros(nrow, nrow, block_type, device=device, row_capacity=nrow)
+        bsr_set_from_triplets(bsr, rows, cols, vals, topology="padded")
+        bsr.values.requires_grad = True
+        return bsr
+    sym.values.requires_grad = True
+    return sym
+
+
+def make_test_bsr_mv_self_adjoint_gradient(block_shape, scalar_type):
+    def test_bsr_mv_self_adjoint_gradient(test, device):
+        """Check bsr_mv gradients and non-transposed backward reuse with self_adjoint=True."""
+        from warp._src import sparse as sparse_internal  # noqa: PLC0415
+
+        rng = np.random.default_rng(123)
+        tol = 1.0e-4 if scalar_type == wp.float32 else 1.0e-10
+        alpha, beta = -1.5, 0.5
+
+        for topology in ("compact", "padded"):
+            for transpose in (False, True):
+                A = _make_symmetric_gradient_test_bsr(4, block_shape, scalar_type, topology, rng, device)
+                A_dense = _bsr_to_dense(A)
+                scale = 2.0
+
+                x = wp.array(rng.random(A_dense.shape[1]), dtype=scalar_type, device=device, requires_grad=True)
+                y = wp.array(rng.random(A_dense.shape[0]), dtype=scalar_type, device=device, requires_grad=True)
+                y_adj = rng.random(A_dense.shape[0])
+                x_np = x.numpy()
+
+                with wp.Tape() as tape:
+                    bsr_mv(scale * A, x, y, alpha=alpha, beta=beta, transpose=transpose, self_adjoint=True)
+                with mock.patch.object(
+                    sparse_internal, "make_bsr_mv_transpose_kernel", wraps=sparse_internal.make_bsr_mv_transpose_kernel
+                ) as transpose_spy:
+                    tape.backward(grads={y: wp.array(y_adj, dtype=scalar_type, device=device)})
+
+                test.assertEqual(transpose_spy.call_count, 0)
+                eff_alpha = scale * alpha
+                A_adj_expected = eff_alpha * (np.outer(x_np, y_adj) if transpose else np.outer(y_adj, x_np))
+                np.testing.assert_allclose(_bsr_dense_grad(A), A_adj_expected * _bsr_dense_mask(A), rtol=tol, atol=tol)
+                np.testing.assert_allclose(x.grad.numpy(), eff_alpha * A_dense @ y_adj, rtol=tol, atol=tol)
+                np.testing.assert_allclose(y.grad.numpy(), beta * y_adj, rtol=tol, atol=tol)
+
+        # Verify aliasing (x and y share storage) also skips the transposed kernel.
+        A = _make_symmetric_gradient_test_bsr(4, block_shape, scalar_type, "compact", rng, device)
+        A_dense = _bsr_to_dense(A)
+        x_in = rng.random(A_dense.shape[1])
+        x_adj = rng.random(A_dense.shape[1])
+        x = wp.array(x_in, dtype=scalar_type, device=device, requires_grad=True)
+        with wp.Tape() as tape:
+            bsr_mv(A, x, x, alpha=2.0, beta=-0.5, self_adjoint=True)
+        with mock.patch.object(
+            sparse_internal, "make_bsr_mv_transpose_kernel", wraps=sparse_internal.make_bsr_mv_transpose_kernel
+        ) as transpose_spy:
+            tape.backward(grads={x: wp.array(x_adj, dtype=scalar_type, device=device)})
+        test.assertEqual(transpose_spy.call_count, 0)
+        np.testing.assert_allclose(
+            _bsr_dense_grad(A), 2.0 * np.outer(x_adj, x_in) * _bsr_dense_mask(A), rtol=tol, atol=tol
+        )
+        np.testing.assert_allclose(x.grad.numpy(), 2.0 * A_dense @ x_adj - 0.5 * x_adj, rtol=tol, atol=tol)
+
+    return test_bsr_mv_self_adjoint_gradient
+
+
+def test_bsr_mv_self_adjoint_behavior(test, device):
+    """Check self_adjoint validation, asymmetric hint behavior, batched tape reuse, and tiled backward."""
+    from warp._src import sparse as sparse_internal  # noqa: PLC0415
+
+    rng = np.random.default_rng(42)
+    dev = wp.get_device(device)
+
+    # Non-square matrices must be rejected upfront.
+    rect = _make_gradient_test_bsr(3, 4, (1, 1), wp.float64, "compact", rng, device, nnz=5)
+    with test.assertRaisesRegex(ValueError, "square"):
+        bsr_mv(rect, wp.ones(4, dtype=wp.float64, device=device), self_adjoint=True)
+
+    # Asymmetric square matrix confirms self_adjoint actually switches the backward operator to A (not A^T).
+    asym = bsr_from_triplets(
+        2,
+        2,
+        wp.array([0, 0, 1], dtype=int, device=device),
+        wp.array([0, 1, 1], dtype=int, device=device),
+        wp.array([2.0, 3.0, 4.0], dtype=wp.float64, device=device),
+    )
+    asym_dense = _bsr_to_dense(asym)
+    x = wp.array([1.0, 2.0], dtype=wp.float64, device=device, requires_grad=True)
+    y_adj = np.array([5.0, 7.0])
+    with wp.Tape() as tape:
+        y = bsr_mv(asym, x, self_adjoint=True)
+    tape.backward(grads={y: wp.array(y_adj, dtype=wp.float64, device=device)})
+    np.testing.assert_allclose(x.grad.numpy(), asym_dense @ y_adj, rtol=1e-12, atol=1e-12)
+
+    # Batched bsr_mv on a tape forwards self_adjoint through the loop strategy.
+    A = _make_symmetric_gradient_test_bsr(5, (1, 1), wp.float64, "compact", rng, device)
+    A_dense = _bsr_to_dense(A)
+    X_np, Y_np, Y_adj = rng.normal(size=(3, 3, 5))
+    X = wp.array(X_np, dtype=wp.float64, device=device, requires_grad=True)
+    Y = wp.array(Y_np, dtype=wp.float64, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        bsr_mv(A, X, Y, alpha=2.0, beta=0.5, self_adjoint=True)
+    with mock.patch.object(
+        sparse_internal, "make_bsr_mv_transpose_kernel", wraps=sparse_internal.make_bsr_mv_transpose_kernel
+    ) as transpose_spy:
+        tape.backward(grads={Y: wp.array(Y_adj, dtype=wp.float64, device=device)})
+    test.assertEqual(transpose_spy.call_count, 0)
+    np.testing.assert_allclose(X.grad.numpy(), 2.0 * Y_adj @ A_dense, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(Y.grad.numpy(), 0.5 * Y_adj, rtol=1e-12, atol=1e-12)
+
+    # Large symmetric matrices on CUDA can use the tiled non-transposed kernel in the backward pass.
+    if dev.is_cuda:
+        n = 140
+        dense = rng.normal(size=(n, n)).astype(np.float32)
+        dense = 0.5 * (dense + dense.T)
+        rows_np, cols_np = np.nonzero(np.ones((n, n), dtype=bool))
+        large_A = bsr_from_triplets(
+            n,
+            n,
+            wp.array(rows_np, dtype=int, device=device),
+            wp.array(cols_np, dtype=int, device=device),
+            wp.array(dense[rows_np, cols_np], dtype=wp.float32, device=device),
+        )
+        x_large = wp.array(rng.normal(size=n).astype(np.float32), dtype=wp.float32, device=device, requires_grad=True)
+        y_adj_large = rng.normal(size=n).astype(np.float32)
+        with wp.Tape() as tape:
+            y_large = bsr_mv(large_A, x_large, self_adjoint=True)
+        with (
+            mock.patch.object(
+                sparse_internal, "make_bsr_mv_transpose_kernel", wraps=sparse_internal.make_bsr_mv_transpose_kernel
+            ) as transpose_spy,
+            mock.patch.object(
+                sparse_internal, "make_bsr_mv_tiled_kernel", wraps=sparse_internal.make_bsr_mv_tiled_kernel
+            ) as tiled_spy,
+        ):
+            tape.backward(grads={y_large: wp.array(y_adj_large, dtype=wp.float32, device=device)})
+        test.assertEqual(transpose_spy.call_count, 0)
+        test.assertGreater(tiled_spy.call_count, 0)
+        np.testing.assert_allclose(x_large.grad.numpy(), dense @ y_adj_large, rtol=1e-4, atol=1e-4)
+
+
 def test_bsr_mv_gradient_aliasing(test, device):
     """Check bsr_mv gradients when x and y are the same array and when y is allocated by bsr_mv."""
     rng = np.random.default_rng(123)
@@ -2915,6 +3062,19 @@ add_function_test(TestSparse, "test_bsr_mv_1_3", make_test_bsr_mv((1, 3), wp.flo
 add_function_test(TestSparse, "test_bsr_mv_3_3", make_test_bsr_mv((3, 3), wp.float64), devices=devices)
 
 add_function_test(TestSparse, "test_csr_mv_gradient", make_test_bsr_mv_gradient((1, 1), wp.float32), devices=devices)
+add_function_test(
+    TestSparse,
+    "test_csr_mv_self_adjoint_gradient",
+    make_test_bsr_mv_self_adjoint_gradient((1, 1), wp.float32),
+    devices=devices,
+)
+add_function_test(
+    TestSparse,
+    "test_bsr_mv_self_adjoint_gradient_2_2",
+    make_test_bsr_mv_self_adjoint_gradient((2, 2), wp.float64),
+    devices=devices,
+)
+add_function_test(TestSparse, "test_bsr_mv_self_adjoint_behavior", test_bsr_mv_self_adjoint_behavior, devices=devices)
 add_function_test(
     TestSparse, "test_bsr_mv_gradient_2_3", make_test_bsr_mv_gradient((2, 3), wp.float64), devices=devices
 )

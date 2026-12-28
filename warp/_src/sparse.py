@@ -5309,6 +5309,7 @@ def _bsr_mv_record_adjoint(
     alpha: float,
     beta: float,
     transpose: bool,
+    self_adjoint: bool = False,
 ):
     """Record the adjoint of ``y := alpha * op(A) x + beta * y`` on ``tape``.
 
@@ -5322,6 +5323,7 @@ def _bsr_mv_record_adjoint(
         alpha: Scaling factor of the product, including any scaling of ``A``.
         beta: Scaling factor of the input ``y``.
         transpose: Whether the forward product used the transpose of ``A``.
+        self_adjoint: Whether ``A`` is symmetric, allowing the vector adjoint to reuse the non-transposed kernel.
     """
     # Like kernel inputs, the arrays are captured by reference. Products that rebuild a matrix
     # topology move it to new arrays first, so the captured ones are not overwritten.
@@ -5346,11 +5348,12 @@ def _bsr_mv_record_adjoint(
 
             if x.grad is not None and alpha != 0.0:
                 A_view = _bsr_view(captured_A, source=A)
+                adjoint_transpose = False if self_adjoint else not transpose
                 if x.grad.ptr == y.grad.ptr:
                     # x and y alias: adj_y := alpha * op(A)^T adj_y + scale * adj_y
-                    bsr_mv(A_view, y.grad, y.grad, alpha=alpha, beta=y_adj_scale, transpose=not transpose)
+                    bsr_mv(A_view, y.grad, y.grad, alpha=alpha, beta=y_adj_scale, transpose=adjoint_transpose)
                     return
-                bsr_mv(A_view, y.grad, x.grad, alpha=alpha, beta=1.0, transpose=not transpose)
+                bsr_mv(A_view, y.grad, x.grad, alpha=alpha, beta=1.0, transpose=adjoint_transpose)
 
             _scale_adjoint(y_adj, y_adj_scale)
 
@@ -5414,6 +5417,7 @@ def bsr_mv(
     work_buffer: Array[Vector[Scalar, Rows] | Scalar] | None = None,
     tile_size: int = 0,
     algorithm: Literal["auto", "loop", "rows", "columns"] = "auto",
+    self_adjoint: bool = False,
 ) -> Array[Vector[Scalar, Rows] | Scalar]:
     """Perform the sparse matrix-vector product ``y := alpha * A * x + beta * y`` and return ``y``.
 
@@ -5465,6 +5469,9 @@ def bsr_mv(
           Explicit choices always run the named strategy and raise :class:`ValueError` where it is
           unsupported, including for operands that require gradients, since ``"rows"`` and
           ``"columns"`` are forward-only. A single vector requires ``"auto"`` or ``"loop"``.
+        self_adjoint: If ``True``, declare that ``A`` is symmetric (``A^T = A``) so a recorded backward
+          pass reuses the deterministic, non-transposed kernel for the ``x`` adjoint instead of switching
+          ``transpose``. Not verified at runtime; passing ``True`` requires ``A`` to be square.
 
     When recorded on a :class:`warp.Tape`, the product is differentiable with respect to ``x``, the input ``y``
     and the values of ``A``, restricted to its non-zero topology. For a batch of vectors, ``"auto"`` and
@@ -5473,6 +5480,9 @@ def bsr_mv(
 
     A, A_scale = _extract_matrix_and_scale(A)
     alpha *= A_scale
+
+    if self_adjoint and A.shape[0] != A.shape[1]:
+        raise ValueError(f"self_adjoint requires a square matrix, got shape {A.shape}")
 
     if transpose:
         block_shape = A.block_shape[1], A.block_shape[0]
@@ -5520,7 +5530,9 @@ def bsr_mv(
         _validate_tile_size(device, tile_size)
 
     if batched:
-        _bsr_mv_batch(A, x, y, alpha, beta, transpose, work_buffer, tile_size, algorithm, nrow, ncol, block_shape)
+        _bsr_mv_batch(
+            A, x, y, alpha, beta, transpose, work_buffer, tile_size, algorithm, nrow, ncol, block_shape, self_adjoint
+        )
         return y
     if algorithm not in ("auto", "loop"):
         raise ValueError(f"algorithm={algorithm!r} requires a 2D batch of vectors")
@@ -5541,7 +5553,7 @@ def bsr_mv(
         )
 
     if y.grad is not None:
-        _bsr_mv_record_adjoint(tape, A, x, x_values, y, alpha.value, beta.value, transpose)
+        _bsr_mv_record_adjoint(tape, A, x, x_values, y, alpha.value, beta.value, transpose, self_adjoint)
 
     return y
 
@@ -5647,7 +5659,9 @@ def _batch_view(array, count, scalar_count, scalar_type, name):
     return array.reshape((count, scalar_count))
 
 
-def _bsr_mv_batch(A, x, y, alpha, beta, transpose, work_buffer, tile_size, algorithm, nrow, ncol, block_shape):
+def _bsr_mv_batch(
+    A, x, y, alpha, beta, transpose, work_buffer, tile_size, algorithm, nrow, ncol, block_shape, self_adjoint=False
+):
     count = x.shape[0]
     device = A.values.device
     alpha, beta = float(alpha.value), float(beta.value)
@@ -5670,7 +5684,7 @@ def _bsr_mv_batch(A, x, y, alpha, beta, transpose, work_buffer, tile_size, algor
                 row_buffer = row_buffer.view(A.scalar_type).flatten()
             row_buffer = row_buffer[: y_rows.shape[1]]
         for r in range(count):
-            bsr_mv(A, x_rows[r], y_rows[r], alpha, beta, transpose, row_buffer, tile_size)
+            bsr_mv(A, x_rows[r], y_rows[r], alpha, beta, transpose, row_buffer, tile_size, self_adjoint=self_adjoint)
         return
     if tile_size != 0:
         raise ValueError(f"tile_size applies to algorithm='loop', not {algorithm!r}")
