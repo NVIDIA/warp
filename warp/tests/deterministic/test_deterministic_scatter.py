@@ -843,6 +843,68 @@ def test_atomic_bfloat16_deterministic(test, device):
     )
 
 
+def test_atomic_half_gpu_to_gpu_large_sum(test, device):
+    """Verify ``gpu_to_gpu`` float16 reduction accumulates in float32 without stalling at 2048."""
+    n = 4096
+    out_size = 1
+    data = wp.ones(n, dtype=wp.float16, device=device)
+    indices = wp.zeros(n, dtype=wp.int32, device=device)
+
+    old_det = _get_test_module_options()["deterministic"]
+    try:
+        _set_test_module_options({"deterministic": wp.DeterministicMode.GPU_TO_GPU})
+
+        def launch_once():
+            output = wp.zeros(out_size, dtype=wp.float16, device=device)
+            wp.launch(
+                atomic_half_kernel,
+                dim=n,
+                inputs=[data, indices],
+                outputs=[output],
+                device=device,
+            )
+            return output.numpy().copy()
+
+        result = assert_equal_repeated(launch_once)
+    finally:
+        _set_test_module_options({"deterministic": old_det})
+
+    np.testing.assert_allclose(result, np.array([4096.0], dtype=np.float16), rtol=0.0, atol=0.0)
+
+
+def test_atomic_bfloat16_gpu_to_gpu_large_sum(test, device):
+    """Verify ``gpu_to_gpu`` bfloat16 reduction accumulates in float32 without stalling at 256."""
+    if device.arch < 80:
+        test.skipTest("bfloat16 atomics require CUDA architecture >= 80")
+
+    n = 4096
+    out_size = 1
+    data = wp.ones(n, dtype=wp.bfloat16, device=device)
+    indices = wp.zeros(n, dtype=wp.int32, device=device)
+
+    old_det = _get_test_module_options()["deterministic"]
+    try:
+        _set_test_module_options({"deterministic": wp.DeterministicMode.GPU_TO_GPU})
+
+        def launch_once():
+            output = wp.zeros(out_size, dtype=wp.bfloat16, device=device)
+            wp.launch(
+                atomic_bfloat16_kernel,
+                dim=n,
+                inputs=[data, indices],
+                outputs=[output],
+                device=device,
+            )
+            values = output.numpy()
+            return _bfloat16_numpy_bits(values), _bfloat16_numpy_to_float32(values)
+
+        _, result = assert_equal_repeated(launch_once)
+    finally:
+        _set_test_module_options({"deterministic": old_det})
+
+    np.testing.assert_allclose(result, np.array([4096.0], dtype=np.float32), rtol=0.0, atol=0.0)
+
+
 def test_atomic_double_deterministic(test, device):
     """Verify deterministic mode with float64 atomics."""
     n = 2048
@@ -1233,6 +1295,7 @@ for _name in (
     "test_column_slice_atomic_add",
     "test_transposed_2d_atomic_add",
     "test_atomic_half_deterministic",
+    "test_atomic_half_gpu_to_gpu_large_sum",
     "test_atomic_double_deterministic",
     "test_vec3_atomic_add_deterministic",
     "test_vec3_atomic_minmax_deterministic",
@@ -1254,6 +1317,7 @@ for _name in (
 
 _add("test_scatter_add_correctness", devices=all_devices)
 _add("test_atomic_bfloat16_deterministic", devices=bfloat16_cuda_devices, check_output=False)
+_add("test_atomic_bfloat16_gpu_to_gpu_large_sum", devices=bfloat16_cuda_devices, check_output=False)
 
 
 if __name__ == "__main__":

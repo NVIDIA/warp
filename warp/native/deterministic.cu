@@ -823,6 +823,20 @@ __global__ void apply_reduced_runs_kernel(
     }
 }
 
+template <typename T> struct ReduceAccumType {
+    using type = T;
+};
+
+template <> struct ReduceAccumType<wp::half> {
+    using type = float;
+};
+
+#ifndef WP_NO_BFLOAT16
+template <> struct ReduceAccumType<wp::bfloat16> {
+    using type = float;
+};
+#endif
+
 // Kernel that walks the sorted scatter records and applies a deterministic
 // segmented reduction.  Each thread handles one contiguous run of records that
 // target the same destination index.
@@ -863,34 +877,37 @@ __global__ void deterministic_reduce_kernel(
     // Accumulate each segment sequentially to preserve a deterministic
     // left-to-right order. This intentionally favors determinism over
     // throughput for highly contended destinations in gpu_to_gpu mode.
+    // Widen 16-bit floating-point types to float so sequential summation does
+    // not stall at 2048 (half) or 256 (bfloat16).
+    using acc_t = typename ReduceAccumType<T>::type;
     for (int c = 0; c < components; ++c) {
-        T accum = values[base + c];
+        acc_t accum = static_cast<acc_t>(values[base + c]);
         for (int i = tid + 1; i < num_records; ++i) {
             if (dest_index_from_key(sorted_keys[i]) != my_dest)
                 break;
             T val = values[static_cast<int64_t>(sorted_indices[i]) * components + c];
             switch (op) {
             case REDUCE_OP_ADD:
-                accum = accum + val;
+                accum = accum + static_cast<acc_t>(val);
                 break;
             case REDUCE_OP_MIN:
-                accum = wp::min(accum, val);
+                accum = wp::min(accum, static_cast<acc_t>(val));
                 break;
             case REDUCE_OP_MAX:
-                accum = wp::max(accum, val);
+                accum = wp::max(accum, static_cast<acc_t>(val));
                 break;
             }
         }
 
         switch (op) {
         case REDUCE_OP_ADD:
-            dest_array[dest_base + c] = dest_array[dest_base + c] + accum;
+            dest_array[dest_base + c] = static_cast<T>(static_cast<acc_t>(dest_array[dest_base + c]) + accum);
             break;
         case REDUCE_OP_MIN:
-            dest_array[dest_base + c] = wp::min(dest_array[dest_base + c], accum);
+            dest_array[dest_base + c] = static_cast<T>(wp::min(static_cast<acc_t>(dest_array[dest_base + c]), accum));
             break;
         case REDUCE_OP_MAX:
-            dest_array[dest_base + c] = wp::max(dest_array[dest_base + c], accum);
+            dest_array[dest_base + c] = static_cast<T>(wp::max(static_cast<acc_t>(dest_array[dest_base + c]), accum));
             break;
         }
     }
