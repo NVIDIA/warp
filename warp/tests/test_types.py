@@ -1573,7 +1573,7 @@ class TestTypes(unittest.TestCase):
         self.assertEqual(float(wp.float16(1 / 3)), float(np.float16(1 / 3)))
         self.assertEqual(float(wp.bfloat16(1 / 3)), 0.333984375)
         self.assertEqual(float(wp.float64(1 / 3)), 1 / 3)
-        self.assertEqual(float(wp.float32(1e40)), list(wp.vec3f(1e40, 0, 0))[0])
+        self.assertEqual(float(wp.float32(1e40)), next(iter(wp.vec3f(1e40, 0, 0))))
 
 
 for dtype in wp._src.types.int_types:
