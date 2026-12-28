@@ -1860,14 +1860,14 @@ class ScopedDevice:
         self.device = wp.get_device(device)
 
     def __enter__(self):
+        # make it the current CUDA device so that device alias "cuda" will evaluate to this device
+        self.device.context_guard.__enter__()
+
         # save the previous default device
         self.saved_device = self.device.runtime.default_device
 
         # make this the default device
         self.device.runtime.default_device = self.device
-
-        # make it the current CUDA device so that device alias "cuda" will evaluate to this device
-        self.device.context_guard.__enter__()
 
         return self.device
 
@@ -1916,8 +1916,12 @@ class ScopedStream:
     def __enter__(self):
         if self.stream is not None:
             self.device_scope.__enter__()
-            self.saved_stream = self.device.stream
-            self.device.set_stream(self.stream, self.sync_enter)
+            try:
+                self.saved_stream = self.device.stream
+                self.device.set_stream(self.stream, self.sync_enter)
+            except BaseException:
+                self.device_scope.__exit__(*sys.exc_info())
+                raise
 
         return self.stream
 
@@ -2357,6 +2361,13 @@ class ScopedCapture:
     overhead. Works on both CPU and CUDA devices. The captured graph is
     available as the ``graph`` attribute after exiting the context.
 
+    By default (``make_current=False``), entering the context begins capture
+    on ``device`` or ``stream`` without changing Warp's active device or
+    stream, so implicit allocations and launches continue targeting the
+    caller's current device and stream. Pass ``make_current=True`` (or wrap
+    the block in :class:`ScopedDevice` / :class:`ScopedStream`) to select the
+    capture device and stream for the duration of the block.
+
     Args:
         device: Device on which to capture operations (CPU or CUDA).
         stream: Stream on which to capture operations (CUDA only).
@@ -2370,6 +2381,13 @@ class ScopedCapture:
         capture_mode: The :class:`~warp.CaptureMode` to use when opening
             the capture. Defaults to :attr:`CaptureMode.THREAD_LOCAL`.
             See :func:`capture_begin` for details.
+        make_current: If ``True``, make the capture device and stream current on
+            entry (via :class:`ScopedStream` without synchronization when
+            ``stream`` is given, or :class:`ScopedDevice` otherwise) and restore
+            the previous state on exit, including on exceptions. Use nested
+            ``with`` blocks when combining multiple ``make_current=True``
+            captures on the same runtime or device, as overlapping non-nested
+            exits share global device and stream defaults.
 
     Attributes:
         graph: The captured graph, available after context exit.
@@ -2396,6 +2414,7 @@ class ScopedCapture:
         external=False,
         apic: bool = False,
         capture_mode: CaptureMode = CaptureMode.THREAD_LOCAL,
+        make_current: bool = False,
     ):
         self.device = device
         self.stream = stream
@@ -2403,10 +2422,20 @@ class ScopedCapture:
         self.external = external
         self.apic = apic
         self.capture_mode = capture_mode
+        self.make_current = make_current
         self.active = False
         self.graph = None
+        self._scope = None
 
     def __enter__(self):
+        scope = None
+        if self.make_current:
+            scope = (
+                ScopedStream(self.stream, sync_enter=False, sync_exit=False)
+                if self.stream is not None
+                else ScopedDevice(self.device)
+            )
+            scope.__enter__()
         try:
             wp.capture_begin(
                 device=self.device,
@@ -2416,22 +2445,31 @@ class ScopedCapture:
                 apic=self.apic,
                 capture_mode=self.capture_mode,
             )
+            self._scope = scope
             self.active = True
             return self
-        except:
+        except BaseException:
+            if scope is not None:
+                scope.__exit__(*sys.exc_info())
             raise
 
     def __exit__(self, exc_type, exc_value, traceback):
-        if self.active:
-            try:
-                self.graph = wp.capture_end(device=self.device, stream=self.stream)
-            except Exception:
-                # Only report this exception if __exit__() was reached without an exception,
-                # otherwise re-raise the original exception.
-                if exc_type is None:
-                    raise
-            finally:
-                self.active = False
+        try:
+            if self.active:
+                try:
+                    self.graph = wp.capture_end(device=self.device, stream=self.stream)
+                except Exception:
+                    # Only report this exception if __exit__() was reached without an exception,
+                    # otherwise re-raise the original exception.
+                    if exc_type is None:
+                        raise
+                finally:
+                    self.active = False
+        finally:
+            if self._scope is not None:
+                scope = self._scope
+                self._scope = None
+                scope.__exit__(exc_type, exc_value, traceback)
 
 
 def check_p2p():

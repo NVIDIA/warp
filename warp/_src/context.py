@@ -6349,21 +6349,36 @@ class CudaManagedAllocator:
         runtime.core.wp_free_device_default(None, ptr)
 
 
+_UNSET_CUDA_CONTEXT = object()
+
+
 class ContextGuard:
     def __init__(self, device):
         self.device = device
+        self._state = threading.local()
+
+    def _saved_contexts(self):
+        stack = getattr(self._state, "saved_contexts", None)
+        if stack is None:
+            stack = []
+            self._state.saved_contexts = stack
+        return stack
 
     def __enter__(self):
         if self.device.is_cuda:
             runtime.core.wp_cuda_context_push_current(self.device.context)
         elif is_cuda_driver_initialized():
-            self.saved_context = runtime.core.wp_cuda_context_get_current()
+            self._saved_contexts().append(runtime.core.wp_cuda_context_get_current())
+        else:
+            self._saved_contexts().append(_UNSET_CUDA_CONTEXT)
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self.device.is_cuda:
             runtime.core.wp_cuda_context_pop_current()
-        elif is_cuda_driver_initialized():
-            runtime.core.wp_cuda_context_set_current(self.saved_context)
+        else:
+            saved_context = self._saved_contexts().pop()
+            if saved_context is not _UNSET_CUDA_CONTEXT and is_cuda_driver_initialized():
+                runtime.core.wp_cuda_context_set_current(saved_context)
 
 
 class Event:

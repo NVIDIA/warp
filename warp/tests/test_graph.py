@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -2081,6 +2082,228 @@ def test_cuda_graph_topo_alloc_free_serializes_dependent_streams_only(test, devi
         assert _nodes_independent(node7, node8)
 
 
+def test_scoped_capture_make_current_device(test, device):
+    """Check ScopedCapture make_current device selection and exception-safe restoration."""
+    dev = wp.get_device(device)
+    wp.load_module(device=dev)
+    if dev.is_cpu:
+        caller_device = wp.get_device("cuda:0") if wp.is_cuda_available() else dev
+    else:
+        caller_device = wp.get_device("cpu")
+
+    x = wp.zeros(1, dtype=float, device=dev)
+    one = wp.ones(1, dtype=float, device=dev)
+    wp.synchronize_device(dev)
+
+    with wp.ScopedDevice(caller_device):
+        if caller_device != dev:
+            with wp.ScopedCapture(device=dev, force_module_load=False):
+                test.assertEqual(wp.get_device(), caller_device)
+                test.assertEqual(wp.zeros(1).device, caller_device)
+
+        # make_current=True selects the capture device and restores the caller device on exit.
+        with wp.ScopedCapture(device=dev, force_module_load=False, make_current=True) as capture:
+            test.assertEqual(wp.get_device(), dev)
+            if dev.is_cuda:
+                test.assertEqual(wp.get_device("cuda"), dev)
+                test.assertEqual(wp.get_stream(), dev.stream)
+            if not dev.is_cuda or wp.is_mempool_enabled(dev):
+                test.assertEqual(wp.zeros(1).device, dev)
+            wp.launch(accum_kernel, dim=1, inputs=[x, one])
+
+        test.assertEqual(wp.get_device(), caller_device)
+        if caller_device.is_cuda:
+            test.assertEqual(wp.get_device("cuda"), caller_device)
+
+        # Nested CPU scopes must preserve each enclosing CUDA context on exit.
+        if dev.is_cpu and wp.is_cuda_available():
+            core = wp._src.context.runtime.core
+            cuda_dev = wp.get_device("cuda:0")
+            other_ctx = core.wp_cuda_context_create(cuda_dev.ordinal)
+            test.assertTrue(bool(other_ctx))
+            core.wp_cuda_context_pop_current()
+            other_alias = f"{cuda_dev.alias}_scoped_capture_nested_cpu_test"
+            other_dev = wp.map_cuda_device(other_alias, other_ctx)
+            try:
+                with wp.ScopedDevice("cpu"):
+                    with wp.ScopedDevice(other_dev):
+                        with wp.ScopedCapture(device="cpu", force_module_load=False, make_current=True):
+                            test.assertEqual(wp.get_device(), dev)
+                        test.assertEqual(core.wp_cuda_context_get_current(), other_ctx)
+                    test.assertEqual(core.wp_cuda_context_get_current(), cuda_dev.context)
+                test.assertEqual(core.wp_cuda_context_get_current(), cuda_dev.context)
+            finally:
+                wp.unmap_cuda_device(other_alias)
+                other_dev = None
+                gc.collect()
+                core.wp_cuda_context_destroy(other_ctx)
+
+        # Failed context_guard entry must not leave the caller's default device changed.
+        class _FailingGuard:
+            def __enter__(self):
+                raise RuntimeError("context guard failure")
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                pass
+
+        original_guard = dev.context_guard
+        dev.context_guard = _FailingGuard()
+        try:
+            with test.assertRaisesRegex(RuntimeError, "context guard failure"):
+                with wp.ScopedCapture(device=dev, force_module_load=False, make_current=True):
+                    pass
+            test.assertEqual(wp.get_device(), caller_device)
+        finally:
+            dev.context_guard = original_guard
+
+        # Caller device must be restored when the captured block raises.
+        with test.assertRaisesRegex(RuntimeError, "body error"):
+            with wp.ScopedCapture(device=dev, force_module_load=False, make_current=True):
+                test.assertEqual(wp.get_device(), dev)
+                raise RuntimeError("body error")
+        test.assertEqual(wp.get_device(), caller_device)
+        if caller_device.is_cuda:
+            test.assertEqual(wp.get_device("cuda"), caller_device)
+
+        # Caller device must be restored when capture_begin() fails.
+        wp.capture_begin(device=dev, force_module_load=False)
+        try:
+            with test.assertRaises(RuntimeError):
+                wp.ScopedCapture(device=dev, force_module_load=False, make_current=True).__enter__()
+            test.assertEqual(wp.get_device(), caller_device)
+            if caller_device.is_cuda:
+                test.assertEqual(wp.get_device("cuda"), caller_device)
+        finally:
+            wp.capture_end(device=dev)
+
+        # Caller device must be restored when capture_end() fails on exit.
+        with test.assertRaises(RuntimeError):
+            with wp.ScopedCapture(device=dev, force_module_load=False, make_current=True):
+                test.assertEqual(wp.get_device(), dev)
+                wp.capture_end(device=dev)
+        test.assertEqual(wp.get_device(), caller_device)
+        if caller_device.is_cuda:
+            test.assertEqual(wp.get_device("cuda"), caller_device)
+
+    wp.capture_launch(capture.graph)
+    wp.capture_launch(capture.graph)
+    np.testing.assert_allclose(x.numpy(), [2.0])
+
+
+def test_scoped_capture_make_current_stream(test, device):
+    """Check ScopedCapture make_current stream selection, external capture, and restoration."""
+    dev = wp.get_device(device)
+    wp.load_module(device=dev)
+
+    capture_stream = wp.Stream(dev)
+    other_stream = wp.Stream(dev)
+    x = wp.zeros(1, dtype=float, device=dev)
+    one = wp.ones(1, dtype=float, device=dev)
+    wp.synchronize_device(dev)
+
+    with wp.ScopedDevice(dev), wp.ScopedStream(other_stream, sync_enter=False, sync_exit=False):
+        with wp.ScopedCapture(stream=capture_stream, force_module_load=False):
+            test.assertEqual(wp.get_stream(), other_stream)
+
+        with wp.ScopedCapture(stream=capture_stream, force_module_load=False, make_current=True) as capture:
+            test.assertEqual(wp.get_device(), dev)
+            test.assertEqual(wp.get_device("cuda"), dev)
+            test.assertEqual(wp.get_stream(), capture_stream)
+            wp.launch(accum_kernel, dim=1, inputs=[x, one])
+
+        test.assertEqual(wp.get_device(), dev)
+        test.assertEqual(wp.get_stream(), other_stream)
+
+        # Verify entry from CPU selects the stream and its owning device, and restores CPU + other_stream.
+        with wp.ScopedDevice("cpu"):
+            with wp.ScopedCapture(
+                stream=capture_stream, force_module_load=False, make_current=True
+            ) as capture_from_cpu:
+                test.assertEqual(wp.get_device(), dev)
+                test.assertEqual(wp.get_device("cuda"), dev)
+                test.assertEqual(wp.get_stream(), capture_stream)
+                wp.launch(accum_kernel, dim=1, inputs=[x, one])
+            test.assertEqual(wp.get_device(), wp.get_device("cpu"))
+            test.assertEqual(dev.stream, other_stream)
+
+            # Stream and device must be restored on body exception, capture_begin failure, and capture_end failure.
+            with test.assertRaisesRegex(RuntimeError, "stream body error"):
+                with wp.ScopedCapture(stream=capture_stream, force_module_load=False, make_current=True):
+                    raise RuntimeError("stream body error")
+            test.assertEqual(wp.get_device(), wp.get_device("cpu"))
+            test.assertEqual(dev.stream, other_stream)
+
+            wp.capture_begin(stream=capture_stream, force_module_load=False)
+            try:
+                with test.assertRaises(RuntimeError):
+                    wp.ScopedCapture(stream=capture_stream, force_module_load=False, make_current=True).__enter__()
+                test.assertEqual(wp.get_device(), wp.get_device("cpu"))
+                test.assertEqual(dev.stream, other_stream)
+            finally:
+                wp.capture_end(stream=capture_stream)
+
+            with test.assertRaises(RuntimeError):
+                with wp.ScopedCapture(stream=capture_stream, force_module_load=False, make_current=True):
+                    wp.capture_end(stream=capture_stream)
+            test.assertEqual(wp.get_device(), wp.get_device("cpu"))
+            test.assertEqual(dev.stream, other_stream)
+
+    wp.capture_launch(capture.graph, stream=capture_stream)
+    wp.capture_launch(capture_from_cpu.graph, stream=capture_stream)
+    expected = 2.0
+
+    # External capture with make_current=True selects stream/device without syncing.
+    try:
+        driver = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        driver = None
+
+    if driver is not None:
+        driver.cuStreamBeginCapture_v2.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        driver.cuStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        driver.cuGraphInstantiateWithFlags.argtypes = [
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_void_p,
+            ctypes.c_ulonglong,
+        ]
+        driver.cuGraphLaunch.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        driver.cuGraphExecDestroy.argtypes = [ctypes.c_void_p]
+        driver.cuGraphDestroy.argtypes = [ctypes.c_void_p]
+
+        ext_graph = ctypes.c_void_p()
+        ext_exec = ctypes.c_void_p()
+        with wp.ScopedDevice(dev), wp.ScopedStream(other_stream, sync_enter=False, sync_exit=False):
+            test.assertEqual(
+                driver.cuStreamBeginCapture_v2(capture_stream.cuda_stream, int(wp.CaptureMode.THREAD_LOCAL)), 0
+            )
+            try:
+                with wp.ScopedDevice("cpu"):
+                    with wp.ScopedCapture(
+                        stream=capture_stream, force_module_load=False, external=True, make_current=True
+                    ):
+                        test.assertEqual(wp.get_device(), dev)
+                        test.assertEqual(wp.get_stream(), capture_stream)
+                        wp.launch(accum_kernel, dim=1, inputs=[x, one])
+                    test.assertEqual(wp.get_device(), wp.get_device("cpu"))
+                    test.assertEqual(dev.stream, other_stream)
+            finally:
+                end_result = driver.cuStreamEndCapture(capture_stream.cuda_stream, ctypes.byref(ext_graph))
+            test.assertEqual(end_result, 0)
+            test.assertIsNotNone(ext_graph.value)
+            try:
+                test.assertEqual(driver.cuGraphInstantiateWithFlags(ctypes.byref(ext_exec), ext_graph, 0), 0)
+                test.assertEqual(driver.cuGraphLaunch(ext_exec, capture_stream.cuda_stream), 0)
+                expected += 1.0
+            finally:
+                if ext_exec.value:
+                    driver.cuGraphExecDestroy(ext_exec)
+                if ext_graph.value:
+                    driver.cuGraphDestroy(ext_graph)
+
+    wp.synchronize_device(dev)
+    np.testing.assert_allclose(x.numpy(), [expected])
+
+
 devices = get_test_devices()
 devices_with_cuda_graph_module_load = get_test_devices_with_cuda_graph_module_load()
 devices_with_graph_capture_allocation_and_cuda_graph_module_load = (
@@ -2114,6 +2337,15 @@ add_function_test(
 )
 add_function_test(TestGraph, "test_graph_memcpy", test_graph_memcpy, devices=devices)
 add_function_test(TestGraph, "test_graph_memset", test_graph_memset, devices=devices)
+add_function_test(
+    TestGraph, "test_scoped_capture_make_current_device", test_scoped_capture_make_current_device, devices=devices
+)
+add_function_test(
+    TestGraph,
+    "test_scoped_capture_make_current_stream",
+    test_scoped_capture_make_current_stream,
+    devices=get_selected_cuda_test_devices(),
+)
 add_function_test(TestGraph, "test_graph_fill_replay", test_graph_fill_replay, devices=devices)
 add_function_test(
     TestGraph,

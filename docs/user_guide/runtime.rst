@@ -1607,6 +1607,12 @@ ensure that :func:`wp.capture_end <warp.capture_end>` is called regardless of ex
 
     wp.capture_launch(capture.graph)
 
+By default, :class:`~warp.ScopedCapture` starts capture on the specified ``device`` or ``stream`` without
+changing Warp's active device or stream, so implicit launches and allocations continue targeting the caller's
+current device and stream. Pass ``make_current=True`` (or wrap the block in :class:`~warp.ScopedDevice` /
+:class:`~warp.ScopedStream`) to make the capture device and stream current for the duration of the block and
+restore them on exit.
+
 CUDA graph capture also accepts a ``capture_mode`` argument, which controls how strictly CUDA rejects capture-unsafe
 runtime API calls while capture is active. Warp defaults to ``wp.CaptureMode.THREAD_LOCAL``, matching its historical
 behavior. When composing with libraries that may perform lazy CUDA runtime calls during capture, such as context or
