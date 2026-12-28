@@ -604,6 +604,80 @@ def test_cache_broadcasting(test, device):
     test.assertEqual(cache_size_2, cache_size_1 + 1, "Cache should grow for different broadcast patterns")
 
 
+def test_cache_captured_values(test, device):
+    """Verify that functions from one factory share a cached kernel only if they capture equal values."""
+
+    def make_python_func(scale):
+        def scale_func(x):
+            return x * scale
+
+        return scale_func
+
+    def make_warp_func(scale):
+        @wp.func
+        def scale_func(x: float):
+            return x * scale
+
+        return scale_func
+
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+
+    for make_func in (make_python_func, make_warp_func):
+        map_cache.clear()
+        for scale in (2.0, 3.0, 2.0):
+            out = wp.map(make_func(scale), a)
+            assert_np_equal(out.numpy(), a.numpy() * scale)
+        test.assertEqual(len(map_cache), 2, "Cache should reuse the entry of an equal captured value")
+
+
+def test_cache_redefined_function(test, device):
+    """Verify that a function replaced by another one of the same name does not run its cached kernel."""
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+
+    def redefined_func(x):
+        return x + 1.0
+
+    assert_np_equal(wp.map(redefined_func, a).numpy(), a.numpy() + 1.0)
+
+    def redefined_func(x):
+        return x + 10.0
+
+    assert_np_equal(wp.map(redefined_func, a).numpy(), a.numpy() + 10.0)
+
+
+def test_cache_lambda_parameter_order(test, device):
+    """Verify that lambdas with equal bodies but different parameter orders do not share a cached kernel."""
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    b = wp.array([4.0, 6.0, 8.0], dtype=wp.float32, device=device)
+
+    out_1 = wp.map(lambda x, y: x - y, a, b)
+    out_2 = wp.map(lambda y, x: x - y, a, b)
+    assert_np_equal(out_1.numpy(), a.numpy() - b.numpy())
+    assert_np_equal(out_2.numpy(), b.numpy() - a.numpy())
+
+
+def test_cache_deferred_static(test, device):
+    """Verify that functions whose static expressions are evaluated during code generation do not share a kernel."""
+
+    def make_func(offsets):
+        @wp.func
+        def offset_func(x: float):
+            for i in range(2):
+                x += wp.static(offsets[i])
+            return x
+
+        return offset_func
+
+    a = wp.array([1.0, 2.0, 3.0], dtype=wp.float32, device=device)
+    map_cache.clear()
+
+    func_1 = make_func((1.0, 2.0))
+    func_2 = make_func((10.0, 20.0))
+    for func, offset in ((func_1, 3.0), (func_2, 30.0), (func_1, 3.0)):
+        assert_np_equal(wp.map(func, a).numpy(), a.numpy() + offset)
+    test.assertEqual(len(map_cache), 2, "Cache should reuse the entry of the same function object")
+
+
 devices = get_test_devices("basic")
 cuda_test_devices_with_mempool = get_cuda_test_devices_with_mempool()
 
@@ -635,6 +709,10 @@ add_function_test(TestMap, "test_cache_different_dtypes", test_cache_different_d
 add_function_test(TestMap, "test_cache_warp_function", test_cache_warp_function, devices=devices)
 add_function_test(TestMap, "test_cache_explicit_output", test_cache_explicit_output, devices=devices)
 add_function_test(TestMap, "test_cache_broadcasting", test_cache_broadcasting, devices=devices)
+add_function_test(TestMap, "test_cache_captured_values", test_cache_captured_values, devices=devices)
+add_function_test(TestMap, "test_cache_redefined_function", test_cache_redefined_function, devices=devices)
+add_function_test(TestMap, "test_cache_lambda_parameter_order", test_cache_lambda_parameter_order, devices=devices)
+add_function_test(TestMap, "test_cache_deferred_static", test_cache_deferred_static, devices=devices)
 
 
 class TestMapDebug(unittest.TestCase):

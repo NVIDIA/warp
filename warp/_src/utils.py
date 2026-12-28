@@ -22,12 +22,13 @@ import warp as wp
 import warp._src.context as context
 import warp._src.types
 from warp._src import logger as _logger_module
+from warp._src.codegen import _codegen_lock
 from warp._src.context import Allocator, CaptureMode, DeviceLike, _validate_allocator, timing_result_t
 from warp._src.function_dispatch import warp_function
 from warp._src.logger import Logger, LoggerBasic, _validate_logger, get_logger, log_debug, set_logger
 from warp._src.types import Array, DType, type_repr, types_equal
 
-# Cache for wp.map(): (func_name, input_descriptors, output_type_descriptor) -> (out_dtypes, kernel)
+# Cache for wp.map(): (func_key, input_descriptors, output_type_descriptor) -> (out_dtypes, kernel)
 map_cache: dict[tuple, tuple] = {}
 
 
@@ -1406,6 +1407,20 @@ def broadcast_shapes(shapes: list[tuple[int]]) -> tuple[int]:
     return ref
 
 
+def _hash_map_function(wp_func: wp.Function) -> str | None:
+    """Return a digest of the code that ``wp_func`` compiles to, or ``None`` if only code generation can determine it.
+
+    The digest covers the source, the captured values, and the functions called, so it tells apart functions that
+    share a name, such as the closures returned by a factory.
+    """
+    with _codegen_lock:
+        digest = context.ModuleHasher([], {}).hash_function(wp_func).hex()
+    overloads = wp_func.user_overloads | wp_func.user_templates
+    if any(overload.adj.has_unresolved_static_expressions for overload in overloads.values()):
+        return None
+    return digest
+
+
 def map(
     func: Callable | wp.Function,
     *inputs: Array[DType] | Any,
@@ -1484,6 +1499,9 @@ def map(
     if any of the input arrays have it set to ``True`` and the respective output array's ``dtype`` is a type that
     supports differentiation.
 
+    Values that ``func`` captures from an enclosing scope are compiled into the kernel as constants, so each new value
+    compiles another kernel. Pass values that change often as inputs instead.
+
     Args:
         func: The function to map over the arrays.
         *inputs: The input arrays or values to pass to the function.
@@ -1557,7 +1575,6 @@ def map(
             return value._cls
         return type_to_warp(dtype)
 
-    module = None
     out_dtypes = None
     if isinstance(func, wp.Function):
         func_name = func.key
@@ -1566,10 +1583,18 @@ def map(
         # check if op is a callable function
         if not callable(func):
             raise TypeError("func must be a callable function or a warp.Function")
-        wp_func, module = create_warp_function(func)
+        wp_func, _ = create_warp_function(func)
         func_name = wp_func.key
-    if module is None:
-        module = warp._src.context.get_module(f"map_{func_name}")
+
+    # Different functions can share a name, so identify the function by its content, or by the function object if
+    # its content is not known yet. Each content gets its own module, so that adding a kernel for one function does
+    # not rebuild the kernels of the others.
+    func_key = func
+    module_name = f"map_{func_name}"
+    digest = None if wp_func.is_builtin() else _hash_map_function(wp_func)
+    if digest is not None:
+        func_key = digest
+        module_name = f"{module_name}_{digest[:16]}"
 
     arg_names = list(wp_func.input_types.keys())
 
@@ -1619,7 +1644,7 @@ def map(
         output_type_descriptor = None
 
     # Check unified cache for output types and kernel
-    cache_key = (func_name, tuple(input_descriptors), output_type_descriptor)
+    cache_key = (func_key, tuple(input_descriptors), output_type_descriptor)
     cached = map_cache.get(cache_key)
 
     if cached is not None:
@@ -1738,6 +1763,7 @@ def map(
         namespace = {"wp": wp, "warp": wp, func_name: wp_func, "Any": Any} | referenced_modules
         exec(code, namespace)
 
+        module = context.get_module(module_name)
         kernel = wp.Kernel(namespace["map_kernel"], key="map_kernel", source=code, module=module)
         map_cache[cache_key] = (out_dtypes, kernel)
 
