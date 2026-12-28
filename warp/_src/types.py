@@ -183,7 +183,10 @@ class float_base(scalar_base):
         elif dtype is float16:
             value = _half_bits_to_float_py(_float_to_half_bits_py(value))
         elif dtype is bfloat16:
-            bits = _np_float32_to_bfloat16_bits(np.array([value], dtype=np.float32))
+            # Narrow through ctypes first so values beyond the float32 range
+            # reach the cast as signed infinity instead of raising under a
+            # caller NumPy error policy such as errstate(over="raise").
+            bits = _np_float32_to_bfloat16_bits(np.array([ctypes.c_float(value).value], dtype=np.float32))
             value = float(_np_bfloat16_bits_to_float32(bits)[0])
         self.value = value
 

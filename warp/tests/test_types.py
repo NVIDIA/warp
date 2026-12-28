@@ -1588,6 +1588,12 @@ class TestTypes(unittest.TestCase):
         with np.errstate(under="raise"):
             self.assertEqual(float(wp.float16(1e-10)), 0.0)
             self.assertEqual(float(wp.float16(-1e-10)), 0.0)
+        # Beyond the float32 range, bfloat16 scalars clamp to signed
+        # infinity like storage, even when the caller turns NumPy overflow
+        # into an error.
+        with np.errstate(over="raise"):
+            self.assertEqual(float(wp.bfloat16(1e40)), float("inf"))
+            self.assertEqual(float(wp.bfloat16(-1e40)), float("-inf"))
 
 
 for dtype in wp._src.types.int_types:
