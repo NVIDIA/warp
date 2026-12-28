@@ -1245,6 +1245,7 @@ def array_cast(in_array: warp.array, out_array: warp.array, count: int | None = 
         in_array: Input array to cast from.
         out_array: Output array to cast to. Must have the same device as in_array.
         count: Number of elements to process. If ``None``, processes entire array.
+          An explicit zero leaves the output unchanged for one-dimensional casts.
           For multi-dimensional arrays, partial casting is not supported.
 
     Raises:
@@ -1304,6 +1305,10 @@ def array_cast(in_array: warp.array, out_array: warp.array, count: int | None = 
         raise RuntimeError("Partial cast is not supported for arrays with more than one dimension")
     else:
         dim = in_array.shape
+
+    # wp.copy uses zero as a sentinel for copying the whole source.
+    if count == 0:
+        return
 
     if in_array.dtype == out_array.dtype:
         # Same data type, can simply copy
