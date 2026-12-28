@@ -1563,6 +1563,18 @@ class TestTypes(unittest.TestCase):
                     with self.assertRaises(OverflowError):
                         getattr(float_type(1.0), op)(huge)
 
+    def test_float_scalar_rounds_to_dtype(self):
+        """Python-scope float scalars hold the value their dtype storage holds."""
+        self.assertEqual(float(wp.float32(1e40)), float("inf"))
+        self.assertEqual(float(wp.float32(-1e40)), float("-inf"))
+        self.assertEqual(float(wp.float32(1 / 3)), float(np.float32(1 / 3)))
+        self.assertEqual(float(wp.float16(70000)), float("inf"))
+        self.assertEqual(float(wp.float16(-70000)), float("-inf"))
+        self.assertEqual(float(wp.float16(1 / 3)), float(np.float16(1 / 3)))
+        self.assertEqual(float(wp.bfloat16(1 / 3)), 0.333984375)
+        self.assertEqual(float(wp.float64(1 / 3)), 1 / 3)
+        self.assertEqual(float(wp.float32(1e40)), list(wp.vec3f(1e40, 0, 0))[0])
+
 
 for dtype in wp._src.types.int_types:
     add_function_test(TestTypes, f"test_integers_{dtype.__name__}", test_integers, devices=devices, dtype=dtype)

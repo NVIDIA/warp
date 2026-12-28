@@ -132,6 +132,25 @@ class scalar_base:
 
 
 class float_base(scalar_base):
+    def __init__(self, x: int | float = 0):
+        # Round to the scalar's own precision at construction, matching what
+        # vector and array storage holds. Without this, float32(1e40) reports
+        # 1e40 on the host while storage holds inf, and float32(1 / 3) keeps
+        # double precision instead of the float32 value.
+        value = float(x)
+        dtype = type(self)
+        if dtype is float32:
+            value = ctypes.c_float(value).value
+        elif dtype is float16:
+            try:
+                value = struct.unpack("e", struct.pack("e", value))[0]
+            except OverflowError:
+                value = math.copysign(math.inf, value)
+        elif dtype is bfloat16:
+            bits = _np_float32_to_bfloat16_bits(np.array([value], dtype=np.float32))
+            value = float(_np_bfloat16_bits_to_float32(bits)[0])
+        self.value = value
+
     def __str__(self) -> str:
         return str(self.value)
 
