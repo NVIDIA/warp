@@ -141,16 +141,23 @@ def _float_to_half_bits_py(value: float) -> int:
     warp/native/warp.cpp so host scalars agree with storage without needing
     the native library loaded.
     """
-    bits = struct.unpack("<I", struct.pack("<f", value))[0]
+    # Narrow to float32 first: struct.pack("<f", ...) raises OverflowError for
+    # finite values beyond the float32 range, while ctypes conversion gives
+    # signed infinity, which the clamp below turns into half infinity.
+    bits = struct.unpack("<I", struct.pack("<f", ctypes.c_float(value).value))[0]
     sign = bits & 0x80000000
     bits ^= sign
     if bits >= 255 << 23:  # Inf or NaN (all exponent bits set)
         half_bits = 0x7E00 if bits > 255 << 23 else 0x7C00
     else:  # (De)normalized number or zero
         bits &= ~0xFFF
-        scaled = np.float32(struct.unpack("<f", struct.pack("<I", bits))[0]) * np.float32(
-            struct.unpack("<f", struct.pack("<I", 15 << 23))[0]
-        )
+        # Scaling tiny values underflows in float32 on the way to half zero.
+        # That underflow is expected here, so ignore the caller's NumPy
+        # error policy for this internal multiply.
+        with np.errstate(under="ignore"):
+            scaled = np.float32(struct.unpack("<f", struct.pack("<I", bits))[0]) * np.float32(
+                struct.unpack("<f", struct.pack("<I", 15 << 23))[0]
+            )
         bits = struct.unpack("<I", struct.pack("<f", float(scaled)))[0]
         bits = (bits - (~0xFFF & 0xFFFFFFFF)) & 0xFFFFFFFF
         if bits > 31 << 23:
