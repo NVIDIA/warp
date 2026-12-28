@@ -131,6 +131,38 @@ class scalar_base:
         return warp.neg(self)
 
 
+def _float_to_half_bits_py(value: float) -> int:
+    """Convert a Python float to float16 bits, matching wp_float_to_half_bits.
+
+    The native conversion truncates the low 12 mantissa bits before scaling,
+    which rounds halfway cases up in magnitude. struct's "e" format rounds
+    halfway cases to even instead, so float16(1.00048828125) held 1.0 while
+    vector storage held 1.0009765625. This mirrors the C algorithm in
+    warp/native/warp.cpp so host scalars agree with storage without needing
+    the native library loaded.
+    """
+    bits = struct.unpack("<I", struct.pack("<f", value))[0]
+    sign = bits & 0x80000000
+    bits ^= sign
+    if bits >= 255 << 23:  # Inf or NaN (all exponent bits set)
+        half_bits = 0x7E00 if bits > 255 << 23 else 0x7C00
+    else:  # (De)normalized number or zero
+        bits &= ~0xFFF
+        scaled = np.float32(struct.unpack("<f", struct.pack("<I", bits))[0]) * np.float32(
+            struct.unpack("<f", struct.pack("<I", 15 << 23))[0]
+        )
+        bits = struct.unpack("<I", struct.pack("<f", float(scaled)))[0]
+        bits = (bits - (~0xFFF & 0xFFFFFFFF)) & 0xFFFFFFFF
+        if bits > 31 << 23:
+            bits = 31 << 23  # Clamp to signed infinity if overflowed
+        half_bits = bits >> 13
+    return half_bits | (sign >> 16)
+
+
+def _half_bits_to_float_py(half_bits: int) -> float:
+    return float(np.array([half_bits], dtype=np.uint16).view(np.float16)[0])
+
+
 class float_base(scalar_base):
     def __init__(self, x: int | float = 0):
         # Round to the scalar's own precision at construction, matching what
@@ -142,10 +174,7 @@ class float_base(scalar_base):
         if dtype is float32:
             value = ctypes.c_float(value).value
         elif dtype is float16:
-            try:
-                value = struct.unpack("e", struct.pack("e", value))[0]
-            except OverflowError:
-                value = math.copysign(math.inf, value)
+            value = _half_bits_to_float_py(_float_to_half_bits_py(value))
         elif dtype is bfloat16:
             bits = _np_float32_to_bfloat16_bits(np.array([value], dtype=np.float32))
             value = float(_np_bfloat16_bits_to_float32(bits)[0])
