@@ -726,6 +726,27 @@ class TestVolumeValidation(unittest.TestCase):
                 volume = wp.Volume.load_from_nvdb(_serialize_nvdb_grid(_get_grid_data(source)), device="cpu")
                 self.assertEqual(volume.get_voxel_count(), source.get_voxel_count())
 
+    def test_volume_load_rejects_truncated_file_cpu(self):
+        """Reject truncated or corrupt file headers, metadata, and compressed chunks with ``RuntimeError``."""
+        nvdb = _serialize_nvdb_grid(_get_grid_data(_make_dense_index_volume()))
+        no_grids = bytearray(nvdb[:16])
+        struct.pack_into("<H", no_grids, 12, 0)
+        bad_zip_stream = bytearray(nvdb)
+        struct.pack_into("<H", bad_zip_stream, 14, 1)
+        cut_zip_chunk = bad_zip_stream[: 16 + 177 + 4]
+
+        cases = {
+            "header": nvdb[:8],
+            "file metadata": nvdb[:100],
+            "no grids": no_grids,
+            "zip stream": bad_zip_stream,
+            "zip chunk size": cut_zip_chunk,
+        }
+        for case, data in cases.items():
+            with self.subTest(case=case):
+                with self.assertRaises(RuntimeError):
+                    wp.Volume.load_from_nvdb(bytes(data), device="cpu")
+
     def test_volume_rejects_missing_feature_name(self):
         """Reject feature metadata without a name pointer."""
 
