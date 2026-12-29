@@ -4049,7 +4049,7 @@ class Adjoint:
         adj.add_reverse(f"if (!{cond.emit()}) {{")
 
     # define a for-loop
-    def begin_for(adj, iter, constant_range=None):
+    def begin_for(adj, iter, constant_range=None, previous_value=None):
         if constant_range is not None:
             adj.add_forward(f"{iter.emit()} = {constant_range.start};")
 
@@ -4072,6 +4072,11 @@ class Adjoint:
             val = adj.add_var(int32)
             adj.add_forward(f"{val.emit()} = {iter.emit()};")
             adj.add_forward(f"{iter.emit()} += {constant_range.step};")
+
+        # A loop that runs zero times leaves its target unchanged in Python, so seed the loop value with the
+        # target's previous value ahead of the loop. The replay skips it, like the loop itself.
+        if isinstance(previous_value, Var) and types_equal(previous_value.type, val.type):
+            adj.blocks[-2].body_forward.append(f"{adj.indentation[:-4]}{val.emit()} = {previous_value.emit()};")
 
         adj.begin_block()
 
@@ -4990,7 +4995,7 @@ class Adjoint:
 
             adj._promote_mutated_iter_constants(node.body)
             constant_range = unroll_range if isinstance(unroll_range, _NonUnrolledConstantRange) else None
-            loop_value = adj.begin_for(iter, constant_range)
+            loop_value = adj.begin_for(iter, constant_range, adj.symbols.get(node.target.id))
             adj.symbols[node.target.id] = loop_value
 
             # for loops should be side-effect free, here we store a copy

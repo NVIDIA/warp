@@ -960,6 +960,33 @@ def test_for_iter_mutated_reuse_in_dynamic_loop(test, device):
     assert_np_equal(out.numpy(), np.array([4], dtype=np.int32))
 
 
+@wp.kernel
+def for_target_after_dynamic_range(n: int, out: wp.array[wp.int32]):
+    total = int(0)
+
+    i = 7
+    for i in range(n):
+        total += i
+    out[0] = i
+
+    # the target keeps the value from the last outer iteration that ran the inner loop
+    j = int(8)
+    for k in range(3):
+        for j in range(n - k):
+            total += j
+    out[1] = j
+
+    out[2] = total
+
+
+def test_for_target_after_empty_dynamic_range(test, device):
+    """Verify that a dynamic ``for`` loop that runs zero times leaves its target's value unchanged."""
+    for n, expected in ((0, [7, 8, 0]), (1, [0, 0, 0]), (4, [3, 1, 16])):
+        out = wp.zeros(3, dtype=wp.int32, device=device)
+        wp.launch(for_target_after_dynamic_range, dim=1, inputs=[n, out], device=device)
+        assert_np_equal(out.numpy(), np.array(expected, dtype=np.int32))
+
+
 def test_error_return_annotation_mismatch(test, device):
     @wp.func
     def foo_1(x: wp.int32) -> wp.int16:
@@ -4266,6 +4293,12 @@ add_function_test(
     TestCodeGen,
     func=test_error_mutating_constant_in_dynamic_loop,
     name="test_error_mutating_constant_in_dynamic_loop",
+    devices=devices,
+)
+add_function_test(
+    TestCodeGen,
+    func=test_for_target_after_empty_dynamic_range,
+    name="test_for_target_after_empty_dynamic_range",
     devices=devices,
 )
 add_function_test(
