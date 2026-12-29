@@ -1272,8 +1272,8 @@ bool wp_memcpy_p2p(void* dst_context, void* dst, void* src_context, void* src, s
     //   because cudaMemPoolGetAccess() cannot be called during graph capture.
     // - CUDA will report error 1 (invalid argument) if cudaMemcpyAsync() is called but mempool access is not enabled.
 
-    if (!wp_cuda_stream_is_capturing(stream)) {
-        begin_cuda_range(WP_TIMING_MEMCPY, cuda_stream, get_stream_context(stream), "memcpy PtoP");
+    if (!wp_cuda_stream_is_capturing(cuda_stream)) {
+        begin_cuda_range(WP_TIMING_MEMCPY, cuda_stream, get_stream_context(cuda_stream), "memcpy PtoP");
 
         bool result = check_cu(cuMemcpyPeerAsync_f(
             (CUdeviceptr)dst, (CUcontext)dst_context, (CUdeviceptr)src, (CUcontext)src_context, n, cuda_stream
