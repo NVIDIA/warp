@@ -8,7 +8,7 @@
 - Always capitalize proper names in docstrings and error messages (NumPy, not numpy; Warp, not warp).
 - Use subscript syntax for Warp array types in annotations and overload signatures, such as `wp.array2d[float]`. Do not use factory syntax, such as `wp.array2d(dtype=float)`, unless a test specifically covers factory-style compatibility.
 - Comments in source and config files explain behavior and non-obvious reasons. Keep measurements, rejected alternatives, and comparisons with `main` out of them; put those in the MR or PR description.
-- Start new files with the two-line SPDX header from `CONTRIBUTING.md`, using the current year, not the long Apache license text.
+- Start new files, except changelog fragments, with the two-line SPDX header from `CONTRIBUTING.md`, using the current year, not the long Apache license text.
 - Create a feature branch before committing—never commit directly to `main`. Use `username/short-description`.
 - Always use imperative mood in commit messages ("Fix X", not "Fixed X"), ~50 char subject, reference issues as `[GH-XXX]`. Body explains *why*, not what.
 - Always use `git commit --signoff` (or `-s`) to add a `Signed-off-by` line (DCO).

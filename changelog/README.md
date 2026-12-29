@@ -62,6 +62,7 @@ Use one of these suffixes. They render in this order:
 Each fragment becomes one bullet. When writing a fragment:
 
 - Do not start its content with `-`.
+- Do not add an SPDX header. Towncrier would render it as part of the entry.
 - Write the first sentence in the imperative mood, describing what changes for
   users.
 - Write later sentences declaratively, so only actual instructions to users,
