@@ -1196,6 +1196,7 @@ def _make_jet_space(width: int, dtype):
 
     NativeMat22 = matrix((2, 2), dtype)
     NativeMat33 = matrix((3, 3), dtype)
+    WideMat33 = matrix((3, 3), Compute)
     NativeMat32 = matrix((3, 2), dtype)
     NativeMat23 = matrix((2, 3), dtype)
     GradMat4 = matrix((4, width), dtype)
@@ -2239,26 +2240,32 @@ def _make_jet_space(width: int, dtype):
     @wp.func
     def jet_eig3(A: JetMat33):
         Q, d = wp.eig3(A.value)
-        f01 = dtype(1.0) / _eig3_gap(d[1] - d[0], dtype(1.0e-6), dtype(0.0))
-        f02 = dtype(1.0) / _eig3_gap(d[2] - d[0], dtype(1.0e-6), dtype(0.0))
-        f12 = dtype(1.0) / _eig3_gap(d[2] - d[1], dtype(1.0e-6), dtype(0.0))
-        zero = dtype(0.0)
-        F = NativeMat33(zero, f01, f02, -f01, zero, f12, -f02, -f12, zero)
-        QT = wp.transpose(Q)
+        # Form the gaps, their reciprocals and the products with the perturbation in float32 for
+        # float16 and round once at the end: a gap between representable eigenvalues can overflow
+        # in float16 (40000 - (-40000)), and the reciprocal of a small gap overflows even when
+        # the product with the perturbation does not.
+        floor = Compute(1.0e-6)
+        zero_c = Compute(0.0)
+        f01 = Compute(1.0) / _eig3_gap(Compute(d[1]) - Compute(d[0]), floor, zero_c)
+        f02 = Compute(1.0) / _eig3_gap(Compute(d[2]) - Compute(d[0]), floor, zero_c)
+        f12 = Compute(1.0) / _eig3_gap(Compute(d[2]) - Compute(d[1]), floor, zero_c)
+        F = WideMat33(zero_c, f01, f02, -f01, zero_c, f12, -f02, -f12, zero_c)
+        Qw = WideMat33(Q)
+        QT = wp.transpose(Qw)
         dQ = GradMat9()
         dd = GradVec3()
         for q in range(wp.static(width)):
-            dA = NativeMat33()
+            dA = WideMat33()
             for r in range(3):
                 for c in range(3):
-                    dA[r, c] = A.grad[r * 3 + c, q]
+                    dA[r, c] = Compute(A.grad[r * 3 + c, q])
             # P = Q^T dA Q: dd = diag(P), dQ = Q (F o P).
-            P = QT * dA * Q
-            dQq = Q * wp.cw_mul(F, P)
+            P = QT * dA * Qw
+            dQq = Qw * wp.cw_mul(F, P)
             for r in range(3):
-                dd[r, q] = P[r, r]
+                dd[r, q] = dtype(P[r, r])
                 for c in range(3):
-                    dQ[r * 3 + c, q] = dQq[r, c]
+                    dQ[r * 3 + c, q] = dtype(dQq[r, c])
         return JetMat33(Q, dQ), JetVec3(d, dd)
 
     # ------------------------------------------------------------------

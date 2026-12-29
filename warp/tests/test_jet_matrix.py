@@ -260,6 +260,95 @@ def test_half_svd2(test, device):
     np.testing.assert_allclose(second.numpy()["hess"][2, 0, 0], 20000.0, rtol=2e-3)
 
 
+@wp.kernel(module="unique", enable_backward=False)
+def half_eig3_large_gap_kernel(x: wp.float16, first: wp.array[JH1.scalar], second: wp.array[JH.scalar]):
+    a = wp.mat33h(40000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -40000.0)
+    da = wp.mat33h(0.0, 0.0, 20000.0, 0.0, 0.0, 0.0, 20000.0, 0.0, 0.0)
+    q1, _d1 = wp.eig3(a + JH1.variable(x, 0) * da)
+    q2, _d2 = wp.eig3(a + JH.variable(x, 0) * da)
+    first[0] = q1[0, 2]
+    second[0] = q2[0, 2]
+    second[1] = q2[0, 0]
+
+
+def test_half_eig3_large_gap(test, device):
+    """Keep the eigenvector derivatives when the eigenvalue gap overflows float16.
+
+    The eigenvalues 40000 and -40000 are representable but their gap, 80000, is not. With
+    A = diag(40000, 0, -40000) + x dA, where dA couples entries 0 and 2 with 20000, the first-order
+    perturbation gives dQ[0, 2] = -0.25 and, for the second derivative, d²Q[0, 0] = -0.0625.
+    """
+    first = wp.empty(1, JH1.scalar, device=device)
+    second = wp.empty(2, JH.scalar, device=device)
+    wp.launch(half_eig3_large_gap_kernel, 1, inputs=[0.0, first, second], device=device)
+    np.testing.assert_allclose(first.numpy()["grad"][0, 0], -0.25, rtol=2e-3)
+    np.testing.assert_allclose(second.numpy()["grad"][0, 0], -0.25, rtol=2e-3)
+    np.testing.assert_allclose(second.numpy()["hess"][1, 0, 0], -0.0625, rtol=2e-3)
+
+
+SMALL_GAP_DIAGONAL = [1.3e-4, 1.2e-4, 1.1e-4]
+SMALL_GAP_COUPLING = 1.0e-4
+JD = wp.JetSpace2(1, dtype=wp.float64)
+JD1 = wp.JetSpace(1, dtype=wp.float64)
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def small_gap_eig3_kernel(
+    a: wp.mat33d,
+    da: wp.mat33d,
+    first: wp.array[JD1.scalar],
+    second: wp.array[JD.scalar],
+    half_first: wp.array[JH1.scalar],
+    half_second: wp.array[JH.scalar],
+):
+    zero = wp.float64(0.0)
+    q1, _d1 = wp.eig3(wp.mat33d(a) + JD1.variable(zero, 0) * da)
+    q2, _d2 = wp.eig3(wp.mat33d(a) + JD.variable(zero, 0) * da)
+    first[0] = q1[0, 1]
+    second[0] = q2[0, 1]
+    second[1] = q2[0, 0]
+    zh = wp.float16(0.0)
+    ah = wp.mat33h(a)
+    dah = wp.mat33h(da)
+    h1, _e1 = wp.eig3(ah + JH1.variable(zh, 0) * dah)
+    h2, _e2 = wp.eig3(ah + JH.variable(zh, 0) * dah)
+    half_first[0] = h1[0, 1]
+    half_second[0] = h2[0, 1]
+    half_second[1] = h2[0, 0]
+
+
+def test_half_eig3_small_gap(test, device):
+    """Keep the eigenvector derivatives finite when the reciprocal of a small gap overflows float16.
+
+    The gap between the first two eigenvalues is about 1e-5, so its float16 reciprocal is above the float16
+    maximum although the derivative, about -10, is not. Compare with float64 on the float16-rounded matrix.
+    q[0, 1] has a zero second derivative at this input, so also check q[0, 0], whose second derivative
+    is about -(coupling / gap) ** 2, near -100.
+    """
+    a = np.diag(SMALL_GAP_DIAGONAL).astype(np.float16).astype(np.float64)
+    da = np.zeros((3, 3))
+    da[0, 1] = da[1, 0] = SMALL_GAP_COUPLING
+    da = da.astype(np.float16).astype(np.float64)
+    first = wp.empty(1, JD1.scalar, device=device)
+    second = wp.empty(2, JD.scalar, device=device)
+    half_first = wp.empty(1, JH1.scalar, device=device)
+    half_second = wp.empty(2, JH.scalar, device=device)
+    wp.launch(
+        small_gap_eig3_kernel,
+        1,
+        inputs=[wp.mat33d(a), wp.mat33d(da), first, second, half_first, half_second],
+        device=device,
+    )
+    want_grad = first.numpy()["grad"][0, 0]
+    want_hess = second.numpy()["hess"][:, 0, 0]
+    got_grad = (half_first.numpy()["grad"][0, 0], half_second.numpy()["grad"][0, 0])
+    got_hess = half_second.numpy()["hess"][:, 0, 0]
+    test.assertTrue(np.all(np.isfinite([*got_grad, *got_hess])), f"grad {got_grad}, hess {got_hess}")
+    np.testing.assert_allclose(got_grad, [want_grad, want_grad], rtol=2e-2)
+    np.testing.assert_allclose(got_hess, want_hess, rtol=5e-2)
+    test.assertLess(want_hess[1], -1.0, f"q[0, 0] Hessian should be nonzero: {want_hess}")
+
+
 class TestJetMatrix(unittest.TestCase):
     pass
 
@@ -268,6 +357,8 @@ devices = get_test_devices()
 add_function_test(TestJetMatrix, "test_repeated_svd2", test_repeated_svd2, devices=devices)
 add_function_test(TestJetMatrix, "test_half_svd3", test_half_svd3, devices=devices)
 add_function_test(TestJetMatrix, "test_half_svd2", test_half_svd2, devices=devices)
+add_function_test(TestJetMatrix, "test_half_eig3_large_gap", test_half_eig3_large_gap, devices=devices)
+add_function_test(TestJetMatrix, "test_half_eig3_small_gap", test_half_eig3_small_gap, devices=devices)
 add_function_test(TestJetMatrix, "test_triangle", test_triangle, devices=devices)
 add_function_test(TestJetMatrix, "test_elasticity", test_elasticity, devices=devices)
 for native, rows, cols in ((Mat23, 2, 3), (Mat32, 3, 2)):
