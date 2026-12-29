@@ -236,7 +236,7 @@ class TestFunctionDispatch(unittest.TestCase):
         cases = (
             (wp.utils.array_scan, ("in_array", "out_array", "temp_storage"), {}),
             (wp.utils.array_sum, ("values", "out"), {}),
-            (wp.utils.array_inner, ("a", "b", "out"), {}),
+            (wp.utils.array_inner, ("a", "b", "out"), {"accumulator_dtype": wp.float64}),
             (wp.utils.radix_sort_pairs, ("keys", "values"), {"count": 3}),
             (
                 wp.utils.segmented_sort_pairs,

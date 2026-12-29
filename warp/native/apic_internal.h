@@ -82,6 +82,11 @@ inline size_t apic_reduction_input_bytes(uint32_t count, int32_t stride, int32_t
     return strided_bytes + value_bytes;
 }
 
+inline bool apic_is_inner_reduction(uint8_t kind, uint8_t dtype)
+{
+    return kind == APIC_REDUCTION_INNER || (kind == APIC_REDUCTION_INNER_ACCUM_DOUBLE && dtype == APIC_TYPE_FLOAT32);
+}
+
 inline bool apic_reduction_metadata_valid(
     uint64_t input_a,
     uint64_t input_b,
@@ -95,7 +100,7 @@ inline bool apic_reduction_metadata_valid(
 )
 {
     bool is_sum = kind == APIC_REDUCTION_SUM;
-    bool is_inner = kind == APIC_REDUCTION_INNER;
+    bool is_inner = apic_is_inner_reduction(kind, dtype);
     size_t scalar_size = apic_type_size(dtype);
     return (is_sum || is_inner) && scalar_size > 0 && count > 0 && type_len > 0 && input_a != 0 && output != 0
         && input_a_stride >= 0 && input_a % scalar_size == 0 && output % scalar_size == 0

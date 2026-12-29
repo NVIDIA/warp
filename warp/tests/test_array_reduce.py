@@ -120,6 +120,43 @@ def test_array_inner_empty(test, device):
     assert_np_equal(array_inner(values, values, axis=0).numpy(), np.zeros((1, 3)))
 
 
+def test_array_inner_accumulation(test, device):
+    """Verify that small products contribute to the running sum."""
+    count = 4097
+    value = wp.vec2(1.0, 1.0 / 256.0)
+    values = wp.full(count, value, device=device)
+
+    result = array_inner(values, values, accumulator_dtype=wp.float64)
+    test.assertIsInstance(result, np.float32)
+    test.assertEqual(result, np.float32(count * wp.dot(value, value)))
+    default = array_inner(values, values)
+    test.assertEqual(array_inner(values, values, accumulator_dtype=None), default)
+    test.assertEqual(array_inner(values, values, accumulator_dtype=wp.float32), default)
+
+
+def test_array_inner_products(test, device):
+    """Verify that vector components are promoted before multiplication."""
+    # Each float32 product would lose the low bit of 4097 squared.
+    for dtype in (wp.vec3, wp.spatial_vector):
+        with test.subTest(dtype=dtype):
+            values = wp.full(1, dtype(4097.0), device=device)
+            components = wp.types.type_size(dtype)
+            test.assertEqual(array_inner(values, values), components * np.float32(4097**2))
+            test.assertEqual(
+                array_inner(values, values, accumulator_dtype=wp.float64), np.float32(components * 4097**2)
+            )
+
+
+def test_array_inner_axis_accumulation(test, device):
+    """Verify that partial reductions over a strided axis preserve small terms."""
+    a = wp.array([[1.0e8, 1.0e8], [1.0, 3.0], [-1.0e8, -1.0e8], [5.0, 7.0]], dtype=wp.float32, device=device)
+    b = wp.ones_like(a)
+    out = wp.empty((1, 2), dtype=wp.float32, device=device)
+
+    test.assertIs(array_inner(a, b, out=out, axis=-2, count=3, accumulator_dtype=wp.float64), out)
+    np.testing.assert_array_equal(out.numpy(), [[1.0, 3.0]])
+
+
 def test_array_reductions_negative_axis(test, device):
     """Verify array reductions accept negative axes across count modes."""
     values_np = np.arange(1.0, 25.0, dtype=np.float32).reshape(2, 3, 4)
@@ -157,6 +194,8 @@ def test_array_reductions_negative_axis_zero_count(test, device):
 
     np.testing.assert_allclose(array_sum(values, value_count=0, axis=-1).numpy(), expected)
     np.testing.assert_allclose(array_inner(values, values, count=0, axis=-1).numpy(), expected)
+    wide = array_inner(values, values, count=0, axis=-1, accumulator_dtype=wp.float64)
+    np.testing.assert_array_equal(wide.numpy(), expected)
 
     empty = wp.empty((2, 0, 3), dtype=wp.float32, device=device)
     expected_empty = np.zeros((2, 1, 3), dtype=np.float32)
@@ -249,7 +288,14 @@ devices = get_test_devices()
 
 
 class TestArrayReduce(unittest.TestCase):
-    pass
+    def test_array_inner_accumulator_dtype(self):
+        values = wp.array([4096.0, 1.0], dtype=wp.float64, device="cpu")
+        self.assertEqual(array_inner(values, values, accumulator_dtype=None), 4096**2 + 1)
+        self.assertEqual(array_inner(values, values, accumulator_dtype=wp.float64), 4096**2 + 1)
+        with self.assertRaisesRegex(ValueError, "accumulator_dtype"):
+            array_inner(values, values, accumulator_dtype=wp.int32)
+        with self.assertRaisesRegex(ValueError, r"accumulator_dtype=wp\.float64"):
+            array_inner(values, values, accumulator_dtype=wp.float32)
 
 
 add_function_test(TestArrayReduce, "test_array_sum_double", make_test_array_sum(wp.float64), devices=devices)
@@ -262,6 +308,11 @@ add_function_test(
     TestArrayReduce, "test_array_inner_axis_float", make_test_array_inner_axis(wp.float32), devices=devices
 )
 add_function_test(TestArrayReduce, "test_array_inner_empty", test_array_inner_empty, devices=devices)
+add_function_test(TestArrayReduce, "test_array_inner_accumulation", test_array_inner_accumulation, devices=devices)
+add_function_test(TestArrayReduce, "test_array_inner_products", test_array_inner_products, devices=devices)
+add_function_test(
+    TestArrayReduce, "test_array_inner_axis_accumulation", test_array_inner_axis_accumulation, devices=devices
+)
 add_function_test(TestArrayReduce, "test_array_sum_stride_range", test_array_sum_stride_range, devices=devices)
 add_function_test(TestArrayReduce, "test_array_inner_stride_range", test_array_inner_stride_range, devices=devices)
 add_function_test(

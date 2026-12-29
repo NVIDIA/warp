@@ -71,6 +71,7 @@ enum APICVolumeRebuildKind : uint8_t {
 enum APICReductionKind : uint8_t {
     APIC_REDUCTION_SUM = 1,
     APIC_REDUCTION_INNER = 2,
+    APIC_REDUCTION_INNER_ACCUM_DOUBLE = 3,  // float32 inputs and output, float64 accumulation
 };
 
 // Scalar element types

@@ -661,18 +661,19 @@ static bool apic_replay_ops_into_cuda_capture(
             size_t scalar_size = apic_type_size(rec->dtype);
             size_t input_a_bytes
                 = apic_reduction_input_bytes(rec->count, rec->input_a_stride, rec->type_len, scalar_size);
-            size_t input_b_bytes = rec->kind == APIC_REDUCTION_INNER
+            bool is_inner = apic_is_inner_reduction(rec->kind, rec->dtype);
+            size_t input_b_bytes = is_inner
                 ? apic_reduction_input_bytes(rec->count, rec->input_b_stride, rec->type_len, scalar_size)
                 : 0;
             size_t output_bytes
                 = rec->kind == APIC_REDUCTION_SUM ? static_cast<size_t>(rec->type_len) * scalar_size : scalar_size;
 
             void* input_a = apic_resolve_region_ptr(graph, rec->input_a_region_id, rec->input_a_offset, input_a_bytes);
-            void* input_b = rec->kind == APIC_REDUCTION_INNER
+            void* input_b = is_inner
                 ? apic_resolve_region_ptr(graph, rec->input_b_region_id, rec->input_b_offset, input_b_bytes)
                 : nullptr;
             void* output = apic_resolve_region_ptr(graph, rec->output_region_id, rec->output_offset, output_bytes);
-            if (!input_a || !output || (rec->kind == APIC_REDUCTION_INNER && !input_b)) {
+            if (!input_a || !output || (is_inner && !input_b)) {
                 wp::set_error_string("Warp APIC error: reduction failed to resolve region (op %u)", i);
                 success = false;
                 break;
@@ -691,6 +692,12 @@ static bool apic_replay_ops_into_cuda_capture(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(output),
                         static_cast<int>(rec->count), rec->input_a_stride, rec->type_len
                     );
+            } else if (rec->kind == APIC_REDUCTION_INNER_ACCUM_DOUBLE) {
+                success = wp_array_inner_float_accum_double_device(
+                    reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(input_b),
+                    reinterpret_cast<uint64_t>(output), static_cast<int>(rec->count), rec->input_a_stride,
+                    rec->input_b_stride, rec->type_len
+                );
             } else {
                 if (rec->dtype == APIC_TYPE_FLOAT32)
                     success = wp_array_inner_float_device(

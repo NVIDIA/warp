@@ -9,6 +9,7 @@
 
 #define THRUST_IGNORE_CUB_VERSION_CHECK
 #include <cub/device/device_reduce.cuh>
+#include <cuda/std/functional>
 
 namespace {
 
@@ -134,12 +135,16 @@ bool array_sum_device_dispatch(const T* ptr_a, T* ptr_out, int count, int byte_s
     return array_sum_device(ptr_a, ptr_out, count, byte_stride, type_length);
 }
 
-template <typename T> CUDA_CALLABLE T element_inner_product(const T& a, const T& b) { return a * b; }
-
-template <unsigned Length, typename T>
-CUDA_CALLABLE T element_inner_product(const wp::vec_t<Length, T>& a, const wp::vec_t<Length, T>& b)
+template <typename AccT, typename T> CUDA_CALLABLE AccT element_inner_product(const T& a, const T& b)
 {
-    return wp::dot(a, b);
+    return static_cast<AccT>(a) * static_cast<AccT>(b);
+}
+
+template <typename AccT, unsigned Length, typename T>
+CUDA_CALLABLE AccT element_inner_product(const wp::vec_t<Length, T>& a, const wp::vec_t<Length, T>& b)
+{
+    using Vec = wp::vec_t<Length, AccT>;
+    return wp::dot(Vec(a), Vec(b));
 }
 
 /// Custom iterator for allowing strided access with CUB
@@ -208,13 +213,13 @@ private:
         const ElemT* a = ptr_a + n * stride_a;
         const ElemT* b = ptr_b + n * stride_b;
         for (int k = 0; k < type_length; ++k) {
-            val += element_inner_product(a[k], b[k]);
+            val += element_inner_product<ScalarT>(a[k], b[k]);
         }
         return val;
     }
 };
 
-template <typename ElemT, typename ScalarT>
+template <typename AccT, typename ElemT, typename ScalarT>
 bool array_inner_device(
     const ElemT* ptr_a,
     const ElemT* ptr_b,
@@ -233,22 +238,31 @@ bool array_inner_device(
     ContextGuard guard(wp_cuda_context_get_current());
     cudaStream_t stream = static_cast<cudaStream_t>(wp_cuda_stream_get_current());
 
-    cub_inner_product_iterator<ElemT, ScalarT> inner_iterator { ptr_a, ptr_b, stride_a, stride_b, type_length };
+    cub_inner_product_iterator<ElemT, AccT> inner_iterator { ptr_a, ptr_b, stride_a, stride_b, type_length };
 
+    // Use an explicit initial value so the reduction accumulates in AccT even with a narrower output.
     size_t buff_size = 0;
-    if (!check_cuda(cub::DeviceReduce::Sum(nullptr, buff_size, inner_iterator, ptr_out, count, stream)))
+    if (!check_cuda(
+            cub::DeviceReduce::Reduce(
+                nullptr, buff_size, inner_iterator, ptr_out, count, cuda::std::plus<> {}, AccT {}, stream
+            )
+        ))
         return false;
 
     void* temp_buffer = wp_alloc_device(WP_CURRENT_CONTEXT, buff_size, "(native:reduce)");
     if (buff_size > 0 && !temp_buffer)
         return false;
 
-    bool success = check_cuda(cub::DeviceReduce::Sum(temp_buffer, buff_size, inner_iterator, ptr_out, count, stream));
+    bool success = check_cuda(
+        cub::DeviceReduce::Reduce(
+            temp_buffer, buff_size, inner_iterator, ptr_out, count, cuda::std::plus<> {}, AccT {}, stream
+        )
+    );
     free_device_on_stream(WP_CURRENT_CONTEXT, temp_buffer, stream);
     return success;
 }
 
-template <typename T>
+template <typename T, typename AccT = T>
 bool array_inner_device_dispatch(
     const T* ptr_a, const T* ptr_b, T* ptr_out, int count, int byte_stride_a, int byte_stride_b, int type_length
 )
@@ -260,27 +274,27 @@ bool array_inner_device_dispatch(
     // specialized calls for common vector types
 
     if ((type_length % 4) == 0 && (byte_stride_a % sizeof(vec4)) == 0 && (byte_stride_b % sizeof(vec4)) == 0) {
-        return array_inner_device(
+        return array_inner_device<AccT>(
             reinterpret_cast<const vec4*>(ptr_a), reinterpret_cast<const vec4*>(ptr_b), ptr_out, count, byte_stride_a,
             byte_stride_b, type_length / 4
         );
     }
 
     if ((type_length % 3) == 0 && (byte_stride_a % sizeof(vec3)) == 0 && (byte_stride_b % sizeof(vec3)) == 0) {
-        return array_inner_device(
+        return array_inner_device<AccT>(
             reinterpret_cast<const vec3*>(ptr_a), reinterpret_cast<const vec3*>(ptr_b), ptr_out, count, byte_stride_a,
             byte_stride_b, type_length / 3
         );
     }
 
     if ((type_length % 2) == 0 && (byte_stride_a % sizeof(vec2)) == 0 && (byte_stride_b % sizeof(vec2)) == 0) {
-        return array_inner_device(
+        return array_inner_device<AccT>(
             reinterpret_cast<const vec2*>(ptr_a), reinterpret_cast<const vec2*>(ptr_b), ptr_out, count, byte_stride_a,
             byte_stride_b, type_length / 2
         );
     }
 
-    return array_inner_device(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_length);
+    return array_inner_device<AccT>(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_length);
 }
 
 }  // anonymous namespace
@@ -315,12 +329,12 @@ static void apic_capture_reduction_device(
         return;
     }
 
+    bool is_inner = apic_is_inner_reduction(kind, dtype);
     size_t scalar_size = apic_type_size(dtype);
     size_t input_a_bytes = apic_reduction_input_bytes(count, input_a_stride, type_len, scalar_size);
-    size_t input_b_bytes
-        = kind == APIC_REDUCTION_INNER ? apic_reduction_input_bytes(count, input_b_stride, type_len, scalar_size) : 0;
+    size_t input_b_bytes = is_inner ? apic_reduction_input_bytes(count, input_b_stride, type_len, scalar_size) : 0;
     size_t output_bytes = kind == APIC_REDUCTION_SUM ? static_cast<size_t>(type_len) * scalar_size : scalar_size;
-    if (input_a_bytes == 0 || output_bytes == 0 || (kind == APIC_REDUCTION_INNER && input_b_bytes == 0)) {
+    if (input_a_bytes == 0 || output_bytes == 0 || (is_inner && input_b_bytes == 0)) {
         apic_record_reduction(
             state, -1, 0, -1, 0, -1, 0, static_cast<uint32_t>(count), input_a_stride, input_b_stride, type_len, kind,
             dtype
@@ -329,8 +343,7 @@ static void apic_capture_reduction_device(
     }
 
     APICAddress input_a_addr = apic_resolve_live_ptr(state, input_a, input_a_bytes);
-    APICAddress input_b_addr
-        = kind == APIC_REDUCTION_INNER ? apic_resolve_live_ptr(state, input_b, input_b_bytes) : APICAddress { -1, 0 };
+    APICAddress input_b_addr = is_inner ? apic_resolve_live_ptr(state, input_b, input_b_bytes) : APICAddress { -1, 0 };
     APICAddress output_addr = apic_resolve_live_ptr(state, output, output_bytes);
     apic_record_reduction(
         state, input_a_addr.region_id, input_a_addr.offset, input_b_addr.region_id, input_b_addr.offset,
@@ -352,6 +365,23 @@ bool wp_array_inner_float_device(
     float* ptr_out = (float*)(out);
 
     return array_inner_device_dispatch(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_len);
+}
+
+bool wp_array_inner_float_accum_double_device(
+    uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_len
+)
+{
+    apic_capture_reduction_device(
+        a, b, out, count, byte_stride_a, byte_stride_b, type_len, APIC_REDUCTION_INNER_ACCUM_DOUBLE, APIC_TYPE_FLOAT32
+    );
+
+    const float* ptr_a = (const float*)(a);
+    const float* ptr_b = (const float*)(b);
+    float* ptr_out = (float*)(out);
+
+    return array_inner_device_dispatch<float, double>(
+        ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_len
+    );
 }
 
 bool wp_array_inner_double_device(

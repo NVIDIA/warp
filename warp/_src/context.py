@@ -8079,6 +8079,8 @@ class Runtime:
                 ctypes.c_int,
                 ctypes.c_int,
             ]
+            self.core.wp_array_inner_float_accum_double_host.argtypes = self.core.wp_array_inner_float_host.argtypes
+            self.core.wp_array_inner_float_accum_double_host.restype = None
             self.core.wp_array_inner_double_device.argtypes = [
                 ctypes.c_uint64,
                 ctypes.c_uint64,
@@ -8099,6 +8101,8 @@ class Runtime:
                 ctypes.c_int,
             ]
             self.core.wp_array_inner_float_device.restype = ctypes.c_bool
+            self.core.wp_array_inner_float_accum_double_device.argtypes = self.core.wp_array_inner_float_device.argtypes
+            self.core.wp_array_inner_float_accum_double_device.restype = ctypes.c_bool
 
             self.core.wp_array_scan_int_host.argtypes = [
                 ctypes.c_uint64,

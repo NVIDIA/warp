@@ -2502,7 +2502,7 @@ bool apic_validate_operation_stream(
             }
             const APICReductionRecord* rec = reinterpret_cast<const APICReductionRecord*>(ptr);
             bool is_sum = rec->kind == APIC_REDUCTION_SUM;
-            bool is_inner = rec->kind == APIC_REDUCTION_INNER;
+            bool is_inner = apic_is_inner_reduction(rec->kind, rec->dtype);
             if ((!is_sum && !is_inner) || (rec->dtype != APIC_TYPE_FLOAT32 && rec->dtype != APIC_TYPE_FLOAT64)
                 || rec->count == 0 || rec->count > static_cast<uint32_t>(INT_MAX) || rec->type_len <= 0
                 || rec->input_a_stride < 0 || rec->input_a_region_id < 0 || rec->output_region_id < 0
@@ -3404,18 +3404,18 @@ static bool apic_cpu_replay_stream(
             size_t scalar_size = apic_type_size(rec->dtype);
             size_t input_a_bytes
                 = apic_reduction_input_bytes(rec->count, rec->input_a_stride, rec->type_len, scalar_size);
-            size_t input_b_bytes = rec->kind == APIC_REDUCTION_INNER
+            bool is_inner = apic_is_inner_reduction(rec->kind, rec->dtype);
+            size_t input_b_bytes = is_inner
                 ? apic_reduction_input_bytes(rec->count, rec->input_b_stride, rec->type_len, scalar_size)
                 : 0;
             size_t output_bytes
                 = rec->kind == APIC_REDUCTION_SUM ? static_cast<size_t>(rec->type_len) * scalar_size : scalar_size;
 
             const void* input_a = resolve_ptr(rec->input_a_region_id, rec->input_a_offset, input_a_bytes);
-            const void* input_b = rec->kind == APIC_REDUCTION_INNER
-                ? resolve_ptr(rec->input_b_region_id, rec->input_b_offset, input_b_bytes)
-                : nullptr;
+            const void* input_b
+                = is_inner ? resolve_ptr(rec->input_b_region_id, rec->input_b_offset, input_b_bytes) : nullptr;
             void* output = resolve_ptr(rec->output_region_id, rec->output_offset, output_bytes);
-            if (!input_a || !output || (rec->kind == APIC_REDUCTION_INNER && !input_b)) {
+            if (!input_a || !output || (is_inner && !input_b)) {
                 fprintf(stderr, "Warp APIC error: reduction pointer resolution failed at operation %u\n", i);
                 return false;
             }
@@ -3431,6 +3431,12 @@ static bool apic_cpu_replay_stream(
                         reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(output),
                         static_cast<int>(rec->count), rec->input_a_stride, rec->type_len
                     );
+            } else if (rec->kind == APIC_REDUCTION_INNER_ACCUM_DOUBLE) {
+                wp_array_inner_float_accum_double_host(
+                    reinterpret_cast<uint64_t>(input_a), reinterpret_cast<uint64_t>(input_b),
+                    reinterpret_cast<uint64_t>(output), static_cast<int>(rec->count), rec->input_a_stride,
+                    rec->input_b_stride, rec->type_len
+                );
             } else {
                 if (rec->dtype == APIC_TYPE_FLOAT32)
                     wp_array_inner_float_host(

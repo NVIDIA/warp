@@ -998,7 +998,13 @@ def array_sum(
 
 @warp_function
 def array_inner(
-    a: wp.array, b: wp.array, out: wp.array | None = None, count: int | None = None, axis: int | None = None
+    a: wp.array,
+    b: wp.array,
+    out: wp.array | None = None,
+    count: int | None = None,
+    axis: int | None = None,
+    *,
+    accumulator_dtype: type | None = None,
 ) -> wp.array | float:
     """Compute the inner product of two arrays.
 
@@ -1006,6 +1012,11 @@ def array_inner(
     When ``axis`` is ``None``, it computes a single inner product over the flattened arrays.
     Partial reductions and inputs with different layouts use logical row-major order.
     Full reductions of inputs with the same compact layout may use physical storage order.
+
+    Products and sums use the input scalar type unless ``accumulator_dtype`` is specified.
+    Using ``wp.float64`` for ``float32`` inputs can reduce rounding error in long reductions
+    but may be slower on GPUs. The result retains the input scalar type.
+    This operation does not record gradients on a :class:`warp.Tape`.
 
     During CPU graph capture, or CUDA graph capture with ``apic=True``,
     non-empty calls require an explicit ``out`` array so replay can store the
@@ -1018,20 +1029,24 @@ def array_inner(
     addresses and strides must be aligned to the scalar type.
 
     Args:
-        a: First input array.
+        a: First input array, with ``float32`` or ``float64`` components.
         b: Second input array. Must have the same shape and data type as ``a``.
-        out: Output array to store results. If ``None``, a new array is created.
+        out: Output array with the input scalar type on the same device as ``a``.
+            If ``None``, a new array is created.
         count: Number of elements to process. Must not exceed the input size, or the selected axis length when
             ``axis`` is specified. If ``None``, processes the entire reduction.
         axis: Axis along which to compute inner product. Negative values count from the last dimension. If ``None``,
             computes a single inner product over the flattened arrays.
+        accumulator_dtype: Scalar type for multiplication and accumulation. If ``None``, uses the input scalar type.
+            Set to ``wp.float64`` to use double precision with ``float32`` inputs.
 
     Returns:
         The inner product result. Returns a float if ``axis`` is ``None`` and ``out`` is ``None``,
         otherwise returns the ``out`` array.
 
     Raises:
-        ValueError: If ``a`` and ``b`` have different shapes.
+        ValueError: If ``a`` and ``b`` have different shapes or ``accumulator_dtype`` is unsupported
+            or narrower than the input scalar type.
         IndexError: If ``axis`` is outside the valid range for ``a``.
         RuntimeError: If ``count`` exceeds the reduction size, array storage devices or data types are incompatible,
             or an APIC-recorded call uses an unsupported count or memory layout.
@@ -1039,6 +1054,12 @@ def array_inner(
             ``out``. Also raised if any input or output array has a negative
             stride during APIC recording, including for a zero-count call, or a
             non-empty whole-array reduction requires a contiguous copy during APIC recording.
+
+    Example:
+        >>> a = wp.array([1.0e8, 1.0, -1.0e8], dtype=wp.float32)
+        >>> b = wp.ones_like(a)
+        >>> float(wp.utils.array_inner(a, b, accumulator_dtype=wp.float64))
+        1.0
     """
     if a.shape != b.shape:
         raise ValueError(f"array_inner() arguments must have the same shape, got {a.shape} and {b.shape}")
@@ -1068,6 +1089,13 @@ def array_inner(
     has_reduction_work = count > 0 and all(dim > 0 for dim in output_shape)
     type_size = wp._src.types.type_size(a.dtype)
     scalar_type = wp._src.types.type_scalar_type(a.dtype)
+    if accumulator_dtype is not None:
+        accumulator_dtype = wp._src.types.type_to_warp(accumulator_dtype)
+        if accumulator_dtype not in (wp.float32, wp.float64):
+            raise ValueError("array_inner() accumulator_dtype must be wp.float32 or wp.float64")
+        if scalar_type == wp.float64 and accumulator_dtype == wp.float32:
+            raise ValueError("array_inner() requires accumulator_dtype=wp.float64 for float64 inputs")
+
     requires_copy = False
     if axis is None and (not a.is_contiguous or not b.is_contiguous):
         # A shared compact layout pairs the same logical elements in physical order.
@@ -1133,14 +1161,18 @@ def array_inner(
         return out
 
     if a.device.is_cpu:
-        if scalar_type == wp.float32:
+        if scalar_type == wp.float32 and accumulator_dtype == wp.float64:
+            native_func = context.runtime.core.wp_array_inner_float_accum_double_host
+        elif scalar_type == wp.float32:
             native_func = context.runtime.core.wp_array_inner_float_host
         elif scalar_type == wp.float64:
             native_func = context.runtime.core.wp_array_inner_double_host
         else:
             raise RuntimeError(f"Unsupported data type: {type_repr(a.dtype)}")
     elif a.device.is_cuda:
-        if scalar_type == wp.float32:
+        if scalar_type == wp.float32 and accumulator_dtype == wp.float64:
+            native_func = context.runtime.core.wp_array_inner_float_accum_double_device
+        elif scalar_type == wp.float32:
             native_func = context.runtime.core.wp_array_inner_float_device
         elif scalar_type == wp.float64:
             native_func = context.runtime.core.wp_array_inner_double_device

@@ -421,10 +421,16 @@ WP_API void wp_array_fill_device(void* context, void* arr, int arr_type, const v
 
 WP_API void
 wp_array_inner_float_host(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
+WP_API void wp_array_inner_float_accum_double_host(
+    uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len
+);
 WP_API void
 wp_array_inner_double_host(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
 WP_API bool
 wp_array_inner_float_device(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
+WP_API bool wp_array_inner_float_accum_double_device(
+    uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len
+);
 WP_API bool
 wp_array_inner_double_device(uint64_t a, uint64_t b, uint64_t out, int count, int stride_a, int stride_b, int type_len);
 

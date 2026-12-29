@@ -23,17 +23,17 @@ template <typename T> void dyn_len_sum(const T* val, T* sum, int value_size)
     }
 }
 
-template <int N, typename T> void fixed_len_inner(const T* a, const T* b, T* dot, int value_size)
+template <int N, typename T, typename AccT> void fixed_len_inner(const T* a, const T* b, AccT* dot, int value_size)
 {
     for (int i = 0; i < N; ++i, ++a, ++b) {
-        *dot += *a * *b;
+        *dot += static_cast<AccT>(*a) * static_cast<AccT>(*b);
     }
 }
 
-template <typename T> void dyn_len_inner(const T* a, const T* b, T* dot, int value_size)
+template <typename T, typename AccT> void dyn_len_inner(const T* a, const T* b, AccT* dot, int value_size)
 {
     for (int i = 0; i < value_size; ++i, ++a, ++b) {
-        *dot += *a * *b;
+        *dot += static_cast<AccT>(*a) * static_cast<AccT>(*b);
     }
 }
 
@@ -65,12 +65,12 @@ static bool apic_capture_reduction_host(
         return true;
     }
 
+    bool is_inner = apic_is_inner_reduction(kind, dtype);
     size_t scalar_size = apic_type_size(dtype);
     size_t input_a_bytes = apic_reduction_input_bytes(count, input_a_stride, type_len, scalar_size);
-    size_t input_b_bytes
-        = kind == APIC_REDUCTION_INNER ? apic_reduction_input_bytes(count, input_b_stride, type_len, scalar_size) : 0;
+    size_t input_b_bytes = is_inner ? apic_reduction_input_bytes(count, input_b_stride, type_len, scalar_size) : 0;
     size_t output_bytes = kind == APIC_REDUCTION_SUM ? static_cast<size_t>(type_len) * scalar_size : scalar_size;
-    if (input_a_bytes == 0 || output_bytes == 0 || (kind == APIC_REDUCTION_INNER && input_b_bytes == 0)) {
+    if (input_a_bytes == 0 || output_bytes == 0 || (is_inner && input_b_bytes == 0)) {
         apic_record_reduction(
             state, -1, 0, -1, 0, -1, 0, static_cast<uint32_t>(count), input_a_stride, input_b_stride, type_len, kind,
             dtype
@@ -79,8 +79,7 @@ static bool apic_capture_reduction_host(
     }
 
     APICAddress input_a_addr = apic_resolve_host_ptr(state, input_a, input_a_bytes);
-    APICAddress input_b_addr
-        = kind == APIC_REDUCTION_INNER ? apic_resolve_host_ptr(state, input_b, input_b_bytes) : APICAddress { -1, 0 };
+    APICAddress input_b_addr = is_inner ? apic_resolve_host_ptr(state, input_b, input_b_bytes) : APICAddress { -1, 0 };
     APICAddress output_addr = apic_resolve_host_ptr(state, output, output_bytes);
     apic_record_reduction(
         state, input_a_addr.region_id, input_a_addr.offset, input_b_addr.region_id, input_b_addr.offset,
@@ -92,9 +91,9 @@ static bool apic_capture_reduction_host(
 
 }  // namespace
 
-template <typename T>
+template <typename T, typename AccT>
 void array_inner_host(
-    const T* ptr_a, const T* ptr_b, T* ptr_out, int count, int byte_stride_a, int byte_stride_b, int type_length
+    const T* ptr_a, const T* ptr_b, AccT* ptr_out, int count, int byte_stride_a, int byte_stride_b, int type_length
 )
 {
     assert((byte_stride_a % sizeof(T)) == 0);
@@ -102,7 +101,7 @@ void array_inner_host(
     const int stride_a = byte_stride_a / sizeof(T);
     const int stride_b = byte_stride_b / sizeof(T);
 
-    void (*inner_func)(const T*, const T*, T*, int);
+    void (*inner_func)(const T*, const T*, AccT*, int);
     switch (type_length) {
     case 1:
         inner_func = fixed_len_inner<1, T>;
@@ -170,6 +169,25 @@ void wp_array_inner_float_host(
     array_inner_host(ptr_a, ptr_b, ptr_out, count, byte_stride_a, byte_stride_b, type_length);
 }
 
+void wp_array_inner_float_accum_double_host(
+    uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_length
+)
+{
+    if (apic_capture_reduction_host(
+            a, b, out, count, byte_stride_a, byte_stride_b, type_length, APIC_REDUCTION_INNER_ACCUM_DOUBLE,
+            APIC_TYPE_FLOAT32
+        ))
+        return;
+
+    const float* ptr_a = (const float*)(a);
+    const float* ptr_b = (const float*)(b);
+    float* ptr_out = (float*)(out);
+
+    double dot;
+    array_inner_host(ptr_a, ptr_b, &dot, count, byte_stride_a, byte_stride_b, type_length);
+    *ptr_out = static_cast<float>(dot);
+}
+
 void wp_array_inner_double_host(
     uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_length
 )
@@ -212,6 +230,13 @@ void wp_array_sum_double_host(uint64_t a, uint64_t out, int count, int byte_stri
 
 #if !WP_ENABLE_CUDA
 bool wp_array_inner_float_device(
+    uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_length
+)
+{
+    return false;
+}
+
+bool wp_array_inner_float_accum_double_device(
     uint64_t a, uint64_t b, uint64_t out, int count, int byte_stride_a, int byte_stride_b, int type_length
 )
 {

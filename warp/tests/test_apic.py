@@ -5647,7 +5647,8 @@ def test_save_load_array_reduction_metadata(test, device):
     updated_vec_np = np.array([[7.0, 1.0, 2.0], [3.0, 4.0, 5.0]], dtype=np.float64)
     vec = wp.array(vec_np, dtype=wp.vec3d, device=device)
     matrix_np = np.arange(1.0, 7.0, dtype=np.float32).reshape(2, 3)
-    updated_matrix_np = np.array([[9.0, 8.0, 7.0], [6.0, 5.0, 4.0]], dtype=np.float32)
+    # The sum of three copies of 4097**2 rounds differently in single and double precision.
+    updated_matrix_np = np.array([[9.0, 8.0, 7.0], [4097.0, 4097.0, 4097.0]], dtype=np.float32)
     matrix = wp.array(matrix_np, shape=(2, 3), dtype=wp.float32, device=device)
 
     outputs = {
@@ -5657,6 +5658,7 @@ def test_save_load_array_reduction_metadata(test, device):
         "vec_inner": wp.zeros(1, dtype=wp.float64, device=device),
         "axis_sum": wp.zeros((2, 1), dtype=wp.float32, device=device),
         "axis_inner": wp.zeros((2, 1), dtype=wp.float32, device=device),
+        "axis_inner_double": wp.zeros((2, 1), dtype=wp.float32, device=device),
     }
 
     with wp.ScopedCapture(device=device, apic=True, force_module_load=False) as capture:
@@ -5666,6 +5668,7 @@ def test_save_load_array_reduction_metadata(test, device):
         wp.utils.array_inner(vec, vec, out=outputs["vec_inner"])
         wp.utils.array_sum(matrix, out=outputs["axis_sum"], axis=1)
         wp.utils.array_inner(matrix, matrix, out=outputs["axis_inner"], axis=1)
+        wp.utils.array_inner(matrix, matrix, out=outputs["axis_inner_double"], axis=1, accumulator_dtype=wp.float64)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         path = os.path.join(tmpdir, "array_reduction_metadata")
@@ -5695,6 +5698,8 @@ def test_save_load_array_reduction_metadata(test, device):
     np.testing.assert_allclose(results["vec_inner"].numpy(), [np.square(updated_vec_np).sum()])
     np.testing.assert_allclose(results["axis_sum"].numpy()[:, 0], updated_matrix_np.sum(axis=1))
     np.testing.assert_allclose(results["axis_inner"].numpy()[:, 0], np.square(updated_matrix_np).sum(axis=1))
+    expected_inner_double = np.square(updated_matrix_np, dtype=np.float64).sum(axis=1).astype(np.float32)
+    np.testing.assert_array_equal(results["axis_inner_double"].numpy()[:, 0], expected_inner_double)
 
 
 def test_borrow_temporary_not_recycled_during_apic_capture(test, device):
