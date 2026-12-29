@@ -1677,6 +1677,14 @@ def test_array_cast_error_shape_mismatch(test, device):
     ):
         wp.utils.array_cast(values, result)
 
+    empty_values = wp.zeros((0, 2), dtype=wp.float32, device=device)
+    empty_result = wp.zeros((0, 3), dtype=wp.float64, device=device)
+    with test.assertRaisesRegex(
+        RuntimeError,
+        r"Array shapes do not match \(\(0, 2\) vs \(0, 3\)\)$",
+    ):
+        wp.utils.array_cast(empty_values, empty_result)
+
 
 def test_array_cast_error_count_exceeds_size(test, device):
     values = wp.array(np.arange(1, 11, dtype=np.float32), device=device)

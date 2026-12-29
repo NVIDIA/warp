@@ -1306,6 +1306,9 @@ def array_cast(in_array: warp.array, out_array: warp.array, count: int | None = 
     else:
         dim = in_array.shape
 
+    if in_array.ndim > 1 and in_array.shape != out_array.shape:
+        raise RuntimeError(f"Array shapes do not match ({in_array.shape} vs {out_array.shape})")
+
     # wp.copy uses zero as a sentinel for copying the whole source.
     if count == 0:
         return
@@ -1314,9 +1317,6 @@ def array_cast(in_array: warp.array, out_array: warp.array, count: int | None = 
         # Same data type, can simply copy
         wp.copy(dest=out_array, src=in_array, count=count)
         return
-
-    if in_array.ndim > 1 and in_array.shape != out_array.shape:
-        raise RuntimeError(f"Array shapes do not match ({in_array.shape} vs {out_array.shape})")
 
     if count > in_array.size or count > out_array.size:
         raise RuntimeError(
