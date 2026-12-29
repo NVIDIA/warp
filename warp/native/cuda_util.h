@@ -401,6 +401,7 @@ struct CaptureInfo {
     uint64_t id = 0;  // unique capture id from CUDA
     bool external = false;  // whether this is an external capture
     std::atomic<bool> conditional_alloc_failed { false };
+    std::atomic<bool> backing_alloc_failed { false };
     cudaStreamCaptureMode mode = cudaStreamCaptureModeThreadLocal;  // mode used to open the capture (for pause/resume)
     std::vector<FreeInfo> tmp_allocs;  // temporary allocations owned by the graph (e.g., staged array fill values)
 #if CUDA_VERSION >= 12040
