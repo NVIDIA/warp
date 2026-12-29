@@ -5,6 +5,7 @@ import contextlib
 import importlib
 import importlib.util
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -722,6 +723,35 @@ class TestModuleAOT(unittest.TestCase):
             # Clear the cache directory
             shutil.rmtree(TEST_CACHE_DIR, ignore_errors=True)
 
+    def test_codegen_only_deviceless_cuda_arch(self):
+        """Generate CUDA source for explicit architectures without invoking NVRTC."""
+        module = wp.get_module("warp.tests.aot.aux_test_hash_reload")
+        original_options = dict(wp.get_module_options(module))
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                output_dir = Path(tmpdir)
+                artifact_paths = wp.compile_aot_module(
+                    module,
+                    arch=[80, 90],
+                    module_dir=output_dir,
+                    strip_hash=True,
+                    codegen_only=True,
+                )
+
+                expected_source = output_dir / f"{module.get_module_identifier()}.cu"
+                expected_meta = output_dir / f"{module.get_module_identifier()}.meta"
+                self.assertEqual(artifact_paths, [expected_source, expected_source])
+                self.assertTrue(expected_source.exists())
+                self.assertTrue(expected_meta.exists())
+                self.assertGreater(len(expected_source.read_text(encoding="utf-8")), 0)
+                self.assertIsInstance(json.loads(expected_meta.read_text(encoding="utf-8")), dict)
+                self.assertEqual(
+                    sorted(p.name for p in output_dir.iterdir()),
+                    sorted([expected_source.name, expected_meta.name]),
+                )
+        finally:
+            wp.set_module_options(original_options, module)
+
 
 def test_generic_kernel_no_overloads(test, device):
     """Test that AOT compilation fails with a clear error when a generic kernel has no overloads."""
@@ -916,8 +946,74 @@ def test_aot_cache_skip(test, device):
         wp.set_module_options({"cuda_output": None, "strip_hash": False}, warp.tests.aot.aux_test_hash_reload)
 
 
+def test_aot_codegen_only(test, device):
+    """Test that codegen_only emits source and metadata without compiling a binary."""
+    module = warp.tests.aot.aux_test_hash_reload
+    module_obj = wp.get_module(module.__name__)
+    original_options = dict(wp.get_module_options(module))
+
+    try:
+        wp.set_module_options({"block_dim": 1 if device.is_cpu else 256}, module)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_dir = Path(tmpdir)
+            (source_path,) = wp.compile_aot_module(
+                module, device, module_dir=output_dir, strip_hash=True, codegen_only=True
+            )
+
+            meta_path = output_dir / f"{module_obj.get_module_identifier()}.meta"
+            test.assertEqual(source_path.suffix, ".cpp" if device.is_cpu else ".cu")
+            test.assertEqual(sorted(p.name for p in output_dir.iterdir()), sorted([source_path.name, meta_path.name]))
+            test.assertIsInstance(json.loads(meta_path.read_text(encoding="utf-8")), dict)
+
+            with test.assertRaises(FileNotFoundError):
+                wp.load_aot_module(module, device, module_dir=output_dir, strip_hash=True)
+
+            codegen_source_bytes = source_path.read_bytes()
+
+            # A subsequent full AOT compile into the same directory must still build the binary
+            # and produce identical generated source.
+            (binary_path,) = wp.compile_aot_module(
+                module, device, module_dir=output_dir, strip_hash=True, codegen_only=False
+            )
+            test.assertIn(binary_path.suffix, (".o", ".cubin", ".ptx"))
+            test.assertTrue(binary_path.exists())
+            test.assertEqual(source_path.read_bytes(), codegen_source_bytes)
+    finally:
+        wp.set_module_options(original_options, module)
+
+
+def test_aot_codegen_only_cache_skip(test, device):
+    """Test that codegen_only respects cache_kernels when skipping or regenerating source."""
+    module = warp.tests.aot.aux_test_hash_reload
+    original_options = dict(wp.get_module_options(module))
+    old_cache_kernels = wp.config.cache_kernels
+
+    try:
+        wp.set_module_options({"block_dim": 1 if device.is_cpu else 256}, module)
+        for strip_hash in (True, False):
+            with test.subTest(strip_hash=strip_hash), tempfile.TemporaryDirectory() as tmpdir:
+                compile_kwargs = {"module_dir": Path(tmpdir), "strip_hash": strip_hash, "codegen_only": True}
+                (source_path,) = wp.compile_aot_module(module, device, **compile_kwargs)
+
+                past_time = 1_000_000_000
+                os.utime(source_path, ns=(past_time, past_time))
+
+                wp.config.cache_kernels = True
+                wp.compile_aot_module(module, device, **compile_kwargs)
+                test.assertEqual(source_path.stat().st_mtime_ns, past_time)
+
+                wp.config.cache_kernels = False
+                wp.compile_aot_module(module, device, **compile_kwargs)
+                test.assertNotEqual(source_path.stat().st_mtime_ns, past_time)
+    finally:
+        wp.config.cache_kernels = old_cache_kernels
+        wp.set_module_options(original_options, module)
+
+
 devices = get_test_devices()
 add_function_test(TestModuleAOT, "test_aot_cache_skip", test_aot_cache_skip, devices=devices)
+add_function_test(TestModuleAOT, "test_aot_codegen_only", test_aot_codegen_only, devices=devices)
+add_function_test(TestModuleAOT, "test_aot_codegen_only_cache_skip", test_aot_codegen_only_cache_skip, devices=devices)
 add_function_test(TestModuleAOT, "test_disable_hashing", test_disable_hashing, devices=devices)
 add_function_test(TestModuleAOT, "test_enable_hashing", test_enable_hashing, devices=devices)
 add_function_test(

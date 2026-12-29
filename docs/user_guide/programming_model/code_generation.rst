@@ -1486,3 +1486,42 @@ from cache, avoiding JIT compilation delays.
 the target architecture from a device. Use
 :func:`wp.get_cuda_supported_archs() <warp.get_cuda_supported_archs>` to query which architectures
 are available for compilation.
+
+Example: Generating source code without compiling binaries
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When an external build system (such as CMake, Cargo, or ``nvcc``) compiles the generated C++ or CUDA source
+directly, pass ``codegen_only=True`` to :func:`wp.compile_aot_module() <warp.compile_aot_module>` to emit
+only the generated ``.cpp``/``.cu`` source and ``.meta`` files and skip invoking Warp's embedded Clang/LLVM
+or NVRTC compiler:
+
+.. code:: python
+
+    import warp as wp
+
+
+    @wp.kernel
+    def multiply_arrays(a: wp.array[float], b: wp.array[float], out: wp.array[float]):
+        i = wp.tid()
+        out[i] = a[i] * b[i]
+
+
+    if __name__ == "__main__":
+        sources = wp.compile_aot_module(
+            __name__,
+            device="cpu",
+            module_dir="output",
+            strip_hash=True,
+            codegen_only=True,
+        )
+
+This returns the generated source path(s) and writes only:
+
+.. code-block:: text
+
+   output/
+   ├── wp___main__.cpp
+   └── wp___main__.meta
+
+For CUDA source generation without a GPU or NVRTC, pass an explicit ``arch`` (for example,
+``arch=80``) together with ``codegen_only=True`` to emit ``wp___main__.cu`` and ``wp___main__.meta``.
