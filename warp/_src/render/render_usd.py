@@ -971,12 +971,12 @@ class UsdRenderer:
                 primvar_api = UsdGeom.PrimvarsAPI(instancer)
 
                 instancer.CreatePrototypesRel().SetTargets((sphere.GetPath(),))
-                instancer.CreateProtoIndicesAttr().Set(Vt.IntArray((0,) * len(points)))
 
                 if colors is not None:
                     primvar_api.CreatePrimvar("displayColor", Sdf.ValueTypeNames.Color3fArray, color_interp, 1)
 
             instancer.GetPositionsAttr().Set(points, self.time)
+            instancer.GetProtoIndicesAttr().Set(Vt.IntArray(len(points)), self.time)
 
             if radius_interp == "constant":
                 radius = np.tile(radius, (3, len(points))).T
