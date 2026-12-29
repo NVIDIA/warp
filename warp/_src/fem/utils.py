@@ -425,11 +425,11 @@ def grid_to_tets(Nx: int, Ny: int, Nz: int):
     # decompose grid cells into 5 tets
     tet_vidx = np.array(
         [
-            [0, 1, 2, 4],
-            [3, 2, 1, 7],
+            [0, 1, 4, 2],
+            [3, 2, 7, 1],
             [5, 1, 7, 4],
-            [6, 7, 4, 2],
-            [4, 1, 2, 7],
+            [6, 7, 2, 4],
+            [4, 1, 7, 2],
         ]
     )
 
@@ -470,6 +470,10 @@ def grid_to_tets(Nx: int, Ny: int, Nz: int):
     # There must be a nicer way than this, but for small grids this works
 
     corner_indices = corner_indices.reshape(-1, 4)
+
+    # Reflected cells invert orientation, so swap the last two vertices to restore it
+    odd_tets = np.repeat(((ox ^ oy ^ oz) == 1).reshape(-1), 5)
+    corner_indices[odd_tets] = corner_indices[odd_tets][:, [0, 1, 3, 2]]
 
     grid_vidx = grid_vidx.reshape((8, -1, 1))
     grid_vidx = np.broadcast_to(grid_vidx, shape=(8, grid_vidx.shape[1], 5))
