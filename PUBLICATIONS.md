@@ -7,6 +7,10 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 
 ## 2026
 
+- **Tunnel-Taught: Mirroring Frontier Rankings in a Wind Tunnel, Then Matching Them for \$5.82**. *Z. Karadavut, Y. N. Karadavut*. December 2026. [arXiv:2612.35076](https://arxiv.org/abs/2612.35076)
+- **NeuralCut: Data-Free Learning of Neural Reduced-Order Cut Simulation**. *Y. Lei, Z. Wang, B. Liu, M. Feng, C. Wang, P. Y. Chen, S. Huang, R. Hu, H. Bao, Z. Cui*. December 2026. [arXiv:2612.34570](https://arxiv.org/abs/2612.34570)
+- **Memento: Separating the Object from the Moment in Deformable Digital Twins**. *X. Guo, Y. Han, Y. Sun, J. Yang*. December 2026. [arXiv:2612.29875](https://arxiv.org/abs/2612.29875)
+- **MELT: Unifying Light, Mechanics, and Heat for Realistic Visual Simulation from and over Images**. *Q. Shen, C.-H. Lin, S. Wang*. December 2026. [arXiv:2612.24867](https://arxiv.org/abs/2612.24867)
 - **Automated crystal orientation mapping by analytic azimuthal-harmonic correlation of sparse Bragg peak lists**. *S. You, J. Metz, J. Boehmer, M. Wu, J. Will, J. Vollhüter, S. Neumeier, P.-C. Liao, J. Bachmann, E. Spiecker, P. M. Pelz*. December 2026. [arXiv:2612.06060](https://arxiv.org/abs/2612.06060)
 - **A GPU-Native Atom-Resolved Framework for Moiré Analysis of Twisted Bilayer Graphene**. *S. Kim, Y.-G. Kim, S. Choi, J. Wang, S. Lee*. November 2026. [arXiv:2611.36624](https://arxiv.org/abs/2611.36624)
 - **FOCI: Trajectory Optimization on Gaussian Splats for Gaussian Robots**. *M. Gomez Andreu, C. Martinez Cuenca, M. Wilder-Smith, V. Klemm, V. Patil, M. Hutter, J. Tordesillas*. November 2026. [arXiv:2611.33380](https://arxiv.org/abs/2611.33380)
@@ -16,6 +20,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 - **Agile Monoped Hopping on Complex and Discrete Terrain via Kinodynamic Planning with Distilled MPPI Steering**. *Y. Qin, D. Cheng, J. Liu, Y. Ding*. November 2026. [arXiv:2611.21905](https://arxiv.org/abs/2611.21905)
 - **Alloy: A Multi-Material Physics Engine for Robot Learning**. *P. Gupta, D. Rohilla*. November 2026. [arXiv:2611.16312](https://arxiv.org/abs/2611.16312)
 - **MechFoundry: An agentic loop that poses and performs engineering analyses and optimization of real-world objects**. *X.-L. Luo, M. Conte, P. Y. Chen, N. Bouklas*. November 2026. [arXiv:2611.14571](https://arxiv.org/abs/2611.14571)
+- **ProTEUS: A mutation-resolved world model for closed-loop protein evolution**. *Y. Zhang, M. Guo, G. Xu, P. Y. Chen, W. Matusik, W. Jin, J. Chai, K. Jiang*. November 2026. [arXiv:2611.13348](https://arxiv.org/abs/2611.13348)
 - **Implicit velocity projection method for incompressible SPH fluids**. *M. H. Kee, J. Ahn, S. Park, K. Um, J. Han*. November 2026. [DOI:10.1145/3829340.3842220](https://doi.org/10.1145/3829340.3842220)
 - **A Finite-Element Method for Elastic Stress Inversion from Wellbore Deformation**. *D. Wang, Y. Li, K. Zhang, X. Hu, J. Sun*. November 2026. [DOI:10.3390/app162211395](https://doi.org/10.3390/app162211395)
 - **CuPIQP: A Batched and Differentiable QP Solver on GPUs for Robot Learning and Control**. *F. Song, R. Schwan, Y. Chen, Y. Jiang, C. N. Jones*. October 2026. [arXiv:2610.41021](https://arxiv.org/abs/2610.41021)
@@ -107,6 +112,7 @@ pull request on GitHub or email a link to your arXiv preprint (preferred) or DOI
 - **Human Mesh Modeling for Anny Body**. *R. Brégier, G. Fiche, L. Bravo-Sánchez, T. Lucas, M. Armando, P. Weinzaepfel, G. Rogez, F. Baradel*. November 2025. [arXiv:2511.03589](https://arxiv.org/abs/2511.03589)
 - **VoMP: Predicting Volumetric Mechanical Property Fields**. *R. Dagli, D. Xiang, V. Modi, C. Loop, C. F. Tsang, A. H. Chen, A. Hu, G. State, D. I. W. Levin, M. Shugrina*. October 2025. [arXiv:2510.22975](https://arxiv.org/abs/2510.22975)
 - **Learning to Design Soft Hands using Reward Models**. *X. Bai, N. Hansen, A. Singh, M. T. Tolley, Y. Duan, P. Abbeel, X. Wang, S. Yi*. October 2025. [arXiv:2510.17086](https://arxiv.org/abs/2510.17086)
+- **Physically Valid Biomolecular Interaction Modeling with Gauss-Seidel Projection**. *S. Chen, M. Guo, C. Wang, A. H. Chen, Y. Zhang, J. Chai, Y. Yang, W. Matusik, P. Y. Chen*. October 2025. [arXiv:2510.08946](https://arxiv.org/abs/2510.08946)
 - **Feedback Matters: Augmenting Autonomous Dissection with Visual and Topological Feedback**. *C.-P. Wang, C. Chen, X. Liang, S. Atar, F. Richter, M. Yip*. October 2025. [arXiv:2510.04074](https://arxiv.org/abs/2510.04074)
 - **MPMAvatar: Learning 3D Gaussian Avatars with Accurate and Robust Physics-Based Dynamics**. *C. Lee, J. Lee, T.-K. Kim*. October 2025. [arXiv:2510.01619](https://arxiv.org/abs/2510.01619)
 - **Phys4DRT: Physics-based 4D Generation for Real-Time Interaction with Time-Frequency Supervision**. *Y. Xiao, S. Zhang, Z. Zhang, J. Cui, Y. Wang, S. Li*. October 2025. [DOI:10.1145/3746027.3754827](https://doi.org/10.1145/3746027.3754827)
