@@ -1,0 +1,22 @@
+﻿warp.expm1
+==========
+
+.. currentmodule:: warp._src.lang
+
+.. function:: expm1(x: Float) -> Float
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: true
+      :differentiable: true
+
+   Compute :math:`e^x - 1` accurately for floating-point values near zero.
+   
+   The result has the same type as ``x``. The derivative is :math:`e^x`.
+   
+   .. rubric:: Example
+   
+   >>> import warp as wp
+   >>> print(f"{wp.expm1(1.0e-8):.6g}")
+   1e-08
+   
