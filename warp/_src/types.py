@@ -196,6 +196,61 @@ class float_base(scalar_base):
 float_cmp_types = (float, float_base, np.floating)
 
 
+def _warp_scalar_type(x):
+    """Return the Warp scalar type an operand converts to, if any."""
+    if isinstance(x, scalar_base):
+        return type(x)
+    if type(x) is int:
+        return int32
+    if type(x) is float:
+        return float32
+    if type(x) is builtins.bool:
+        return bool
+    return np_dtype_to_warp_type.get(type(x))
+
+
+def _int_floordiv(a, b):
+    """Floor division of integer operands, guarding the cases native division cannot handle.
+
+    The native operation traps on a zero divisor and overflows for the most
+    negative value divided by ``-1``, so both are resolved before dispatch.
+    """
+    a_type = _warp_scalar_type(a)
+    b_type = _warp_scalar_type(b)
+    if a_type is not None and b_type is not None and a_type is not b_type and not types_equal(a_type, b_type):
+        # Mixed Warp scalar types the builtin rejects (including NumPy scalars): let it report the error.
+        return warp.floordiv(a, b)
+
+    try:
+        dividend = operator.index(a)
+        divisor = operator.index(b)
+    except TypeError:
+        # Not integer operands: let the builtin report the invalid types.
+        return warp.floordiv(a, b)
+
+    wp_operand = a if isinstance(a, int_base) else b if isinstance(b, int_base) else None
+    if wp_operand is not None:
+        try:
+            # Wrap both operands to the native width the builtin packs them into.
+            dividend = int(wp_operand._type_(dividend).value)
+            divisor = int(wp_operand._type_(divisor).value)
+        except (TypeError, OverflowError):
+            return warp.floordiv(a, b)
+
+    if divisor == 0:
+        raise ZeroDivisionError("integer division or modulo by zero")
+
+    if divisor == -1 and wp_operand is not None:
+        info = np.iinfo(np.dtype(wp_operand._type_))
+        if dividend == info.min:
+            # Wraps to the most negative value, like the other overflowing operators.
+            if warp.config.legacy_scalar_return_types or type(wp_operand) in native_scalar_types:
+                return info.min
+            return type(wp_operand)(info.min)
+
+    return warp.floordiv(a, b)
+
+
 class int_base(scalar_base):
     def __index__(self) -> int:
         return int(self._type_(self.value).value)
@@ -259,6 +314,63 @@ class int_base(scalar_base):
 
     def __hash__(self):
         return hash(int(self))
+
+    def __and__(self, y):
+        if is_array(y):
+            return NotImplemented
+
+        return warp.bit_and(self, y)
+
+    def __rand__(self, y):
+        return warp.bit_and(y, self)
+
+    def __or__(self, y):
+        if is_array(y):
+            return NotImplemented
+
+        return warp.bit_or(self, y)
+
+    def __ror__(self, y):
+        return warp.bit_or(y, self)
+
+    def __xor__(self, y):
+        if is_array(y):
+            return NotImplemented
+
+        return warp.bit_xor(self, y)
+
+    def __rxor__(self, y):
+        return warp.bit_xor(y, self)
+
+    def __lshift__(self, y):
+        if is_array(y):
+            return NotImplemented
+
+        return warp.lshift(self, y)
+
+    def __rlshift__(self, y):
+        return warp.lshift(y, self)
+
+    def __rshift__(self, y):
+        if is_array(y):
+            return NotImplemented
+
+        return warp.rshift(self, y)
+
+    def __rrshift__(self, y):
+        return warp.rshift(y, self)
+
+    def __invert__(self):
+        return warp.invert(self)
+
+    def __floordiv__(self, y):
+        if is_array(y):
+            return NotImplemented
+
+        return _int_floordiv(self, y)
+
+    def __rfloordiv__(self, y):
+        return _int_floordiv(y, self)
 
 
 class bool:

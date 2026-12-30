@@ -327,6 +327,7 @@ from warp._src.types import constant as constant
 from warp._src.types import address_of as address_of
 from warp._src.utils import map as map
 from warp._src.builtins import static as static
+from warp._src.builtins import where as where
 
 
 # category: Kernel Execution
