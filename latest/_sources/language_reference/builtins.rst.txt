@@ -54,6 +54,7 @@ Scalar Math
    radians
    rint
    round
+   rsqrt
    sign
    sin
    sinh
