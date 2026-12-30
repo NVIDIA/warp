@@ -543,6 +543,37 @@ class TestModuleHashing(unittest.TestCase):
         np.testing.assert_array_equal(gradient(2.0), np.full(4, 8.0))
         np.testing.assert_array_equal(gradient(3.0), np.full(4, 12.0))
 
+    def test_tile_instantiation_grad_hashed(self):
+        """Verify a gradient registered for one tile shape of a shapeless tile function reaches the hash."""
+
+        def gradient(grad_factor):
+            @wp.func
+            def times2(x: wp.tile[float]):
+                return x * 2.0
+
+            # func_grad() needs an existing shape-4 instantiation, which func_replay() creates
+            @wp.func_replay(times2)
+            def replay_times2(x: wp.tile[float, 4]):
+                return x * 2.0
+
+            @wp.func_grad(times2)
+            def adj_times2(x: wp.tile[float, 4], adj_ret: wp.tile[float, 4]):
+                wp.adjoint[x] += adj_ret * grad_factor
+
+            @wp.kernel(module="unique")
+            def compute(x: wp.array[float], out: wp.array[float]):
+                wp.tile_store(out, wp.tile_sum(times2(wp.tile_load(x, shape=4))))
+
+            x = wp.ones(4, dtype=float, requires_grad=True, device="cpu")
+            out = wp.zeros(1, dtype=float, requires_grad=True, device="cpu")
+            with wp.Tape() as tape:
+                wp.launch_tiled(compute, dim=[1], inputs=[x], outputs=[out], block_dim=1, device="cpu")
+            tape.backward(loss=out)
+            return x.grad.numpy()
+
+        np.testing.assert_array_equal(gradient(2.0), np.full(4, 2.0))
+        np.testing.assert_array_equal(gradient(3.0), np.full(4, 3.0))
+
     def test_unique_module_import_hash_before_explicit_init(self):
         """Verify unique-module hashing before explicit ``wp.init()``."""
         code = (
