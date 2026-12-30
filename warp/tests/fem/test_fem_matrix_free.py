@@ -60,7 +60,7 @@ def _check_against_assembled(test_case, form, test, trial, quadrature, device, t
 
     test_case.assertIsInstance(op, LinearOperator)
     test_case.assertEqual(op.shape, A.shape)
-    test_case.assertEqual(op.dtype, A.dtype)
+    test_case.assertTrue(wp.types.types_equal(op.dtype, A.dtype))
 
     scalar = A.scalar_type
     x = _random_vector(rng, A.ncol, A.block_shape[1], scalar, device)
