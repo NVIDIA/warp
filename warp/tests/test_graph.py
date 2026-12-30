@@ -1587,7 +1587,7 @@ def test_cuda_graph_topo_alloc_programmatic_free(test, device):
 
 
 def test_cuda_graph_topo_alloc_free_preserves_programmatic_frontier(test, device):
-    """Verify that a graph free updates the forked stream and preserves its programmatic dependency."""
+    """Verify that a graph free preserves a forked stream's pending programmatic dependency."""
     driver = _get_programmatic_graph_driver(test, device)
 
     with wp.ScopedDevice(device):
@@ -1599,38 +1599,53 @@ def test_cuda_graph_topo_alloc_free_preserves_programmatic_frontier(test, device
         edge_type = ctypes.c_ubyte * 8  # CUgraphEdgeData
         programmatic = edge_type(2, 0, 1)  # Launch-order output port and programmatic dependency type.
 
-        with wp.ScopedCapture(force_module_load=False) as capture:
-            _insert_node()
-            side.wait_stream(main)
-            wp.launch(write_tid_kernel, dim=1, inputs=[a])
-            (unrelated,) = wp.capture_get_dependencies()
+        for early_source in ("independent", "direct_predecessor", "transitive_predecessor"):
+            with test.subTest(early_source=early_source):
+                shared_alloc = early_source != "independent"
+                with wp.ScopedCapture(force_module_load=False) as capture:
+                    root = _insert_alloc() if shared_alloc else _insert_node()
+                    side.wait_stream(main)
+                    wp.launch(write_tid_kernel, dim=1, inputs=[a])
+                    (first,) = wp.capture_get_dependencies()
+                    if early_source == "transitive_predecessor":
+                        _insert_node()  # Make the free wait for the first kernel through its successor.
 
-            with wp.ScopedStream(side, sync_enter=False, sync_exit=False):
-                alloc = _insert_alloc()
-                _insert_node()
-                dep = ctypes.c_void_p(unrelated.cuda_node)
+                    with wp.ScopedStream(side, sync_enter=False, sync_exit=False):
+                        alloc = root if shared_alloc else _insert_alloc()
+                        before_free = _insert_node()
+                        dep = ctypes.c_void_p(first.cuda_node)
+                        test.assertEqual(
+                            driver.cuStreamUpdateCaptureDependencies_v2(
+                                ctypes.c_void_p(side.cuda_stream),
+                                ctypes.byref(dep),
+                                programmatic,
+                                ctypes.c_size_t(1),
+                                0,
+                            ),
+                            0,
+                        )
+                        free = _insert_free(alloc)
+                        wp.launch(write_tid_kernel, dim=1, inputs=[b])
+                        (after_free,) = wp.capture_get_dependencies()
+
+                    main.wait_stream(side)
+
+                node = ctypes.c_void_p(after_free.cuda_node)
+                get_dependencies = driver.cuGraphNodeGetDependencies_v2
+                count = ctypes.c_size_t()
+                test.assertEqual(get_dependencies(node, None, None, ctypes.byref(count)), 0)
+                parents = (ctypes.c_void_p * count.value)()
+                edge_data = (edge_type * count.value)()
+                test.assertEqual(get_dependencies(node, parents, edge_data, ctypes.byref(count)), 0)
+                actual_edges = {parents[i]: bytes(edge_data[i]) for i in range(count.value)}
+                completion_parent = before_free if shared_alloc else free
                 test.assertEqual(
-                    driver.cuStreamUpdateCaptureDependencies_v2(
-                        ctypes.c_void_p(side.cuda_stream), ctypes.byref(dep), programmatic, ctypes.c_size_t(1), 0
-                    ),
-                    0,
+                    actual_edges, {completion_parent: bytes(edge_type()), first.cuda_node: bytes(programmatic)}
                 )
-                free = _insert_free(alloc)
-                wp.launch(write_tid_kernel, dim=1, inputs=[b])
-                (after_free,) = wp.capture_get_dependencies()
-
-            main.wait_stream(side)
-
-        node = ctypes.c_void_p(after_free.cuda_node)
-        get_dependencies = driver.cuGraphNodeGetDependencies_v2
-        count = ctypes.c_size_t()
-        test.assertEqual(get_dependencies(node, None, None, ctypes.byref(count)), 0)
-        parents = (ctypes.c_void_p * count.value)()
-        edge_data = (edge_type * count.value)()
-        test.assertEqual(get_dependencies(node, parents, edge_data, ctypes.byref(count)), 0)
-        actual_edges = {parents[i]: bytes(edge_data[i]) for i in range(count.value)}
-        test.assertEqual(actual_edges, {free: bytes(edge_type()), unrelated.cuda_node: bytes(programmatic)})
-        wp.capture_launch(capture.graph)
+                test.assertTrue(_alloc_available(alloc, before_free))
+                if shared_alloc:
+                    test.assertTrue(_alloc_available(alloc, first.cuda_node))
+                wp.capture_launch(capture.graph)
 
 
 def test_cuda_graph_topo_capture_end_joins_mixed_frontier(test, device):

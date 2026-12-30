@@ -407,6 +407,16 @@ bool get_capture_dependencies(
     return true;
 }
 
+#if CUDA_VERSION >= 12030
+static bool is_graph_completion_edge(const CUgraphEdgeData& edge)
+{
+    return edge.type == CU_GRAPH_DEPENDENCY_TYPE_DEFAULT && edge.from_port == 0 && edge.to_port == 0;
+}
+
+static NodeDependencyResult
+graph_node_depends_on(cudaGraphNode_t argument, cudaGraphNode_t referent, bool require_referent_completion);
+#endif
+
 void replace_capture_dependencies(
     CUstream stream, uint64_t capture_id, const std::vector<CUgraphNode>& replaced, CUgraphNode replacement
 )
@@ -432,6 +442,19 @@ void replace_capture_dependencies(
         = [&replaced](CUgraphNode node) { return std::find(replaced.begin(), replaced.end(), node) != replaced.end(); };
     if (std::none_of(nodes, nodes + count, is_replaced))
         return;
+
+#if CUDA_VERSION >= 12030
+    if (edges) {
+        // Keep the frontier if adding the replacement could force an early-launch source to finish first.
+        for (size_t i = 0; i < count; ++i) {
+            if (!is_graph_completion_edge(edges[i])
+                && graph_node_depends_on(replacement, nodes[i], /*require_referent_completion=*/true)
+                    != NODE_DEPENDENCY_RESULT_INDEPENDENT) {
+                return;
+            }
+        }
+    }
+#endif
 
     std::vector<CUgraphNode> new_nodes { replacement };
 #if CUDA_VERSION >= 12030
@@ -522,10 +545,8 @@ struct GraphDependents {
     bool is_completion_edge([[maybe_unused]] size_t index) const
     {
 #if CUDA_VERSION >= 12030
-        if (pfn_cuGraphNodeGetDependentNodesWithData) {
-            const CUgraphEdgeData& edge = edges[index];
-            return edge.type == CU_GRAPH_DEPENDENCY_TYPE_DEFAULT && edge.from_port == 0 && edge.to_port == 0;
-        }
+        if (pfn_cuGraphNodeGetDependentNodesWithData)
+            return is_graph_completion_edge(edges[index]);
 #endif
         return true;
     }

@@ -1075,7 +1075,7 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
                 }
 
                 // Order later work on affected streams after the free so the memory can be reused.
-                // The free already waits for its predecessors, so it can replace them in each frontier.
+                // Replace the free's predecessors where that preserves pending early launches.
                 // Check all registered streams because Warp does not track capture membership.
                 for (const auto& kv : g_streams)
                     replace_capture_dependencies(kv.first, capture_id, free_dependencies, free_node);
