@@ -442,8 +442,8 @@ def _exclusive_scan_np(values):
     return np.cumsum(values, axis=0, dtype=values.dtype) - values
 
 
-def _run_foreign_capture_scan(test, device, register_with_warp, conditional):
-    """Run scans with caller-provided storage in a CUDA capture that Warp did not start.
+def _run_foreign_capture_scan(test, device, register_with_warp, conditional, provide_temp_storage=True):
+    """Run scans in a CUDA capture that Warp did not start.
 
     Replays the graph several times with new input so the captured scan must
     read the input and the temporary storage at replay time.
@@ -455,7 +455,7 @@ def _run_foreign_capture_scan(test, device, register_with_warp, conditional):
     rng = np.random.default_rng(7)
     counts = wp.zeros(n, dtype=wp.int32, device=device)
     offsets = wp.zeros_like(counts)
-    temp = _scan_temp_storage(n, wp.int32, device)
+    temp = _scan_temp_storage(n, wp.int32, device) if provide_temp_storage else None
     counter = wp.zeros(1, dtype=wp.int32, device=device)
 
     def scan():
@@ -500,6 +500,11 @@ def test_array_scan_temp_storage_foreign_capture(test, device):
 def test_array_scan_temp_storage_foreign_capture_registered(test, device):
     """Verify a scan in a foreign capture registered with ``wp.capture_begin(external=True)``."""
     _run_foreign_capture_scan(test, device, register_with_warp=True, conditional=False)
+
+
+def test_array_scan_registered_external_replay(test, device):
+    """Verify that a scan in a registered external capture can replay without automatic frees on launch."""
+    _run_foreign_capture_scan(test, device, register_with_warp=True, conditional=False, provide_temp_storage=False)
 
 
 def test_array_scan_temp_storage_foreign_capture_while(test, device):
@@ -2026,6 +2031,12 @@ add_function_test(
     "test_array_scan_temp_storage_foreign_capture_registered",
     test_array_scan_temp_storage_foreign_capture_registered,
     devices=get_selected_cuda_test_devices(),
+)
+add_function_test(
+    TestUtils,
+    "test_array_scan_registered_external_replay",
+    test_array_scan_registered_external_replay,
+    devices=get_selected_cuda_test_devices_with_mempool(),
 )
 add_function_test(
     TestUtils,

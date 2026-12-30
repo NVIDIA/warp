@@ -225,10 +225,15 @@ inline CUgraph get_capture_graph(CUstream stream)
     return graph;
 }
 
-bool get_capture_dependencies(CUstream stream, std::vector<CUgraphNode>& dependencies_ret);
+bool get_capture_dependencies(
+    CUstream stream, std::vector<CUgraphNode>& dependencies_ret, bool ignore_edge_data = false
+);
+void replace_capture_dependencies(
+    CUstream stream, uint64_t capture_id, const std::vector<CUgraphNode>& replaced, CUgraphNode replacement
+);
 
 bool get_graph_leaf_nodes(cudaGraph_t graph, std::vector<cudaGraphNode_t>& leaf_nodes_ret);
-bool get_dependent_leaf_nodes(cudaGraphNode_t ancestor, std::vector<cudaGraphNode_t>& leaf_nodes_ret);
+bool get_graph_free_dependencies(cudaGraphNode_t alloc_node, std::vector<cudaGraphNode_t>& dependencies_ret);
 
 enum NodeDependencyResult {
     NODE_DEPENDENCY_RESULT_DEPENDENT = 0,  // argument node depends on referent node
@@ -243,8 +248,7 @@ enum GraphAllocQueryResult {
     GRAPH_ALLOC_QUERY_RESULT_FREED = 1,  // alloc is freed before query node is reached
     GRAPH_ALLOC_QUERY_RESULT_INACCESSIBLE = 2,  // alloc is not accessible by query node
     GRAPH_ALLOC_QUERY_RESULT_ERROR = -1,  // an error occurred
-    GRAPH_ALLOC_QUERY_RESULT_USE_AFTER_FREE = -2,  // query node depends on the alloc, but the free
-                                                   // is independent of the query node
+    GRAPH_ALLOC_QUERY_RESULT_USE_AFTER_FREE = -2,  // free may execute before the query node finishes
 };
 
 GraphAllocQueryResult graph_alloc_query(cudaGraphNode_t alloc_node, cudaGraphNode_t query_node);

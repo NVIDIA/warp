@@ -1326,16 +1326,16 @@ def test_cuda_graph_alloc_transient_stream(test, device):
 # - _insert_free(alloc) invokes wp_free_device_async() and returns the free node.
 #
 # Node dependency queries:
-# - _depends_on(A, B) checks if node A is a descendent of node B.
-#   This means that node A always executes after B when the graph is launched.
+# - _depends_on(A, B) checks if node A is a descendant of node B.
+#   A programmatic dependency can let node A start before node B completes.
 # - _nodes_independent(A, B) checks if nodes A and B are independent of each other.
 #   This means that node A doesn't depend on B and node B doesn't depend on A, so
 #   they may execute concurrently when the graph is launched.
 #
 # Allocation queries:
 # - _alloc_available(alloc, node) checks if a node can access an allocation. It checks
-#   that the query node depends on the alloc node and that the allocation isn't freed
-#   before the query node executes.
+#   that the query node depends on the alloc node and that the allocation stays valid
+#   until the query node finishes.
 # - _alloc_freed(alloc, node) checks if an allocation is freed by the time execution
 #   reaches the query node.
 # - _alloc_inaccessible(alloc, node) checks if the query node is independent of an
@@ -1406,7 +1406,7 @@ class GraphAllocQueryResult(enum.IntEnum):
     FREED = 1  # alloc is freed before query node is reached
     INACCESSIBLE = 2  # alloc is not accessible by query node
     ERROR = -1  # an error occurred
-    USE_AFTER_FREE = -2  # query node depends on the alloc but the free is independent of the query node (this indicates a critical failure of wp_free_device_async())
+    USE_AFTER_FREE = -2  # free may execute before the query node finishes
 
 
 def _alloc_available(alloc, node):
@@ -1517,6 +1517,153 @@ def test_cuda_graph_topo_alloc_sequential_free(test, device):
         assert _depends_on(free1, node1)
         assert _depends_on(alloc2, free1)
         assert _depends_on(free2, node2)
+
+
+def _get_programmatic_graph_driver(test, device):
+    if device.arch < 90 or wp.get_cuda_toolkit_version() < (12, 3) or wp.get_cuda_driver_version() < (12, 3):
+        test.skipTest("Programmatic graph dependencies require CUDA 12.3 and SM 90 or newer")
+
+    try:
+        return ctypes.WinDLL("nvcuda.dll") if os.name == "nt" else ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        test.skipTest("CUDA driver library not found")
+
+
+def test_cuda_graph_topo_alloc_programmatic_free(test, device):
+    """Verify that a graph free waits for both kernels under a programmatic dependency.
+
+    Check that the allocation query reports a potential use-after-free when the free can run
+    before the first kernel finishes.
+    """
+    driver = _get_programmatic_graph_driver(test, device)
+
+    with wp.ScopedDevice(device):
+        wp.load_module(device=device)
+        stream = ctypes.c_void_p(wp.get_stream().cuda_stream)
+        a = wp.empty(1, dtype=float)
+        b = wp.empty_like(a)
+        for port, use_warp_free in ((1, True), (2, True), (1, False)):
+            with test.subTest(port=port, use_warp_free=use_warp_free):
+                with wp.ScopedCapture(force_module_load=False) as capture:
+                    if use_warp_free:
+                        alloc = _insert_alloc()
+                    else:
+                        ptr = ctypes.c_uint64()
+                        test.assertEqual(driver.cuMemAllocAsync(ctypes.byref(ptr), ctypes.c_size_t(1), stream), 0)
+                        (alloc_dep,) = wp.capture_get_dependencies()
+                        alloc = alloc_dep.cuda_node
+                    before_first = _insert_node()
+                    wp.launch(write_tid_kernel, dim=1, inputs=[a])
+                    (first,) = wp.capture_get_dependencies()
+                    dependency = ctypes.c_void_p(first.cuda_node)
+                    # CUgraphEdgeData with a programmatic or launch-order output port and a programmatic edge.
+                    edge = (ctypes.c_ubyte * 8)(port, 0, 1)
+                    update = driver.cuStreamUpdateCaptureDependencies_v2
+                    test.assertEqual(update(stream, ctypes.byref(dependency), edge, ctypes.c_size_t(1), 1), 0)
+                    wp.launch(write_tid_kernel, dim=1, inputs=[b])
+                    (second,) = wp.capture_get_dependencies()
+                    if use_warp_free:
+                        free = _insert_free(alloc)
+                    else:
+                        # CUDA orders this free after the second kernel, which can launch early.
+                        test.assertEqual(driver.cuMemFreeAsync(ptr, stream), 0)
+                        (free_dep,) = wp.capture_get_dependencies()
+                        free = free_dep.cuda_node
+
+                test.assertTrue(_alloc_available(alloc, (before_first, second.cuda_node)))
+                if use_warp_free:
+                    parents = (ctypes.c_void_p * 2)()
+                    count = ctypes.c_size_t(len(parents))
+                    test.assertEqual(
+                        driver.cuGraphNodeGetDependencies(ctypes.c_void_p(free), parents, ctypes.byref(count)), 0
+                    )
+                    test.assertCountEqual(parents, [first.cuda_node, second.cuda_node])
+                    test.assertTrue(_alloc_available(alloc, first.cuda_node))
+                    wp.capture_launch(capture.graph)
+                else:
+                    test.assertTrue(_depends_on(free, first.cuda_node))
+                    result = wp._src.context.runtime.core.wp_cuda_graph_alloc_query(alloc, first.cuda_node)
+                    test.assertEqual(result, GraphAllocQueryResult.USE_AFTER_FREE)
+
+
+def test_cuda_graph_topo_alloc_free_preserves_programmatic_frontier(test, device):
+    """Verify that a graph free updates the forked stream and preserves its programmatic dependency."""
+    driver = _get_programmatic_graph_driver(test, device)
+
+    with wp.ScopedDevice(device):
+        wp.load_module(device=device)
+        main = wp.get_stream()
+        side = wp.Stream()
+        a = wp.empty(1, dtype=float)
+        b = wp.empty_like(a)
+        edge_type = ctypes.c_ubyte * 8  # CUgraphEdgeData
+        programmatic = edge_type(2, 0, 1)  # Launch-order output port and programmatic dependency type.
+
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            _insert_node()
+            side.wait_stream(main)
+            wp.launch(write_tid_kernel, dim=1, inputs=[a])
+            (unrelated,) = wp.capture_get_dependencies()
+
+            with wp.ScopedStream(side, sync_enter=False, sync_exit=False):
+                alloc = _insert_alloc()
+                _insert_node()
+                dep = ctypes.c_void_p(unrelated.cuda_node)
+                test.assertEqual(
+                    driver.cuStreamUpdateCaptureDependencies_v2(
+                        ctypes.c_void_p(side.cuda_stream), ctypes.byref(dep), programmatic, ctypes.c_size_t(1), 0
+                    ),
+                    0,
+                )
+                free = _insert_free(alloc)
+                wp.launch(write_tid_kernel, dim=1, inputs=[b])
+                (after_free,) = wp.capture_get_dependencies()
+
+            main.wait_stream(side)
+
+        node = ctypes.c_void_p(after_free.cuda_node)
+        get_dependencies = driver.cuGraphNodeGetDependencies_v2
+        count = ctypes.c_size_t()
+        test.assertEqual(get_dependencies(node, None, None, ctypes.byref(count)), 0)
+        parents = (ctypes.c_void_p * count.value)()
+        edge_data = (edge_type * count.value)()
+        test.assertEqual(get_dependencies(node, parents, edge_data, ctypes.byref(count)), 0)
+        actual_edges = {parents[i]: bytes(edge_data[i]) for i in range(count.value)}
+        test.assertEqual(actual_edges, {free: bytes(edge_type()), unrelated.cuda_node: bytes(programmatic)})
+        wp.capture_launch(capture.graph)
+
+
+def test_cuda_graph_topo_capture_end_joins_mixed_frontier(test, device):
+    """Verify that capture end joins a forked stream when the main frontier has mixed edge types."""
+    driver = _get_programmatic_graph_driver(test, device)
+
+    with wp.ScopedDevice(device):
+        wp.load_module(device=device)
+        main = wp.get_stream()
+        side = wp.Stream()
+        main_out = wp.empty(1, dtype=float)
+        side_out = wp.full(1, -1.0, dtype=float)
+
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            root = _insert_node()
+            side.wait_stream(main)
+            wp.launch(write_tid_kernel, dim=1, inputs=[side_out], stream=side)
+            wp.launch(write_tid_kernel, dim=1, inputs=[main_out])
+            (main_work,) = wp.capture_get_dependencies()
+
+            dependencies = (ctypes.c_void_p * 2)(root, main_work.cuda_node)
+            edge_type = ctypes.c_ubyte * 8  # CUgraphEdgeData
+            # Leave completion and programmatic dependencies pending on the main stream.
+            edges = (edge_type * 2)(edge_type(), edge_type(2, 0, 1))
+            test.assertEqual(
+                driver.cuStreamUpdateCaptureDependencies_v2(
+                    ctypes.c_void_p(main.cuda_stream), dependencies, edges, ctypes.c_size_t(len(dependencies)), 1
+                ),
+                0,
+            )
+
+        wp.capture_launch(capture.graph)
+        test.assertEqual(side_out.numpy().item(), 0.0)
 
 
 def test_cuda_graph_topo_alloc_side_stream_independent(test, device):
@@ -2199,6 +2346,9 @@ add_function_test(
 _topo_tests = [
     test_cuda_graph_topo_alloc_sequential,
     test_cuda_graph_topo_alloc_sequential_free,
+    test_cuda_graph_topo_alloc_programmatic_free,
+    test_cuda_graph_topo_alloc_free_preserves_programmatic_frontier,
+    test_cuda_graph_topo_capture_end_joins_mixed_frontier,
     test_cuda_graph_topo_alloc_side_stream_independent,
     test_cuda_graph_topo_alloc_side_stream_independent_free,
     test_cuda_graph_topo_alloc_side_stream_joined,
