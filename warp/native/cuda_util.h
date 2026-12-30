@@ -225,15 +225,16 @@ inline CUgraph get_capture_graph(CUstream stream)
     return graph;
 }
 
-bool get_capture_dependencies(
-    CUstream stream, std::vector<CUgraphNode>& dependencies_ret, bool ignore_edge_data = false
-);
+bool get_capture_dependencies(CUstream stream, std::vector<CUgraphNode>& dependencies_ret);
+bool join_capture_streams(CUstream stream, CUgraph graph, bool external);
 void replace_capture_dependencies(
     CUstream stream, uint64_t capture_id, const std::vector<CUgraphNode>& replaced, CUgraphNode replacement
 );
 
 bool get_graph_leaf_nodes(cudaGraph_t graph, std::vector<cudaGraphNode_t>& leaf_nodes_ret);
-bool get_graph_free_dependencies(cudaGraphNode_t alloc_node, std::vector<cudaGraphNode_t>& dependencies_ret);
+bool get_graph_free_dependencies(
+    cudaGraph_t graph, cudaGraphNode_t alloc_node, std::vector<cudaGraphNode_t>& dependencies_ret
+);
 
 enum NodeDependencyResult {
     NODE_DEPENDENCY_RESULT_DEPENDENT = 0,  // argument node depends on referent node

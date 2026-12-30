@@ -14606,12 +14606,17 @@ def capture_begin(
 def capture_end(device: DeviceLike = None, stream: Stream | None = None) -> Graph:
     """End the capture of a graph.
 
+    For a CUDA capture registered with ``external=True``, Warp detaches and leaves the capture active.
+    The next operation on the capture stream keeps the dependencies it had at detachment. Explicitly
+    join any side streams before recording operations that consume their results.
+
     Args:
         device: The device where capture began
         stream: The CUDA stream where capture began (CUDA only)
 
     Returns:
-        A :class:`Graph` object that can be launched with :func:`~warp.capture_launch()`
+        A :class:`Graph` object. For an external capture, the external owner must finish and launch
+        the graph. Otherwise, launch the returned graph with :func:`~warp.capture_launch`.
     """
 
     # ---- CPU capture path ----
