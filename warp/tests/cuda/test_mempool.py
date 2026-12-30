@@ -117,6 +117,32 @@ def test_mempool_usage_queries(test, device):
     )
 
 
+def test_mempool_reset_peak(test, device):
+    """Resetting the peak preserves live allocations and lets a smaller step set a new peak."""
+    with wp.ScopedMempool(device, True):
+        persistent = wp.ones(1, dtype=wp.int32, device=device)
+        wp.synchronize_device(device)
+        baseline = wp.get_mempool_used_mem_current(device)
+        test.assertGreaterEqual(baseline, persistent.capacity)
+
+        def measure_peak(size):
+            wp.reset_mempool_used_mem_high(device)
+            test.assertEqual(wp.get_mempool_used_mem_high(device), baseline)
+
+            scratch = wp.empty(size, dtype=wp.uint8, device=device)
+            del scratch
+            wp.synchronize_device(device)
+            peak = wp.get_mempool_used_mem_high(device)
+            test.assertEqual(wp.get_mempool_used_mem_current(device), baseline)
+            test.assertGreaterEqual(peak, baseline + size)
+            return peak
+
+        first = measure_peak(2**20)
+        second = measure_peak(2**18)
+        test.assertLess(second, first)
+        test.assertEqual(persistent.numpy()[0], 1)
+
+
 def test_mempool_exceptions(test, device):
     device = wp.get_device(device)
 
@@ -132,6 +158,9 @@ def test_mempool_exceptions(test, device):
 
     with test.assertRaises(expected_error):
         wp.set_mempool_release_threshold(device, 42000)
+
+    with test.assertRaises(expected_error):
+        wp.reset_mempool_used_mem_high(device)
 
 
 def test_mempool_access_self(test, device):
@@ -277,6 +306,7 @@ add_function_test(
 add_function_test(
     TestMempool, "test_mempool_usage_queries", test_mempool_usage_queries, devices=cuda_devices_with_mempools
 )
+add_function_test(TestMempool, "test_mempool_reset_peak", test_mempool_reset_peak, devices=cuda_devices_with_mempools)
 add_function_test(TestMempool, "test_mempool_access_self", test_mempool_access_self, devices=cuda_devices_with_mempools)
 
 # CPU has no CUDA-style mempool; it uses a separate graph-capture allocation capability.

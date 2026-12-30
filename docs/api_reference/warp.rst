@@ -414,6 +414,7 @@ CUDA Memory Management
    is_mempool_supported
    is_peer_access_enabled
    is_peer_access_supported
+   reset_mempool_used_mem_high
    set_cuda_allocator
    set_device_allocator
    set_mempool_access_enabled

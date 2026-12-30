@@ -176,6 +176,41 @@ Similarly, the high-water mark of used memory can be queried using
 :func:`wp.get_mempool_used_mem_high() <warp.get_mempool_used_mem_high>`.
 
 
+Measuring Peak Usage per Step
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+To measure each step separately, call
+:func:`wp.reset_mempool_used_mem_high() <warp.reset_mempool_used_mem_high>` before
+the step. The peak starts at the current usage, including any allocations carried
+over from previous steps. Synchronize at step boundaries so asynchronous allocations
+and frees have completed.
+
+In this example, each step frees its temporary buffer before reading the peak.
+Subtracting the initial usage shows how much additional memory each step needed.
+
+.. doctest::
+    :skipif: wp.get_cuda_device_count() == 0 or not wp.is_mempool_enabled("cuda:0")
+
+    >>> import warp as wp
+    >>> device = wp.get_device("cuda:0")
+    >>> mib = 2**20
+    >>> wp.synchronize_device(device)
+    >>> for step, size in enumerate((8, 2), start=1):
+    ...     baseline = wp.get_mempool_used_mem_current(device)
+    ...     wp.reset_mempool_used_mem_high(device)
+    ...     scratch = wp.empty(size * mib, dtype=wp.uint8, device=device)
+    ...     del scratch
+    ...     wp.synchronize_device(device)
+    ...     peak = wp.get_mempool_used_mem_high(device)
+    ...     print(f"Step {step}: {(peak - baseline) // mib} MiB above baseline")
+    Step 1: 8 MiB above baseline
+    Step 2: 2 MiB above baseline
+
+All streams and threads using the device's default CUDA memory pool share its
+high-water mark. Run steps one at a time to measure their peaks independently.
+The peak excludes unused memory reserved by the pool and allocations made outside it.
+
+
 Allocation Performance
 ~~~~~~~~~~~~~~~~~~~~~~
 
