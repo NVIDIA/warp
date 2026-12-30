@@ -704,6 +704,35 @@ pool can be queried using <a class="reference internal" href="../../api_referenc
 This can be different from the amount of memory reserved for the pool itself.
 Similarly, the high-water mark of used memory can be queried using
 <a class="reference internal" href="../../api_reference/_generated/warp.get_mempool_used_mem_high.html#warp.get_mempool_used_mem_high" title="warp.get_mempool_used_mem_high"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.get_mempool_used_mem_high()</span></code></a>.</p>
+<section id="measuring-peak-usage-per-step">
+<h4>Measuring Peak Usage per Step<a class="headerlink" href="#measuring-peak-usage-per-step" title="Link to this heading">#</a></h4>
+<p>To measure each step separately, call
+<a class="reference internal" href="../../api_reference/_generated/warp.reset_mempool_used_mem_high.html#warp.reset_mempool_used_mem_high" title="warp.reset_mempool_used_mem_high"><code class="xref py py-func docutils literal notranslate"><span class="pre">wp.reset_mempool_used_mem_high()</span></code></a> before
+the step. The peak starts at the current usage, including any allocations carried
+over from previous steps. Synchronize at step boundaries so asynchronous allocations
+and frees have completed.</p>
+<p>In this example, each step frees its temporary buffer before reading the peak.
+Subtracting the initial usage shows how much additional memory each step needed.</p>
+<div class="highlight-pycon notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">device</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">(</span><span class="s2">"cuda:0"</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">mib</span> <span class="o">=</span> <span class="mi">2</span><span class="o">**</span><span class="mi">20</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">wp</span><span class="o">.</span><span class="n">synchronize_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="k">for</span> <span class="n">step</span><span class="p">,</span> <span class="n">size</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">((</span><span class="mi">8</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">start</span><span class="o">=</span><span class="mi">1</span><span class="p">):</span>
+<span class="gp">... </span>    <span class="n">baseline</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_mempool_used_mem_current</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+<span class="gp">... </span>    <span class="n">wp</span><span class="o">.</span><span class="n">reset_mempool_used_mem_high</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+<span class="gp">... </span>    <span class="n">scratch</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">size</span> <span class="o">*</span> <span class="n">mib</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">uint8</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+<span class="gp">... </span>    <span class="k">del</span> <span class="n">scratch</span>
+<span class="gp">... </span>    <span class="n">wp</span><span class="o">.</span><span class="n">synchronize_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+<span class="gp">... </span>    <span class="n">peak</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_mempool_used_mem_high</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+<span class="gp">... </span>    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Step </span><span class="si">{</span><span class="n">step</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="p">(</span><span class="n">peak</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">baseline</span><span class="p">)</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="n">mib</span><span class="si">}</span><span class="s2"> MiB above baseline"</span><span class="p">)</span>
+<span class="go">Step 1: 8 MiB above baseline</span>
+<span class="go">Step 2: 2 MiB above baseline</span>
+</pre></div>
+</div>
+<p>All streams and threads using the device’s default CUDA memory pool share its
+high-water mark. Run steps one at a time to measure their peaks independently.
+The peak excludes unused memory reserved by the pool and allocations made outside it.</p>
+</section>
 </section>
 <section id="allocation-performance">
 <h3>Allocation Performance<a class="headerlink" href="#allocation-performance" title="Link to this heading">#</a></h3>
@@ -1440,7 +1469,10 @@ CPU/GPU platforms.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choosing-a-memory-model">Choosing a Memory Model</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stream-ordered-memory-pool-allocators">Stream-Ordered Memory Pool Allocators</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#querying-memory-usage">Querying Memory Usage</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#querying-memory-usage">Querying Memory Usage</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#measuring-peak-usage-per-step">Measuring Peak Usage per Step</a></li>
+</ul>
+</li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#allocation-performance">Allocation Performance</a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#reusing-memory">Reusing Memory</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#release-threshold">Release Threshold</a></li>
