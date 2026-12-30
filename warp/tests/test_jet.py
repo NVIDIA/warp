@@ -724,6 +724,169 @@ def test_jet2_div_log_sqrt(test, device):
     np.testing.assert_allclose(hess, np.transpose(hess, (0, 2, 1)), rtol=1.0e-6, atol=1.0e-7)
 
 
+@wp.kernel(enable_backward=False)
+def jet_rsqrt_kernel(
+    inputs: wp.array2d[float], first: wp.array2d[float], second: wp.array2d[float], hess: wp.array3d[float]
+):
+    i = wp.tid()
+    value = inputs[i, 0]
+    tangent = inputs[i, 1]
+    a = J2.scalar(value, J2.grad_type_scalar(tangent, -0.5 * tangent))
+    b = J2_2ND.scalar(
+        value,
+        J2_2ND.grad_type_scalar(tangent, -0.5 * tangent),
+        J2_2ND.hess_type_scalar(inputs[i, 2], 0.0, 0.0, 0.0),
+    )
+    ra = wp.rsqrt(a)
+    rb = wp.rsqrt(b)
+    first[i, 0] = ra.value
+    second[i, 0] = rb.value
+    for p in range(2):
+        first[i, p + 1] = ra.grad[p]
+        second[i, p + 1] = rb.grad[p]
+        for q in range(2):
+            hess[i, p, q] = rb.hess[p, q]
+
+
+def test_jet_rsqrt(test, device):
+    """Keep seeded gradients and Hessians finite even when the unscaled derivatives overflow."""
+    data = np.array([[4.0, 1.0, 0.25], [2.0**-60, 2.0**-20, 0.0], [2.0**-88, 2.0**-50, 2.0**-40]])
+    count = len(data)
+    inputs = wp.array(data, dtype=float, device=device)
+    first = wp.empty((count, 3), dtype=float, device=device)
+    second = wp.empty_like(first)
+    hess = wp.empty((count, 2, 2), dtype=float, device=device)
+    wp.launch(jet_rsqrt_kernel, count, inputs=[inputs], outputs=[first, second, hess], device=device)
+
+    r = 1.0 / np.sqrt(data[:, 0])
+    g = data[:, 1, None] * np.array([1.0, -0.5])
+    fp = -0.5 * r**3
+    expected = np.column_stack((r, fp[:, None] * g))
+    expected_hess = (0.75 * r**5)[:, None, None] * g[:, :, None] * g[:, None, :]
+    expected_hess[:, 0, 0] += fp * data[:, 2]
+    np.testing.assert_allclose(first.numpy(), expected, rtol=2.0e-6)
+    np.testing.assert_allclose(second.numpy(), expected, rtol=2.0e-6)
+    np.testing.assert_allclose(hess.numpy(), expected_hess, rtol=2.0e-6)
+
+
+@wp.kernel(enable_backward=False)
+def rsqrt_hessian_f32(data: wp.array2d[float], hess: wp.array[J2_2ND.hess_type_scalar]):
+    i = wp.tid()
+    x = J2_2ND.scalar(
+        data[i, 0],
+        J2_2ND.grad_type_scalar(data[i, 1], data[i, 2]),
+        J2_2ND.hess_type_scalar(data[i, 3], 0.0, 0.0, 0.0),
+    )
+    if i == 0:
+        x = x * x
+    hess[i] = wp.rsqrt(x).hess
+
+
+def test_jet_rsqrt_hessian_range(test, device):
+    """Combine cancelling terms and preserve mixed entries in a widened float32 Hessian."""
+    rows = [
+        [2.0**-50, 1.25 * 2.0**-12, 0.0, 0.0],
+        [2.0**40, 2.0**-110, 2.0**100, 0.0],
+        [float("inf"), 1.0, 1.0, 1.0],
+        [3.0 * 2.0**-100, 2.0**-30, 0.0, 2.0**39],
+    ]
+    data = wp.array(rows, dtype=float, device=device)
+    hess = wp.empty(len(rows), dtype=J2_2ND.hess_type_scalar, device=device)
+    wp.launch(rsqrt_hessian_f32, len(rows), inputs=[data], outputs=[hess], device=device)
+
+    expected = np.zeros((len(rows), 2, 2))
+    # For positive t, rsqrt(t*t) is 1/t.
+    expected[0, 0, 0] = 3.125 * 2.0**126
+    mixed = 0.75 * 2.0**-110
+    expected[1] = [[0.0, mixed], [mixed, 0.75 * 2.0**100]]
+    np.testing.assert_allclose(hess.numpy(), expected, rtol=2.0e-6)
+
+
+def make_rsqrt_seeded_grad_kernel(dtype):
+    first = wp.JetSpace(1, dtype=dtype)
+    second = wp.JetSpace2(1, dtype=dtype)
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def kernel(inputs: wp.array[dtype], out: wp.array[dtype]):
+        a = first.scalar(inputs[0], first.grad_type_scalar(inputs[1]))
+        b = second.scalar(inputs[0], second.grad_type_scalar(inputs[1]), second.hess_type_scalar())
+        out[0] = wp.rsqrt(a).grad[0]
+        out[1] = wp.rsqrt(b).grad[0]
+
+    return kernel
+
+
+rsqrt_seeded_grad_kernels = {
+    dtype: make_rsqrt_seeded_grad_kernel(dtype) for dtype in (wp.bfloat16, wp.float32, wp.float64)
+}
+
+
+def test_jet_rsqrt_subnormal_grad(test, device):
+    """Preserve a subnormal seed through both orders of jet differentiation."""
+    cases = (
+        (wp.bfloat16, 0.0203857421875, 2.0**-133, -172.0 * 2.0**-133),
+        (wp.float32, 4.2, 9.0 * 2.0**-149, -(2.0**-149)),
+        (wp.float64, 4.2, 9.0 * 2.0**-1074, -(2.0**-1074)),
+    )
+    for dtype, value, seed, expected in cases:
+        with test.subTest(dtype=dtype):
+            inputs = wp.array([value, seed], dtype=dtype, device=device)
+            out = wp.empty(2, dtype=dtype, device=device)
+            wp.launch(rsqrt_seeded_grad_kernels[dtype], 1, inputs=[inputs], outputs=[out], device=device)
+            np.testing.assert_array_equal([float(v) for v in out.list()], [expected] * 2)
+
+
+J1_F16 = wp.JetSpace(1, dtype=wp.float16)
+J1_2ND_F16 = wp.JetSpace2(1, dtype=wp.float16)
+
+
+@wp.kernel
+def rsqrt_float16_adjoint_kernel(x: wp.array[wp.float16], out: wp.array[wp.float16]):
+    a = J1_F16.scalar(x[0], J1_F16.grad_type_scalar(wp.float16(49152.0)))
+    b = J1_2ND_F16.scalar(x[1], J1_2ND_F16.grad_type_scalar(wp.float16(144.0)), J1_2ND_F16.hess_type_scalar())
+    out[0] = wp.rsqrt(a).grad[0]
+    out[1] = wp.rsqrt(b).hess[0, 0]
+
+
+def test_jet_rsqrt_float16_adjoint(test, device):
+    """Keep the input adjoint finite when the reciprocal root's adjoint exceeds float16 range."""
+    x = wp.ones(2, dtype=wp.float16, device=device, requires_grad=True)
+    out = wp.empty_like(x)
+    with wp.Tape() as tape:
+        wp.launch(rsqrt_float16_adjoint_kernel, 1, inputs=[x], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+
+    np.testing.assert_array_equal(x.grad.numpy(), [36864.0, -38880.0])
+
+
+J1_2ND_F64 = wp.JetSpace2(1, dtype=wp.float64)
+
+
+@wp.kernel
+def rsqrt_hessian_adjoint_kernel(
+    x: wp.array[wp.float64], g: wp.array[wp.float64], h: wp.array[wp.float64], out: wp.array[wp.float64]
+):
+    i = wp.tid()
+    seed = J1_2ND_F64.scalar(x[i], J1_2ND_F64.grad_type_scalar(g[i]), J1_2ND_F64.hess_type_scalar(h[i]))
+    out[i] = wp.rsqrt(seed).hess[0, 0]
+
+
+def test_jet_rsqrt_hessian_adjoint(test, device):
+    """Differentiate the float64 Hessian with respect to the primal and both seeds."""
+    x = wp.array([4.0], dtype=wp.float64, device=device, requires_grad=True)
+    g = wp.array([1.0], dtype=wp.float64, device=device, requires_grad=True)
+    h = wp.array([0.25], dtype=wp.float64, device=device, requires_grad=True)
+    out = wp.empty_like(x)
+    with wp.Tape() as tape:
+        wp.launch(rsqrt_hessian_adjoint_kernel, len(x), inputs=[x, g, h], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+
+    np.testing.assert_allclose(out.numpy(), [0.0078125], rtol=2.0e-14)
+    np.testing.assert_allclose(x.grad.numpy(), [-0.0087890625], rtol=2.0e-14)
+    np.testing.assert_allclose(g.grad.numpy(), [0.046875], rtol=2.0e-14)
+    np.testing.assert_allclose(h.grad.numpy(), [-0.0625], rtol=2.0e-14)
+
+
 # ----------------------------------------------------------------------------
 # Seeding by slot: seed() and directional() build jets from the slot layout.
 # ----------------------------------------------------------------------------
@@ -1345,6 +1508,11 @@ add_function_test(TestJet, "test_jet_float64", test_jet_float64, devices=devices
 add_function_test(TestJet, "test_jet2_value_grad_hessian", test_jet2_value_grad_hessian, devices=devices)
 add_function_test(TestJet, "test_jet2_hessian_symmetric", test_jet2_hessian_symmetric, devices=devices)
 add_function_test(TestJet, "test_jet2_div_log_sqrt", test_jet2_div_log_sqrt, devices=devices)
+add_function_test(TestJet, "test_jet_rsqrt", test_jet_rsqrt, devices=devices)
+add_function_test(TestJet, "test_jet_rsqrt_hessian_range", test_jet_rsqrt_hessian_range, devices=devices)
+add_function_test(TestJet, "test_jet_rsqrt_subnormal_grad", test_jet_rsqrt_subnormal_grad, devices=devices)
+add_function_test(TestJet, "test_jet_rsqrt_float16_adjoint", test_jet_rsqrt_float16_adjoint, devices=devices)
+add_function_test(TestJet, "test_jet_rsqrt_hessian_adjoint", test_jet_rsqrt_hessian_adjoint, devices=devices)
 add_function_test(TestJet, "test_jet_seed_mixed_slots", test_jet_seed_mixed_slots, devices=devices)
 add_function_test(TestJet, "test_jet_seed_single_slot", test_jet_seed_single_slot, devices=devices)
 add_function_test(TestJet, "test_jet_directional", test_jet_directional, devices=devices)

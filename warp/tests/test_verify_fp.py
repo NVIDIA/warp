@@ -112,6 +112,53 @@ def test_nan(test, device):
     test.assertRegex(output, r"nan")
 
 
+@wp.kernel
+def rsqrt_kernel(x: wp.array[float], out: wp.array[float], mask_nonfinite: bool):
+    i = wp.tid()
+    r = wp.rsqrt(x[i])
+    if mask_nonfinite:
+        out[i] = float(wp.isfinite(r))
+    else:
+        out[i] = r
+
+
+def test_verify_fp_reports_rsqrt(test, device):
+    """Report invalid inputs even when the kernel masks the non-finite results."""
+    if wp.config.mode == "debug" or sys.platform == "win32":
+        test.skipTest("Requires release mode and reliable stdout capture")
+
+    x = wp.array([0.0, -1.0], dtype=float, device=device)
+    out = wp.empty_like(x)
+    capture = StdOutCapture()
+    capture.begin()
+    try:
+        wp.launch(rsqrt_kernel, len(x), inputs=[x, out, True], device=device)
+        wp.synchronize_device(device)
+    finally:
+        output = capture.end()
+    test.assertIn("rsqrt(0.000000)", output)
+    test.assertIn("rsqrt(-1.000000)", output)
+
+
+def test_verify_fp_reports_rsqrt_adjoint(test, device):
+    """Report a non-finite accumulated adjoint for a positive input."""
+    if wp.config.mode == "debug" or sys.platform == "win32":
+        test.skipTest("Requires release mode and reliable stdout capture")
+
+    x = wp.array([2.0**-100], dtype=float, device=device, requires_grad=True)
+    out = wp.empty_like(x)
+    with wp.Tape() as tape:
+        wp.launch(rsqrt_kernel, len(x), inputs=[x, out, False], device=device)
+    capture = StdOutCapture()
+    capture.begin()
+    try:
+        tape.backward(grads={out: wp.ones_like(out)})
+        wp.synchronize_device(device)
+    finally:
+        output = capture.end()
+    test.assertIn("adj_rsqrt(", output)
+
+
 devices = get_test_devices()
 
 
@@ -128,6 +175,16 @@ add_function_test(
     check_output=False,
 )
 add_function_test(TestVerifyFP, "test_nan", test_nan, devices=devices, check_output=False)
+add_function_test(
+    TestVerifyFP, "test_verify_fp_reports_rsqrt", test_verify_fp_reports_rsqrt, devices=devices, check_output=False
+)
+add_function_test(
+    TestVerifyFP,
+    "test_verify_fp_reports_rsqrt_adjoint",
+    test_verify_fp_reports_rsqrt_adjoint,
+    devices=devices,
+    check_output=False,
+)
 
 
 if __name__ == "__main__":

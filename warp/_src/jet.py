@@ -114,6 +114,31 @@ def _range_safe_compute_type(dtype):
     return wp.float32 if dtype is wp.float16 else dtype
 
 
+# Keep the native float32 reciprocal root and apply its derivative in float64.
+# The root's adjoint can overflow even when the input adjoint fits.
+@wp.func_native(
+    "return wp::rsqrt(wp::float32(x));",
+    "wp::adj_rsqrt(x, wp::float64(wp::rsqrt(wp::float32(x))), adj_x, adj_ret);",
+)
+def _rsqrt_wide(x: wp.float64) -> wp.float64: ...
+
+
+def _rsqrt_compute(dtype):
+    if dtype in (wp.float32, wp.bfloat16):
+        return wp.float64, _rsqrt_wide
+    return _range_safe_compute_type(dtype), wp.rsqrt
+
+
+@wp.func_native(
+    "return wp::rsqrt_seeded_gradient(r, seed);",
+    """
+    adj_r += wp::rsqrt_scaled_product(r, 2, seed, adj_ret, -1.5);
+    adj_seed += wp::rsqrt_seeded_gradient(r, adj_ret);
+    """,
+)
+def _rsqrt_grad64(r: wp.float64, seed: wp.float64) -> wp.float64: ...
+
+
 def _check_space_args(width: int, dtype) -> None:
     """Validate a jet space's parameters before any type is generated.
 
@@ -248,6 +273,9 @@ def _make_jet_space(width: int, dtype):
     Grad = vector(width, dtype)
     Compute = _range_safe_compute_type(dtype)
     ComputeGrad = Grad if Compute is dtype else vector(width, Compute)
+    RsqrtCompute, rsqrt = _rsqrt_compute(dtype)
+    RsqrtGrad = ComputeGrad if RsqrtCompute is Compute else vector(width, RsqrtCompute)
+    rsqrt_is_float64 = dtype is wp.float64
 
     NativeVec2 = vector(2, dtype)
     NativeVec3 = vector(3, dtype)
@@ -484,6 +512,17 @@ def _make_jet_space(width: int, dtype):
         if s == dtype(0.0):
             return JetScalar(s, Grad())
         return _lift1(s, dtype(0.5) / s, x)
+
+    @wp.func
+    def jet_rsqrt(x: JetScalar) -> JetScalar:
+        r = rsqrt(RsqrtCompute(x.value))
+        if wp.static(rsqrt_is_float64):
+            grad = Grad()
+            for i in range(wp.static(width)):
+                grad[i] = _rsqrt_grad64(r, x.grad[i])
+        else:
+            grad = Grad(RsqrtGrad(x.grad) * (RsqrtCompute(-0.5) * r) * r * r)
+        return JetScalar(dtype(r), grad)
 
     @wp.func
     def jet_atan2(y: JetScalar, x: JetScalar) -> JetScalar:
@@ -2614,6 +2653,7 @@ def _make_jet_space(width: int, dtype):
     _register("exp", jet_exp)
     _register("log", jet_log)
     _register("sqrt", jet_sqrt)
+    _register("rsqrt", jet_rsqrt)
     _register("abs", jet_abs)
     _register("sign", jet_sign)
 
@@ -3134,6 +3174,11 @@ def _make_jet_space2(width: int, dtype):
     Compute = _range_safe_compute_type(dtype)
     ComputeGrad = Grad if Compute is dtype else vector(width, Compute)
     ComputeHess = Hess if Compute is dtype else matrix((width, width), Compute)
+    RsqrtCompute, rsqrt = _rsqrt_compute(dtype)
+    RsqrtGrad = ComputeGrad if RsqrtCompute is Compute else vector(width, RsqrtCompute)
+    WideGrad = vector(width, wp.float64)
+    WideHess = matrix((width, width), wp.float64)
+    widen_rsqrt_hessian = dtype is not wp.float64
 
     @wp.struct
     class Jet2Scalar:
@@ -3269,6 +3314,32 @@ def _make_jet_space2(width: int, dtype):
         fp = dtype(0.5) / s
         g = x.grad / s
         return Jet2Scalar(s, fp * x.grad, fp * x.hess - (dtype(0.25) / s) * wp.outer(g, g))
+
+    @wp.func
+    def jet_rsqrt(x: Jet2Scalar) -> Jet2Scalar:
+        if wp.static(widen_rsqrt_hessian):
+            # Float64 can hold the products of the narrower types across their full exponent range.
+            w = RsqrtCompute(x.value)
+            r = rsqrt(w)
+            grad = Grad(RsqrtGrad(x.grad) * (RsqrtCompute(-0.5) * r) * r * r)
+            # At positive infinity the reciprocal root and derivatives are zero for finite seeds.
+            primal = wp.float64(0.0) if r == RsqrtCompute(0.0) else wp.float64(w)
+            wr = wp.float64(r)
+            g = WideGrad(x.grad)
+            wr2 = wr * wr
+            hess = (wp.outer(g, g) * wp.float64(0.75) - WideHess(x.hess) * (wp.float64(0.5) * primal)) * (
+                wr2 * wr2 * wr
+            )
+            return Jet2Scalar(dtype(r), grad, Hess(hess))
+        else:
+            value = wp.rsqrt(x.value)
+            grad = Grad()
+            for i in range(wp.static(width)):
+                grad[i] = _rsqrt_grad64(value, x.grad[i])
+            # Scale tangents before the outer product and apply the common r**3 afterward.
+            g = x.grad * value
+            hess = (wp.outer(g, g) * dtype(0.75) - x.hess * dtype(0.5)) * value * value * value
+            return Jet2Scalar(value, grad, hess)
 
     @wp.func
     def jet_tan(x: Jet2Scalar) -> Jet2Scalar:
@@ -4291,6 +4362,7 @@ def _make_jet_space2(width: int, dtype):
     _register("exp", jet_exp)
     _register("log", jet_log)
     _register("sqrt", jet_sqrt)
+    _register("rsqrt", jet_rsqrt)
     _register("abs", jet_abs)
     _register("sign", jet_sign)
 

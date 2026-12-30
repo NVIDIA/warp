@@ -36,7 +36,7 @@ def body_body_interaction(p0: wp.vec3, pi: wp.vec3):
 
     dist_sq = wp.length_sq(r) + SOFTENING_SQ
 
-    inv_dist = 1.0 / wp.sqrt(dist_sq)
+    inv_dist = wp.rsqrt(dist_sq)
     inv_dist_cubed = inv_dist * inv_dist * inv_dist
 
     acc = PARTICLE_MASS * inv_dist_cubed * r

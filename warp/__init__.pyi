@@ -2035,6 +2035,21 @@ def sqrt(x: Float) -> Float:
     both in reverse mode and in forward-mode jets (:func:`warp.JetSpace`)."""
     ...
 
+def rsqrt(x: Float) -> Float:
+    """Compute the reciprocal square root of a positive floating-point value.
+
+    The result has the same type as ``x`` and a maximum error of 2 ULP for
+    supported floating-point types.
+
+    Float64 jet Hessians and their derivatives can overflow or underflow at
+    extreme scales, even when the final result is representable.
+
+    Example:
+        >>> import warp as wp
+        >>> wp.rsqrt(4.0)
+        0.5"""
+    ...
+
 def cbrt(x: Float) -> Float:
     """Compute the cube root of ``x``."""
     ...

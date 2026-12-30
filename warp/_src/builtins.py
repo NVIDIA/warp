@@ -304,6 +304,26 @@ add_builtin(
     require_original_output_arg=True,
 )
 add_builtin(
+    "rsqrt",
+    input_types={"x": Float},
+    value_func=sametypes_create_value_func(Float),
+    doc="""Compute the reciprocal square root of a positive floating-point value.
+
+    The result has the same type as ``x`` and a maximum error of 2 ULP for
+    supported floating-point types.
+
+    Float64 jet Hessians and their derivatives can overflow or underflow at
+    extreme scales, even when the final result is representable.
+
+    Example:
+        >>> import warp as wp
+        >>> wp.rsqrt(4.0)
+        0.5
+    """,
+    group="Scalar Math",
+    require_original_output_arg=True,
+)
+add_builtin(
     "cbrt",
     input_types={"x": Float},
     value_func=sametypes_create_value_func(Float),

@@ -1530,6 +1530,32 @@ inline CUDA_CALLABLE double sqrt(double x)
 #endif
     return ::sqrt(x);
 }
+#if FP_CHECK
+template <typename T> inline CUDA_CALLABLE void check_rsqrt_input(T x)
+{
+    if (!(x > T(0))) {
+        printf("%s:%d rsqrt(%f)\n", __FILE__, __LINE__, double(x));
+        assert(0);
+    }
+}
+#endif
+
+inline CUDA_CALLABLE float rsqrt(float x)
+{
+    DO_IF_FPCHECK(check_rsqrt_input(x);)
+#if defined(__CUDA_ARCH__)
+    float r;
+    asm("rsqrt.approx.f32 %0, %1;" : "=f"(r) : "f"(x));
+    return r;
+#else
+    return 1.0f / ::sqrtf(x);
+#endif
+}
+inline CUDA_CALLABLE double rsqrt(double x)
+{
+    DO_IF_FPCHECK(check_rsqrt_input(x);)
+    return 1.0 / ::sqrt(x);
+}
 inline CUDA_CALLABLE half sqrt(half x)
 {
 #if FP_CHECK
@@ -1540,6 +1566,7 @@ inline CUDA_CALLABLE half sqrt(half x)
 #endif
     return ::sqrtf(float(x));
 }
+inline CUDA_CALLABLE half rsqrt(half x) { return wp::rsqrt(float(x)); }
 
 inline CUDA_CALLABLE float cbrt(float x) { return ::cbrtf(x); }
 inline CUDA_CALLABLE double cbrt(double x) { return ::cbrt(x); }
@@ -1618,6 +1645,7 @@ inline CUDA_CALLABLE bfloat16 sqrt(bfloat16 x)
 #endif
     return ::sqrtf(float(x));
 }
+inline CUDA_CALLABLE bfloat16 rsqrt(bfloat16 x) { return wp::rsqrt(float(x)); }
 inline CUDA_CALLABLE bfloat16 cbrt(bfloat16 x) { return ::cbrtf(float(x)); }
 inline CUDA_CALLABLE bfloat16 log(bfloat16 a)
 {
@@ -1716,6 +1744,58 @@ template <typename T> struct range_safe_compute_type {
 template <> struct range_safe_compute_type<float16> {
     using type = float32;
 };
+
+template <typename T> struct rsqrt_compute_type : range_safe_compute_type<T> { };
+
+template <> struct rsqrt_compute_type<float32> {
+    using type = float64;
+};
+
+#ifndef WP_NO_BFLOAT16
+template <> struct rsqrt_compute_type<bfloat16> {
+    using type = float32;
+};
+#endif
+
+inline CUDA_CALLABLE int rsqrt_binary_exponent(double x)
+{
+    if (x == 0.0)
+        return 0;
+    // Leave subnormals partially normalized at the minimum normal exponent.
+    int biased = static_cast<int>((wp::cast<uint64>(x) >> 52) & 0x7ff);
+    return (biased == 0 ? 1 : biased) - 1023;
+}
+
+inline CUDA_CALLABLE double rsqrt_scaled_product(double r, int power, double a, double b, double factor)
+{
+    int er = rsqrt_binary_exponent(r);
+    int ea = rsqrt_binary_exponent(a);
+    int eb = rsqrt_binary_exponent(b);
+    double mr = ::ldexp(r, -er);
+    double product = factor * ::ldexp(a, -ea) * ::ldexp(b, -eb);
+    for (int i = 0; i < power; ++i)
+        product *= mr;
+    int exponent = power * er + ea + eb;
+#if defined(_WIN32) && !defined(__CUDA_ARCH__)
+    // Windows ldexp can flush subnormal results to zero. For large negative shifts,
+    // keep the intermediate normal and let the final multiply round into the subnormal range.
+    if (exponent < -512)
+        return ::ldexp(product, exponent + 1022) * DBL_MIN;
+#endif
+    return ::ldexp(product, exponent);
+}
+
+template <typename T> inline CUDA_CALLABLE T rsqrt_seeded_gradient(T ret, T seed)
+{
+    using Compute = typename rsqrt_compute_type<T>::type;
+    Compute r = Compute(ret);
+    return T(Compute(seed) * (Compute(-0.5) * r) * r * r);
+}
+
+inline CUDA_CALLABLE double rsqrt_seeded_gradient(double ret, double seed)
+{
+    return rsqrt_scaled_product(ret, 3, seed, 1.0, -0.5);
+}
 
 #define DECLARE_ADJOINTS(T)\
 inline CUDA_CALLABLE void adj_log(T a, T& adj_a, T adj_ret)\
@@ -1866,6 +1946,15 @@ inline CUDA_CALLABLE void adj_sqrt(T x, T ret, T& adj_x, T adj_ret)\
     DO_IF_FPCHECK(if (!isfinite(adj_x))\
     {\
         printf("%s:%d - adj_sqrt(%f, %f, %f)\n", __FILE__, __LINE__, float(x), float(adj_x), float(adj_ret));\
+        assert(0);\
+    })\
+}\
+inline CUDA_CALLABLE void adj_rsqrt(T x, T ret, T& adj_x, T adj_ret)\
+{\
+    adj_x += rsqrt_seeded_gradient(ret, adj_ret);\
+    DO_IF_FPCHECK(if (!isfinite(adj_x))\
+    {\
+        printf("%s:%d - adj_rsqrt(%f, %f, %f)\n", __FILE__, __LINE__, double(x), double(adj_x), double(adj_ret));\
         assert(0);\
     })\
 }\

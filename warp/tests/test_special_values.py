@@ -805,6 +805,70 @@ def test_sqrt_adjoint(test, device, dtype, register_kernels=False):
     assert_float_eq(test, grad[4], float("nan"), "adj_sqrt(-1)")
 
 
+def test_rsqrt_adjoint(test, device, dtype, register_kernels=False):
+    """Preserve the input dtype and apply the reverse seed before large derivative factors."""
+
+    def kern(x: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        out[i] = wp.rsqrt(x[i])
+
+    kernel = getkernel(kern, suffix="rsqrt_adj_" + dtype.__name__)
+    if register_kernels:
+        return
+
+    values = [4.0, 0.25]
+    seeds = [1.0, 0.5]
+    if dtype == wp.float32:
+        values.append(2.0**-88)
+        seeds.append(2.0**-40)
+        if not device.is_cuda:
+            values.append(4.2)
+            seeds.append(9.0 * 2.0**-149)
+    elif dtype == wp.float64:
+        values.append(4.2)
+        seeds.append(9.0 * 2.0**-1074)
+    elif dtype == wp.bfloat16:
+        values.append(0.0203857421875)
+        seeds.append(2.0**-133)
+
+    x = wp.array(values, dtype=dtype, device=device, requires_grad=True)
+    out = wp.empty_like(x)
+    with wp.Tape() as tape:
+        wp.launch(kernel, len(values), inputs=[x], outputs=[out], device=device)
+    tape.backward(grads={out: wp.array(seeds, dtype=dtype, device=device)})
+
+    root = 1.0 / np.sqrt(values)
+    grad = -0.5 * root**3 * seeds
+    if dtype == wp.float32 and not device.is_cuda:
+        grad[-1] = -(2.0**-149)
+    elif dtype == wp.float64:
+        grad[-1] = -(2.0**-1074)
+    elif dtype == wp.bfloat16:
+        root[-1] = 7.0
+        grad[-1] = -172.0 * 2.0**-133
+    np.testing.assert_allclose([float(v) for v in out.list()], root, rtol=2.0e-6)
+    np.testing.assert_allclose([float(v) for v in x.grad.list()], grad, rtol=2.0e-6)
+
+
+@wp.func
+def seeded_rsqrt(x: float, seed: float):
+    return seed * wp.rsqrt(x)
+
+
+@wp.kernel(enable_backward=False)
+def rsqrt_subnormal_adjoint_kernel(inputs: wp.array[float], out: wp.array[float]):
+    dx, _ = wp.grad(seeded_rsqrt)(inputs[0], inputs[1])
+    out[0] = dx
+
+
+def test_rsqrt_subnormal_adjoint(test, device):
+    """Check the local adjoint before CUDA global float32 atomic adds flush subnormals."""
+    inputs = wp.array([4.2, 9.0 * 2.0**-149], dtype=float, device=device)
+    out = wp.empty(1, dtype=float, device=device)
+    wp.launch(rsqrt_subnormal_adjoint_kernel, 1, inputs=[inputs], outputs=[out], device=device)
+    np.testing.assert_array_equal(out.numpy(), [-(2.0**-149)])
+
+
 devices = get_test_devices()
 
 
@@ -949,6 +1013,17 @@ for dtype in [wp.float16, wp.float32, wp.float64]:
         devices=devices,
         dtype=dtype,
     )
+
+for dtype in (wp.float16, wp.bfloat16, wp.float32, wp.float64):
+    add_function_test_register_kernel(
+        TestSpecialValues,
+        f"test_rsqrt_adjoint_{dtype.__name__}",
+        test_rsqrt_adjoint,
+        devices=devices,
+        dtype=dtype,
+    )
+
+add_function_test(TestSpecialValues, "test_rsqrt_subnormal_adjoint", test_rsqrt_subnormal_adjoint, devices=devices)
 
 # atomic_min / atomic_max do not support float16 -- skip it here.
 for dtype in [wp.float32, wp.float64]:
