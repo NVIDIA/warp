@@ -2103,14 +2103,20 @@ def exp(x: Float) -> Float:
     ...
 
 def expm1(x: Float) -> Float:
-    """Compute :math:`e^x - 1` accurately for floating-point values near zero.
+    """Return ``exp(x) - 1`` with improved accuracy near zero.
 
-    The result has the same type as ``x``. The derivative is :math:`e^x`.
+    Args:
+        x: The exponent.
+
+    Returns:
+        In Warp kernels and functions, the result has the same dtype as ``x``.
+        At Python scope, Python ``float`` and ``wp.float32`` inputs return a
+        Python ``float``. The ``wp.float16``, ``wp.bfloat16``, and
+        ``wp.float64`` overloads return Warp scalars of the corresponding type.
 
     Example:
-        >>> import warp as wp
-        >>> print(f"{wp.expm1(1.0e-8):.6g}")
-        1e-08"""
+        >>> print(f"{wp.expm1(-1.0e-8):.6g}")
+        -1e-08"""
     ...
 
 def pow(x: Float, y: Float) -> Float:
