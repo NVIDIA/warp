@@ -2102,6 +2102,17 @@ def exp(x: Float) -> Float:
     """Compute the value of the exponential function :math:`e^x`."""
     ...
 
+def expm1(x: Float) -> Float:
+    """Compute :math:`e^x - 1` accurately for floating-point values near zero.
+
+    The result has the same type as ``x``. The derivative is :math:`e^x`.
+
+    Example:
+        >>> import warp as wp
+        >>> print(f"{wp.expm1(1.0e-8):.6g}")
+        1e-08"""
+    ...
+
 def pow(x: Float, y: Float) -> Float:
     """Compute ``x`` raised to the power of ``y``."""
     ...

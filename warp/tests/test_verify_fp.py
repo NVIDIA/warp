@@ -159,6 +159,31 @@ def test_verify_fp_reports_rsqrt_adjoint(test, device):
     test.assertIn("adj_rsqrt(", output)
 
 
+@wp.kernel
+def expm1_kernel(x: wp.array[wp.float16], out: wp.array[wp.float16]):
+    out[0] = wp.expm1(x[0])
+
+
+def test_verify_fp_reports_expm1_overflow(test, device):
+    """Report overflow when the value and its gradient are rounded to float16."""
+    if wp.config.mode == "debug" or sys.platform == "win32":
+        test.skipTest("Requires release mode and reliable stdout capture")
+
+    x = wp.array([12.0], dtype=wp.float16, device=device, requires_grad=True)
+    out = wp.empty_like(x)
+    capture = StdOutCapture()
+    capture.begin()
+    try:
+        with wp.Tape() as tape:
+            wp.launch(expm1_kernel, 1, inputs=[x], outputs=[out], device=device)
+        tape.backward(loss=out)
+        wp.synchronize_device(device)
+    finally:
+        output = capture.end()
+    test.assertIn("expm1(12.000000) = inf", output)
+    test.assertIn("adj_expm1(", output)
+
+
 devices = get_test_devices()
 
 
@@ -182,6 +207,13 @@ add_function_test(
     TestVerifyFP,
     "test_verify_fp_reports_rsqrt_adjoint",
     test_verify_fp_reports_rsqrt_adjoint,
+    devices=devices,
+    check_output=False,
+)
+add_function_test(
+    TestVerifyFP,
+    "test_verify_fp_reports_expm1_overflow",
+    test_verify_fp_reports_expm1_overflow,
     devices=devices,
     check_output=False,
 )

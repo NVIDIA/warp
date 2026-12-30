@@ -419,6 +419,21 @@ add_builtin(
     require_original_output_arg=True,
 )
 add_builtin(
+    "expm1",
+    input_types={"x": Float},
+    value_func=sametypes_create_value_func(Float),
+    doc="""Compute :math:`e^x - 1` accurately for floating-point values near zero.
+
+    The result has the same type as ``x``. The derivative is :math:`e^x`.
+
+    Example:
+        >>> import warp as wp
+        >>> print(f"{wp.expm1(1.0e-8):.6g}")
+        1e-08
+    """,
+    group="Scalar Math",
+)
+add_builtin(
     "pow",
     input_types={"x": Float, "y": Float},
     value_func=sametypes_create_value_func(Float),

@@ -887,6 +887,50 @@ def test_jet_rsqrt_hessian_adjoint(test, device):
     np.testing.assert_allclose(h.grad.numpy(), [-0.0625], rtol=2.0e-14)
 
 
+@wp.kernel(enable_backward=False)
+def jet_expm1_kernel(x: wp.array[float], out: wp.array2d[float]):
+    i = wp.tid()
+    a = wp.expm1(J2.variable(x[i], 0))
+    b = wp.expm1(J2_2ND.variable(x[i], 0))
+    out[i, 0] = a.value
+    out[i, 1] = b.value
+    out[i, 2] = a.grad[0]
+    out[i, 3] = b.grad[0]
+    out[i, 4] = b.hess[0, 0]
+
+
+def test_jet_expm1(test, device):
+    """Check values near zero and both derivatives when expm1 rounds to -1."""
+    values = np.array([-np.inf, -800.0, -20.0, -1.0e-9, 0.0, 1.0e-9, 0.5, np.nan])
+    x = wp.array(values, dtype=float, device=device)
+    out = wp.empty((len(x), 5), dtype=float, device=device)
+    wp.launch(jet_expm1_kernel, len(x), inputs=[x], outputs=[out], device=device)
+    y = np.expm1(values)
+    dy = np.exp(values)
+    np.testing.assert_allclose(out.numpy(), np.column_stack((y, y, dy, dy, dy)), rtol=1.0e-6)
+
+
+J1BF = wp.JetSpace(1, dtype=wp.bfloat16)
+J2BF = wp.JetSpace2(1, dtype=wp.bfloat16)
+
+
+@wp.kernel(enable_backward=False)
+def jet_expm1_bfloat16_kernel(x: wp.bfloat16, seed: wp.bfloat16, out: wp.array[float]):
+    a = wp.expm1(J1BF.variable(x / seed, 0) * seed)
+    b = wp.expm1(J2BF.variable(x / seed, 0) * seed)
+    out[0] = float(a.grad[0])
+    out[1] = float(b.grad[0])
+    out[2] = float(b.hess[0, 0])
+
+
+def test_jet_expm1_bfloat16(test, device):
+    """Preserve scaled derivatives when exp(x) rounds to zero in bfloat16."""
+    x, seed = -94.0, 1024.0
+    out = wp.empty(3, dtype=float, device=device)
+    wp.launch(jet_expm1_bfloat16_kernel, 1, inputs=[x, seed], outputs=[out], device=device)
+    np.testing.assert_allclose(out.numpy(), np.exp(x) * np.array([seed, seed, seed**2]), rtol=4.0e-3)
+
+
 # ----------------------------------------------------------------------------
 # Seeding by slot: seed() and directional() build jets from the slot layout.
 # ----------------------------------------------------------------------------
@@ -1513,6 +1557,8 @@ add_function_test(TestJet, "test_jet_rsqrt_hessian_range", test_jet_rsqrt_hessia
 add_function_test(TestJet, "test_jet_rsqrt_subnormal_grad", test_jet_rsqrt_subnormal_grad, devices=devices)
 add_function_test(TestJet, "test_jet_rsqrt_float16_adjoint", test_jet_rsqrt_float16_adjoint, devices=devices)
 add_function_test(TestJet, "test_jet_rsqrt_hessian_adjoint", test_jet_rsqrt_hessian_adjoint, devices=devices)
+add_function_test(TestJet, "test_jet_expm1", test_jet_expm1, devices=devices)
+add_function_test(TestJet, "test_jet_expm1_bfloat16", test_jet_expm1_bfloat16, devices=devices)
 add_function_test(TestJet, "test_jet_seed_mixed_slots", test_jet_seed_mixed_slots, devices=devices)
 add_function_test(TestJet, "test_jet_seed_single_slot", test_jet_seed_single_slot, devices=devices)
 add_function_test(TestJet, "test_jet_directional", test_jet_directional, devices=devices)

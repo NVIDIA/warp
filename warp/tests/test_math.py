@@ -64,6 +64,46 @@ def test_scalar_math(test, device):
 
 
 @wp.kernel
+def expm1_kernel(x: wp.array[Any], out: wp.array[Any]):
+    i = wp.tid()
+    out[i] = wp.expm1(x[i])
+
+
+for _dtype in (wp.float16, wp.bfloat16, wp.float32, wp.float64):
+    wp.overload(expm1_kernel, [wp.array[_dtype], wp.array[_dtype]])
+
+
+def test_expm1(test, device):
+    """Preserve small differences near zero and gradients where the result rounds to -1."""
+    for dtype, tiny, subnormal, negative, rtol, min_arch in (
+        (wp.float16, 2.0**-14, 2.0**-24, -20.0, 1.0e-3, 70),
+        (wp.bfloat16, 2.0**-30, 2.0**-133, -94.0, 4.0e-3, 70),
+        (wp.float32, 2.0**-30, 2.0**-149, -40.0, 1.0e-6, 0),
+        (wp.float64, 2.0**-60, 2.0**-1074, -40.0, 1.0e-14, 60),
+    ):
+        with test.subTest(dtype=dtype):
+            values = np.array(
+                [-0.0, 0.0, -subnormal, subnormal, -tiny, tiny, -0.5, 0.5, negative, -800.0, -np.inf, np.inf, np.nan]
+            )
+            x = wp.array(values, dtype=dtype, device=device, requires_grad=True)
+            out = wp.empty_like(x)
+            with wp.Tape() as tape:
+                wp.launch(expm1_kernel, len(x), inputs=[x], outputs=[out], device=device)
+
+            result = [float(v) for v in out.list()]
+            np.testing.assert_allclose(result, np.expm1(values), rtol=rtol)
+            np.testing.assert_array_equal(np.signbit(result[:2]), [True, False])
+
+            if device.is_cuda and device.get_cuda_compile_arch() < min_arch:
+                test.skipTest(f"{dtype.__name__} gradient atomics require sm_{min_arch} or higher")
+
+            # The scaled derivative fits even when exp(-20) underflows in float16 or exp(-94) in bfloat16.
+            seed = -32768.0
+            tape.backward(grads={out: wp.full_like(out, seed)})
+            np.testing.assert_allclose([float(v) for v in x.grad.list()], seed * np.exp(values), rtol=rtol)
+
+
+@wp.kernel
 def atan2_grad_kernel(x: wp.array[Any], y: wp.array[Any], out: wp.array[Any]):
     i = wp.tid()
     out[i] = wp.atan2(y[i], x[i])
@@ -743,6 +783,10 @@ devices = get_test_devices()
 
 
 class TestMath(unittest.TestCase):
+    def test_expm1_python_scope(self):
+        self.assertEqual(wp.expm1(2.0**-30), 2.0**-30)
+        self.assertEqual(float(wp.expm1(wp.float64(-(2.0**-60)))), -(2.0**-60))
+
     def test_power_of_two_pow_cpu(self):
         """Verify CPU kernels can resolve power-of-two ``pow`` calls after LLVM optimization.
 
@@ -833,6 +877,7 @@ class TestMath(unittest.TestCase):
 
 
 add_function_test(TestMath, "test_scalar_math", test_scalar_math, devices=devices)
+add_function_test(TestMath, "test_expm1", test_expm1, devices=devices)
 add_function_test(TestMath, "test_atan2_grad", test_atan2_grad, devices=devices)
 add_function_test(TestMath, "test_atan_grad", test_atan_grad, devices=devices)
 add_function_test(

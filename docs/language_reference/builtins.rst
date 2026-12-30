@@ -39,6 +39,7 @@ Scalar Math
    erfcinv
    erfinv
    exp
+   expm1
    floor
    frac
    isfinite

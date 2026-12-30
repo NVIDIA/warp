@@ -29,6 +29,7 @@ def test_infinity_scalar(test, device, dtype, register_kernels=False):
         outputs[5] = dtype(-2.0 / 0.0)
         outputs[6] = wp.log(dtype(0))
         outputs[7] = wp.exp(dtype(800))
+        outputs[8] = wp.expm1(dtype(800))
 
         # Fill out bool outputs
         bool_outputs[0] = wp.isinf(dtype(wp.inf))
@@ -37,14 +38,15 @@ def test_infinity_scalar(test, device, dtype, register_kernels=False):
         bool_outputs[3] = wp.isfinite(dtype(-wp.inf))
         bool_outputs[4] = wp.isinf(dtype(0))
         bool_outputs[5] = wp.isinf(wp.exp(dtype(800)))
+        bool_outputs[6] = wp.isinf(wp.expm1(dtype(800)))
 
     kernel = getkernel(check_infinity, suffix=dtype.__name__)
 
     if register_kernels:
         return
 
-    outputs = wp.empty(8, dtype=dtype, device=device)
-    outputs_bool = wp.empty(6, dtype=wp.bool, device=device)
+    outputs = wp.empty(9, dtype=dtype, device=device)
+    outputs_bool = wp.empty(7, dtype=wp.bool, device=device)
 
     wp.launch(kernel, dim=1, inputs=[], outputs=[outputs, outputs_bool], device=device)
 
@@ -58,6 +60,7 @@ def test_infinity_scalar(test, device, dtype, register_kernels=False):
     test.assertEqual(outputs_cpu[5], -math.inf)
     test.assertEqual(outputs_cpu[6], -math.inf)
     test.assertEqual(outputs_cpu[7], math.inf)
+    test.assertEqual(outputs_cpu[8], math.inf)
 
     outputs_bool_cpu = outputs_bool.to("cpu").list()
 
@@ -67,6 +70,7 @@ def test_infinity_scalar(test, device, dtype, register_kernels=False):
     test.assertFalse(outputs_bool_cpu[3], "wp.isfinite(-wp.inf) is not False")
     test.assertFalse(outputs_bool_cpu[4], "wp.isinf(0) is not False")
     test.assertTrue(outputs_bool_cpu[5], "wp.isinf(wp.exp(800)) is not True")
+    test.assertTrue(outputs_bool_cpu[6], "wp.isinf(wp.expm1(800)) is not True")
 
 
 def test_nan_scalar(test, device, dtype, register_kernels=False):
@@ -948,10 +952,12 @@ class TestSpecialValues(unittest.TestCase):
                 self.assertIs(wp.isfinite(mat22(0.0, 0.0, 0.0, math.nan)), False)
 
 
-for dtype in [wp.float16, wp.float32, wp.float64]:
+for dtype in (wp.float16, wp.bfloat16, wp.float32, wp.float64):
     add_function_test_register_kernel(
         TestSpecialValues, f"test_infinity_{dtype.__name__}", test_infinity_scalar, devices=devices, dtype=dtype
     )
+
+for dtype in [wp.float16, wp.float32, wp.float64]:
     add_function_test_register_kernel(
         TestSpecialValues, f"test_nan_{dtype.__name__}", test_nan_scalar, devices=devices, dtype=dtype
     )

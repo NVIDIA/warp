@@ -250,6 +250,8 @@ float log10f(float);
 double log10(double);
 float expf(float);
 double exp(double);
+float expm1f(float);
+double expm1(double);
 float exp2f(float);
 double exp2(double);
 float ldexpf(float, int);

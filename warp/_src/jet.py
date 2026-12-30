@@ -500,6 +500,14 @@ def _make_jet_space(width: int, dtype):
         e = wp.exp(x.value)
         return _lift1(e, e, x)
 
+    # exp(x) can be a float32 subnormal even when it rounds to zero in bfloat16.
+    ExpCompute = wp.float32 if dtype is wp.bfloat16 else Compute
+
+    @wp.func
+    def jet_expm1(x: JetScalar) -> JetScalar:
+        e = wp.exp(ExpCompute(x.value))
+        return JetScalar(wp.expm1(x.value), Grad(e * wp.vector(x.grad, dtype=ExpCompute)))
+
     @wp.func
     def jet_log(x: JetScalar) -> JetScalar:
         return _lift1(wp.log(x.value), dtype(1.0) / x.value, x)
@@ -2651,6 +2659,7 @@ def _make_jet_space(width: int, dtype):
     _register("atan", jet_atan)
     _register("atan2", jet_atan2)
     _register("exp", jet_exp)
+    _register("expm1", jet_expm1)
     _register("log", jet_log)
     _register("sqrt", jet_sqrt)
     _register("rsqrt", jet_rsqrt)
@@ -3292,6 +3301,15 @@ def _make_jet_space2(width: int, dtype):
     def jet_exp(x: Jet2Scalar) -> Jet2Scalar:
         e = wp.exp(x.value)
         return _lift(e, e, e, x)
+
+    ExpCompute = wp.float32 if dtype is wp.bfloat16 else Compute
+
+    @wp.func
+    def jet_expm1(x: Jet2Scalar) -> Jet2Scalar:
+        e = wp.exp(ExpCompute(x.value))
+        g = wp.vector(x.grad, dtype=ExpCompute)
+        h = wp.matrix(x.hess, dtype=ExpCompute)
+        return Jet2Scalar(wp.expm1(x.value), Grad(e * g), Hess(e * h + e * wp.outer(g, g)))
 
     @wp.func
     def jet_log(x: Jet2Scalar) -> Jet2Scalar:
@@ -4360,6 +4378,7 @@ def _make_jet_space2(width: int, dtype):
     _register("atan", jet_atan)
     _register("atan2", jet_atan2)
     _register("exp", jet_exp)
+    _register("expm1", jet_expm1)
     _register("log", jet_log)
     _register("sqrt", jet_sqrt)
     _register("rsqrt", jet_rsqrt)

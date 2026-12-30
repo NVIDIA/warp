@@ -1204,6 +1204,21 @@ inline CUDA_CALLABLE double exp(double a)
     return result;
 }
 
+template <typename T> inline CUDA_CALLABLE T check_expm1_result(T a, T result)
+{
+#if FP_CHECK
+    if (!isfinite(a) || !isfinite(result)) {
+        printf("%s:%d expm1(%f) = %f\n", __FILE__, __LINE__, double(a), double(result));
+        assert(0);
+    }
+#endif
+    return result;
+}
+
+inline CUDA_CALLABLE half expm1(half a) { return check_expm1_result(a, half(::expm1f(float(a)))); }
+inline CUDA_CALLABLE float expm1(float a) { return check_expm1_result(a, ::expm1f(a)); }
+inline CUDA_CALLABLE double expm1(double a) { return check_expm1_result(a, ::expm1(a)); }
+
 inline CUDA_CALLABLE half pow(half a, half b)
 {
     float result = ::powf(float(a), float(b));
@@ -1688,6 +1703,7 @@ inline CUDA_CALLABLE bfloat16 exp(bfloat16 a)
 #endif
     return result;
 }
+inline CUDA_CALLABLE bfloat16 expm1(bfloat16 a) { return check_expm1_result(a, bfloat16(::expm1f(float(a)))); }
 inline CUDA_CALLABLE bfloat16 pow(bfloat16 a, bfloat16 b)
 {
     float result = ::powf(float(a), float(b));
@@ -1797,7 +1813,7 @@ inline CUDA_CALLABLE double rsqrt_seeded_gradient(double ret, double seed)
     return rsqrt_scaled_product(ret, 3, seed, 1.0, -0.5);
 }
 
-#define DECLARE_ADJOINTS(T)\
+#define DECLARE_ADJOINTS(T, Wide)\
 inline CUDA_CALLABLE void adj_log(T a, T& adj_a, T adj_ret)\
 {\
     adj_a += (T(1)/a)*adj_ret;\
@@ -1826,6 +1842,16 @@ inline CUDA_CALLABLE void adj_log10(T a, T& adj_a, T adj_ret)\
     })\
 }\
 inline CUDA_CALLABLE void adj_exp(T a, T ret, T& adj_a, T adj_ret) { adj_a += ret*adj_ret; }\
+inline CUDA_CALLABLE void adj_expm1(T a, T& adj_a, T adj_ret)\
+{\
+    /* expm1(a) can round to -1. Scale exp(a) before it underflows in float16 or bfloat16. */\
+    adj_a += T(wp::exp(Wide(a)) * Wide(adj_ret));\
+    DO_IF_FPCHECK(if (!isfinite(adj_a))\
+    {\
+        printf("%s:%d - adj_expm1(%f, %f, %f)\n", __FILE__, __LINE__, double(a), double(adj_a), double(adj_ret));\
+        assert(0);\
+    })\
+}\
 inline CUDA_CALLABLE void adj_pow(T a, T b, T ret, T& adj_a, T& adj_b, T adj_ret)\
 { \
     adj_a += b*pow(a, b-T(1))*adj_ret;\
@@ -2000,12 +2026,12 @@ inline CUDA_CALLABLE void adj_frac(T x, T& adj_x, T adj_ret) \
     /* MISSINGADJOINT: gradient is 1 between integers (subgradient at integer points) */ \
 }
 
-DECLARE_ADJOINTS(float16)
+DECLARE_ADJOINTS(float16, float32)
 #ifndef WP_NO_BFLOAT16
-DECLARE_ADJOINTS(bfloat16)
+DECLARE_ADJOINTS(bfloat16, float32)
 #endif
-DECLARE_ADJOINTS(float32)
-DECLARE_ADJOINTS(float64)
+DECLARE_ADJOINTS(float32, float32)
+DECLARE_ADJOINTS(float64, float64)
 
 template <typename C, typename T> CUDA_CALLABLE inline T where(const C& cond, const T& a, const T& b)
 {
