@@ -65,10 +65,21 @@ static void cached_side_alloc(
 {
     std::lock_guard<std::mutex> lock(g_cache_mutex);
 
-    // Use a capture-specific temp cache.
-    // If this is a child graph capture, we should use the parent's capture->id.
-    if (capture)
-        capture_id = capture->id;
+    if (capture && !async) {
+        // A registered capture on a device without memory pools: the scratch cannot come from the capture's
+        // allocator, and one buffer cached for the stream would be shared by sorts that the graph may run
+        // concurrently. Every sort gets a buffer of its own, which the graph keeps until it is destroyed.
+        void* ptr = alloc_capture_backing(WP_CURRENT_CONTEXT, size, false, "(native:sort)");
+        if (!ptr)
+            return;
+        capture->tmp_allocs.push_back({ wp_cuda_context_get_current(), ptr, false });
+        temp_ret.mem = ptr;
+        temp_ret.size = size;
+        temp_ret.is_ephemeral = false;
+        return;
+    }
+
+    // An unregistered capture: one buffer per capture and stream, which nothing releases.
 
     TempBuffer& temp = g_temp_cache_per_capture[capture_id][stream];
     if (temp.mem && temp.size >= size) {
@@ -124,12 +135,16 @@ static bool acquire_temp_buffer(size_t size, TempBuffer& temp_ret)
         // stream, including forked streams.
         CaptureInfo* capture = find_capture_info(capture_id);
 
-        // Use ephemeral graph allocations when the capture is registered
-        // and is not a child graph capture (where graph allocations are not allowed).
-        bool use_graph_allocs = mempool_supported && capture && capture->id == capture_id;
+        // In a registered capture every sort allocates its own scratch through the capture's allocator and
+        // releases it after use. In a plain capture that is a pair of allocation nodes. In the body of a
+        // conditional node, which can hold none, the allocator returns backing storage that the graph keeps.
+        // Without memory pools the scratch is allocated beside the graph, once per sort, and kept by the graph.
+        // In all these cases two sorts never share scratch, so sorts recorded as concurrent branches of the
+        // graph, on the same stream or not, do not race.
+        bool use_graph_allocs = mempool_supported && capture;
 
         if (use_graph_allocs) {
-            // Use ephemeral graph allocs, released after use.
+            // Released after use: an allocation node pair, or backing storage left to the graph.
             temp_ret.mem = wp_alloc_device_async(WP_CURRENT_CONTEXT, size, stream, "(native:sort)");
             temp_ret.size = temp_ret.mem ? size : 0;
             temp_ret.is_ephemeral = true;

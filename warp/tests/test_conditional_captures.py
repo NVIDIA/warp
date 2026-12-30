@@ -1850,6 +1850,55 @@ def test_capture_dependencies_apic(test, device):
         np.testing.assert_array_equal(b.numpy(), np.full(n, 2.0, dtype=np.float32))
 
 
+@unittest.skipUnless(wp.is_conditional_graph_supported(), "Conditional graph nodes not supported")
+def test_concurrent_sorts(test, device, use_while):
+    """Concurrent sorts recorded on one stream must keep their keys and values paired."""
+    count, n = (4, 1 << 16) if use_while else (2, 50_000)
+    rng = np.random.default_rng(2520)
+    with wp.ScopedDevice(device):
+        keys = [wp.zeros(2 * n, dtype=wp.int32) for _ in range(count)]
+        values = [wp.zeros(2 * n, dtype=wp.int32) for _ in range(count)]
+        condition = wp.ones(1, dtype=wp.int32)
+
+        def body():
+            fork = wp.capture_get_dependencies()
+            tails = []
+            for k, v in zip(keys, values, strict=True):
+                wp.capture_set_dependencies(fork)
+                wp.utils.radix_sort_pairs(k, v, n)
+                tails.extend(wp.capture_get_dependencies())
+            wp.capture_set_dependencies(tails)
+            if use_while:
+                condition.zero_()  # One iteration per replay.
+
+        # Warm up the sort outside capture.
+        wp.utils.radix_sort_pairs(keys[0], values[0], n)
+        wp.load_module(device=device)
+        wp.synchronize_device(device)
+        with wp.ScopedCapture(force_module_load=False) as capture:
+            if use_while:
+                wp.capture_while(condition, body)
+            else:
+                wp.capture_if(condition, body)
+
+        for _ in range(5):
+            expected = []
+            for i in range(count):
+                # Distinct keys and unrelated payloads expose corruption even when the keys look sorted.
+                k = rng.permutation(n).astype(np.int32) * count + i
+                v = rng.permutation(n).astype(np.int32) + n * i
+                keys[i].assign(np.pad(k, (0, n)))
+                values[i].assign(np.pad(v, (0, n)))
+                order = np.argsort(k)
+                expected.append((k[order], v[order]))
+
+            condition.fill_(1)
+            wp.capture_launch(capture.graph)
+            for i, (k, v) in enumerate(expected):
+                np.testing.assert_array_equal(keys[i].numpy()[:n], k)
+                np.testing.assert_array_equal(values[i].numpy()[:n], v)
+
+
 devices = get_test_devices()
 cuda_devices = get_cuda_test_devices()
 cuda_devices_with_mempool = get_cuda_test_devices_with_mempool()
@@ -2110,6 +2159,12 @@ class TestConditionalCaptures(unittest.TestCase):
 
 
 # tests with graph capture
+add_function_test(
+    TestConditionalCaptures, "test_if_concurrent_sorts", test_concurrent_sorts, devices=cuda_devices, use_while=False
+)
+add_function_test(
+    TestConditionalCaptures, "test_while_concurrent_sorts", test_concurrent_sorts, devices=cuda_devices, use_while=True
+)
 add_function_test(TestConditionalCaptures, "test_if_capture", test_if_capture, devices=cuda_devices)
 add_function_test(
     TestConditionalCaptures,
