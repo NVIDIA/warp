@@ -9013,6 +9013,8 @@ class Runtime:
             self.core.wp_cuda_device_get_mempool_used_mem_current.restype = ctypes.c_uint64
             self.core.wp_cuda_device_get_mempool_used_mem_high.argtypes = [ctypes.c_int]
             self.core.wp_cuda_device_get_mempool_used_mem_high.restype = ctypes.c_uint64
+            self.core.wp_cuda_device_reset_mempool_used_mem_high.argtypes = [ctypes.c_int]
+            self.core.wp_cuda_device_reset_mempool_used_mem_high.restype = ctypes.c_int
             self.core.wp_cuda_device_get_graph_mem_current.argtypes = [ctypes.c_int]
             self.core.wp_cuda_device_get_graph_mem_current.restype = ctypes.c_uint64
             self.core.wp_cuda_device_graph_mem_trim.argtypes = [ctypes.c_int]
@@ -10658,6 +10660,57 @@ def get_mempool_used_mem_high(device: DeviceLike = None) -> int:
         raise RuntimeError(f"Device {device} does not support memory pools")
 
     return runtime.core.wp_cuda_device_get_mempool_used_mem_high(device.ordinal)
+
+
+def reset_mempool_used_mem_high(device: DeviceLike = None) -> None:
+    """Reset the application's memory usage high-water mark for the device's CUDA memory pool.
+
+    This sets the high-water mark reported by :func:`warp.get_mempool_used_mem_high`
+    to the amount of memory currently in use.  The reset affects all users of the pool
+    and does not free memory or synchronize the device.
+
+    Parameters:
+        device: The :class:`~warp._src.context.Device` or device identifier
+          for which the operation is to be performed.
+          If ``None``, the default device will be used.
+
+    Raises:
+        ValueError: If ``device`` is not a CUDA device.
+        RuntimeError: If ``device`` is a CUDA device, but does not support memory pools.
+        RuntimeError: Failed to reset the memory pool high-water mark.
+
+    Example:
+        Measure the extra memory needed for a temporary depth buffer at two
+        resolutions on the default CUDA device.
+
+        .. doctest::
+            :skipif: not wp.is_mempool_enabled(wp.get_device())
+
+            >>> wp.synchronize_device()
+            >>> for size in (1024, 512):
+            ...     baseline = wp.get_mempool_used_mem_current()
+            ...     wp.reset_mempool_used_mem_high()
+            ...     depth = wp.zeros((size, size), dtype=wp.float32)
+            ...     del depth
+            ...     wp.synchronize_device()
+            ...     peak = wp.get_mempool_used_mem_high()
+            ...     print(f"{size}x{size}: {(peak - baseline) // 2**20} MiB above baseline")
+            1024x1024: 4 MiB above baseline
+            512x512: 1 MiB above baseline
+    """
+
+    init()
+
+    device = runtime.get_device(device)
+
+    if not device.is_cuda:
+        raise ValueError("Memory pools are only supported on CUDA devices")
+
+    if not device.is_mempool_supported:
+        raise RuntimeError(f"Device {device} does not support memory pools")
+
+    if not runtime.core.wp_cuda_device_reset_mempool_used_mem_high(device.ordinal):
+        raise RuntimeError(f"Failed to reset memory pool high-water mark for device {device}")
 
 
 def is_peer_access_supported(target_device: DeviceLike, peer_device: DeviceLike) -> bool:

@@ -2956,6 +2956,32 @@ uint64_t wp_cuda_device_get_mempool_used_mem_high(int ordinal)
     return mem_high_water_mark;
 }
 
+int wp_cuda_device_reset_mempool_used_mem_high(int ordinal)
+{
+    if (ordinal < 0 || ordinal >= int(g_devices.size())) {
+        fprintf(stderr, "Invalid device ordinal %d\n", ordinal);
+        return 0;
+    }
+
+    if (!g_devices[ordinal].is_mempool_supported)
+        return 0;
+
+    cudaMemPool_t pool;
+    if (!check_cuda(cudaDeviceGetDefaultMemPool(&pool, ordinal))) {
+        fprintf(stderr, "Warp error: Failed to get memory pool on device %d\n", ordinal);
+        return 0;
+    }
+
+    // CUDA takes zero as the reset request and starts tracking from current usage.
+    uint64_t zero = 0;
+    if (!check_cuda(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrUsedMemHigh, &zero))) {
+        fprintf(stderr, "Warp error: Failed to reset memory pool high-water mark on device %d\n", ordinal);
+        return 0;
+    }
+
+    return 1;  // success
+}
+
 uint64_t wp_cuda_device_get_graph_mem_current(int ordinal)
 {
     if (ordinal < 0 || ordinal >= int(g_devices.size())) {

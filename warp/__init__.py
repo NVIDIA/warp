@@ -428,6 +428,7 @@ from warp._src.context import set_mempool_release_threshold as set_mempool_relea
 from warp._src.context import get_mempool_release_threshold as get_mempool_release_threshold
 from warp._src.context import get_mempool_used_mem_current as get_mempool_used_mem_current
 from warp._src.context import get_mempool_used_mem_high as get_mempool_used_mem_high
+from warp._src.context import reset_mempool_used_mem_high as reset_mempool_used_mem_high
 
 from warp._src.context import is_mempool_access_supported as is_mempool_access_supported
 from warp._src.context import is_mempool_access_enabled as is_mempool_access_enabled
