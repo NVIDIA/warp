@@ -11887,10 +11887,10 @@ def pack_arg(kernel, arg_type, arg_name, value, device, adjoint=False):
             except Exception as e:
                 raise ValueError(f"Failed to convert argument for param {arg_name} to {type_str(arg_type)}") from e
 
-    elif warp._src.types.is_native_type(arg_type):
-        return warp._src.types.native_value_to_ctype(value, arg_type)
-
     elif issubclass(arg_type, ctypes.Structure):
+        # Native types are always ctypes structures, so scalar arguments can skip this check.
+        if warp._src.types.is_native_type(arg_type):
+            return warp._src.types.native_value_to_ctype(value, arg_type)
         # ctypes Structure types (like texture1d_t, texture2d_t, texture3d_t)
         if isinstance(value, arg_type):
             # Already the correct ctypes structure, pass directly
