@@ -213,6 +213,12 @@ class Triangle(PrototypeElement):
 
     @staticmethod
     def instantiate_quadrature(order: int, family: QuadratureFamily | None):
+        if family is None and order > 8:
+            # The tabulated symmetric rules below stop at order 8, and reusing the
+            # order-8 rule for higher orders silently under-integrates. The Duffy
+            # product rule is exact for any order instead.
+            family = Polynomial.GAUSS_LEGENDRE
+
         if family is not None:
             # Duffy transformation from square to triangle
             # The Jacobian (1 - x) adds one degree along x only, so each axis gets its own 1D rule
