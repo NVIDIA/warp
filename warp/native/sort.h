@@ -8,7 +8,6 @@
 #include <stddef.h>
 
 void radix_sort_stream_release(void* context, void* stream);
-void radix_sort_end_capture(uint64_t capture_id);
 
 void radix_sort_pairs_host(int* keys, int* values, int n, int begin_bit = 0, int end_bit = 32);
 void radix_sort_pairs_host(uint32_t* keys, int* values, int n, int begin_bit = 0, int end_bit = 32);

@@ -37,17 +37,10 @@ struct TempBuffer {
 using TempMapPerStreamId = std::unordered_map<uint64_t, TempBuffer>;
 static TempMapPerStreamId g_temp_cache;
 
-// Temp buffers used in graphs are capture-specific.
-// - This ensures that each graph is fully independent.
-// - Only side-allocated buffers are tracked here. When graph allocations
-//   are possible, the buffers are ephemeral: allocated and released within
-//   the graph as needed, not cached or tracked.
-// - The buffers are owned by the graph and released when the graph is destroyed.
-//   The caches just track the latest entry to determine if a bigger buffer needs
-//   to be allocated.
-// - The inner maps are keyed by stream handle, not stream id: querying the id
-//   of a capturing stream is not permitted (cudaErrorStreamCaptureUnsupported),
-//   and these entries are capture-scoped, so handle reuse cannot outlive them.
+// Unregistered captures cache side-allocated scratch per capture and stream.
+// Warp cannot track the graph's lifetime, so these allocations remain after
+// graph destruction. The inner maps use stream handles because CUDA forbids
+// querying stream IDs during capture.
 using TempMapPerStream = std::unordered_map<CUstream, TempBuffer>;
 using TempMapPerCapture = std::unordered_map<uint64_t, TempMapPerStream>;
 static TempMapPerCapture g_temp_cache_per_capture;
@@ -59,27 +52,9 @@ template <int Size> struct SortPayload {
     uint8_t data[Size];
 };
 
-static void cached_side_alloc(
-    size_t size, bool async, CUstream stream, uint64_t capture_id, CaptureInfo* capture, TempBuffer& temp_ret
-)
+static void cached_side_alloc(size_t size, bool use_mempool, CUstream stream, uint64_t capture_id, TempBuffer& temp_ret)
 {
     std::lock_guard<std::mutex> lock(g_cache_mutex);
-
-    if (capture && !async) {
-        // A registered capture on a device without memory pools: the scratch cannot come from the capture's
-        // allocator, and one buffer cached for the stream would be shared by sorts that the graph may run
-        // concurrently. Every sort gets a buffer of its own, which the graph keeps until it is destroyed.
-        void* ptr = alloc_capture_backing(WP_CURRENT_CONTEXT, size, false, "(native:sort)");
-        if (!ptr)
-            return;
-        capture->tmp_allocs.push_back({ wp_cuda_context_get_current(), ptr, false });
-        temp_ret.mem = ptr;
-        temp_ret.size = size;
-        temp_ret.is_ephemeral = false;
-        return;
-    }
-
-    // An unregistered capture: one buffer per capture and stream, which nothing releases.
 
     TempBuffer& temp = g_temp_cache_per_capture[capture_id][stream];
     if (temp.mem && temp.size >= size) {
@@ -88,31 +63,16 @@ static void cached_side_alloc(
         return;
     }
 
-    void* ptr;
-    if (async && capture) {
-        // Use the same retained backing as other allocations in a conditional body.
-        // The cache borrows the pointer. Dropping the allocation reference leaves
-        // its lifetime with the parent graph, including when the cache grows.
-        ptr = wp_alloc_device_async(WP_CURRENT_CONTEXT, size, stream, "(native:sort)");
-        if (!ptr)
-            return;
-        wp_free_device_async(WP_CURRENT_CONTEXT, ptr);
-    } else {
-        // Preserve the existing fallback for non-pool devices and unregistered captures.
-        ptr = alloc_capture_backing(WP_CURRENT_CONTEXT, size, async, "(native:sort)");
-        if (!ptr)
-            return;
-        if (capture) {
-            capture->tmp_allocs.push_back({ wp_cuda_context_get_current(), ptr, async });
-        } else {
-            fprintf(
-                stderr,
-                "Warp sort warning: Allocating a temporary sort buffer during unregistered graph capture. "
-                "Register external captures using wp.ScopedCapture(..., external=True) or "
-                "wp.capture_begin(..., external=True) to avoid memory leaks.\n"
-            );
-        }
-    }
+    void* ptr = alloc_capture_backing(WP_CURRENT_CONTEXT, size, use_mempool, "(native:sort)");
+    if (!ptr)
+        return;
+
+    fprintf(
+        stderr,
+        "Warp sort warning: Allocating a temporary sort buffer during unregistered graph capture. "
+        "Register external captures using wp.ScopedCapture(..., external=True) or "
+        "wp.capture_begin(..., external=True) to avoid memory leaks.\n"
+    );
 
     temp.mem = ptr;
     temp.size = size;
@@ -135,21 +95,23 @@ static bool acquire_temp_buffer(size_t size, TempBuffer& temp_ret)
         // stream, including forked streams.
         CaptureInfo* capture = find_capture_info(capture_id);
 
-        // In a registered capture every sort allocates its own scratch through the capture's allocator and
-        // releases it after use. In a plain capture that is a pair of allocation nodes. In the body of a
-        // conditional node, which can hold none, the allocator returns backing storage that the graph keeps.
-        // Without memory pools the scratch is allocated beside the graph, once per sort, and kept by the graph.
-        // In all these cases two sorts never share scratch, so sorts recorded as concurrent branches of the
-        // graph, on the same stream or not, do not race.
-        bool use_graph_allocs = mempool_supported && capture;
-
-        if (use_graph_allocs) {
-            // Released after use: an allocation node pair, or backing storage left to the graph.
+        // Each sort in a registered capture needs its own scratch because graph branches
+        // can run concurrently even when recorded on the same stream.
+        if (capture && mempool_supported) {
+            // Conditional graph bodies use retained backing storage because they cannot contain allocation nodes.
             temp_ret.mem = wp_alloc_device_async(WP_CURRENT_CONTEXT, size, stream, "(native:sort)");
             temp_ret.size = temp_ret.mem ? size : 0;
             temp_ret.is_ephemeral = true;
+        } else if (capture) {
+            // Keep each side allocation alive until the graph is destroyed.
+            if (void* ptr = alloc_capture_backing(WP_CURRENT_CONTEXT, size, false, "(native:sort)")) {
+                capture->tmp_allocs.push_back({ wp_cuda_context_get_current(), ptr, false });
+                temp_ret.mem = ptr;
+                temp_ret.size = size;
+                temp_ret.is_ephemeral = false;
+            }
         } else {
-            cached_side_alloc(size, mempool_supported, stream, capture_id, capture, temp_ret);
+            cached_side_alloc(size, mempool_supported, stream, capture_id, temp_ret);
         }
         if (!temp_ret.mem && capture && capture->id != capture_id) {
             capture->conditional_alloc_failed = true;
@@ -230,12 +192,6 @@ void radix_sort_stream_release(void* context, void* stream)
     for (auto& kv : g_temp_cache_per_capture) {
         kv.second.erase(static_cast<CUstream>(stream));
     }
-}
-
-void radix_sort_end_capture(uint64_t capture_id)
-{
-    std::lock_guard<std::mutex> lock(g_cache_mutex);
-    g_temp_cache_per_capture.erase(capture_id);
 }
 
 template <typename KeyType, typename ValueType>

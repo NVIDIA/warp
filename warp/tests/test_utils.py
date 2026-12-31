@@ -824,6 +824,32 @@ def test_radix_sort_pairs_graph_capture_independent_graphs(test, device):
     _check_radix_sort_arrays(ka_np, va_np, ka, va)
 
 
+def test_radix_sort_pairs_foreign_capture(test, device):
+    """Verify sorts that grow and reuse scratch memory in a capture that Warp does not know about."""
+    rng = np.random.default_rng(123)
+    n_small, n_large = 2500, 100000
+
+    ks_np, vs_np, ks, vs = _make_radix_sort_arrays(rng, n_small, device)
+    kl_np, vl_np, kl, vl = _make_radix_sort_arrays(rng, n_large, device)
+
+    def captured_work():
+        wp.utils.radix_sort_pairs(ks, vs, n_small)
+        wp.utils.radix_sort_pairs(kl, vl, n_large)  # needs bigger scratch mid-capture
+        wp.utils.radix_sort_pairs(ks, vs, n_small)  # fits in the bigger scratch
+
+    driver_graph = _CudaDriverGraph(test, device.stream)
+    try:
+        driver_graph.capture(captured_work)
+        for _ in range(3):
+            _upload_radix_sort_arrays(ks_np, vs_np, ks, vs)
+            _upload_radix_sort_arrays(kl_np, vl_np, kl, vl)
+            driver_graph.launch()
+            _check_radix_sort_arrays(ks_np, vs_np, ks, vs)
+            _check_radix_sort_arrays(kl_np, vl_np, kl, vl)
+    finally:
+        driver_graph.destroy()
+
+
 def test_radix_sort_pairs_capture_while(test, device):
     """Verify sorts inside a conditional body graph, where graph allocations are not permitted."""
     if not wp.is_conditional_graph_supported():
@@ -2040,6 +2066,13 @@ add_function_test(
     "test_radix_sort_pairs_graph_capture_independent_graphs",
     test_radix_sort_pairs_graph_capture_independent_graphs,
     devices=get_selected_cuda_test_devices(),
+)
+add_function_test(
+    TestUtils,
+    "test_radix_sort_pairs_foreign_capture",
+    test_radix_sort_pairs_foreign_capture,
+    devices=get_selected_cuda_test_devices(),
+    check_output=False,  # Warp warns on stderr about the untracked scratch.
 )
 add_function_test(
     TestUtils,

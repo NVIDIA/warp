@@ -3837,9 +3837,6 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
         return false;
     }
 
-    // clean up any capture-specific radix sort buffers
-    radix_sort_end_capture(capture->id);
-
     // get capture info
     bool external = capture->external;
     const bool conditional_alloc_failed = capture->conditional_alloc_failed;
