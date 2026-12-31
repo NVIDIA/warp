@@ -5,7 +5,7 @@
 # deliberately supplied by the repository at build time instead of being tied to
 # the image lifecycle.
 
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f
 ARG MANYLINUX_IMAGE=quay.io/pypa/manylinux_2_28_x86_64@sha256:53390351aeb4688114b02c36a23b3e6ce1166ee9b7afc5df1a4f776354fc764c
 ARG PYTHON_VERSIONS="3.11.16 3.12.14 3.13.15 3.14.7 3.14.7t"
 
@@ -26,11 +26,11 @@ RUN uv --version \
 
 FROM python AS final
 
-ARG CUDA_VERSION=13.5.0
+ARG CUDA_VERSION=13.4.2
 ARG MANYLINUX_POLICY=manylinux_2_28
 ARG PYTHON_VERSIONS
 ARG TARGETARCH=x86_64
-ARG UV_VERSION=0.13.6
+ARG UV_VERSION=0.14.0
 
 COPY --from=cuda_toolkit / /opt/cuda/
 
