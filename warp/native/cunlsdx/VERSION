@@ -1,0 +1,3 @@
+cuNLSDx v0.2. These headers are developed here, in Warp (warp/native/cunlsdx), and are the
+reference copy until cuNLSDx moves into the cuNLS repository as cunlsdx/; from then on,
+tools/update_cunlsdx.py copies a cuNLS checkout's headers here.

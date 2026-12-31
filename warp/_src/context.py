@@ -4277,6 +4277,27 @@ class ModuleBuilder:
             [self.fatbins[key] for key in sorted(self.fatbins)],
         )
 
+    @staticmethod
+    def _dependency_order(functions, members):
+        """``functions`` ordered so that each comes after the functions of ``members`` it calls,
+        directly or as a callee's custom replay or gradient function."""
+        order = []
+        visited = set()
+
+        def visit(func):
+            if func in visited:
+                return
+            visited.add(func)
+            for callee in func.adj.called_user_functions:
+                for dependency in (callee, callee.custom_replay_func, callee.custom_grad_func):
+                    if dependency is not None and dependency in members:
+                        visit(dependency)
+            order.append(func)
+
+        for func in functions:
+            visit(func)
+        return order
+
     def _codegen_functions(self, functions, device, forward_only=False, reverse_only=False):
         """Helper to generate code for a list of functions.
 
@@ -4416,9 +4437,19 @@ class ModuleBuilder:
         # Pass 3: Forward functions that use wp.grad() (these call adjoints, so must come after pass 2)
         #         Note: Functions using wp.grad() don't have adjoints generated.
 
-        # Separate functions into those that use grad() and those that don't
-        grad_functions = [f for f in self.functions.keys() if f.adj.uses_grad_call]
-        non_grad_functions = [f for f in self.functions.keys() if not f.adj.uses_grad_call]
+        # Separate functions into those that use grad() and those that don't. A function that
+        # calls (directly, through callees, or as a callable argument) a function using grad()
+        # must also come after the adjoints, so it joins pass 3.
+        late = {f for f in self.functions.keys() if f.adj.uses_grad_call}
+        grew = bool(late)
+        while grew:
+            grew = False
+            for f in self.functions.keys():
+                if f not in late and any(callee in late for callee in f.adj.called_user_functions):
+                    late.add(f)
+                    grew = True
+        grad_functions = [f for f in self.functions.keys() if f in late]
+        non_grad_functions = [f for f in self.functions.keys() if f not in late]
 
         # Pass 1: Forward functions that don't use grad()
         source += self._codegen_functions(non_grad_functions, device, forward_only=True)
@@ -4439,9 +4470,16 @@ class ModuleBuilder:
         # This ensures custom grads are defined before any auto-adjoints that call them
         source += self._codegen_functions(custom_grad_functions + other_functions, device, reverse_only=True)
 
-        # Pass 3: Forward functions that use wp.grad()
-        # These must come after pass 2 because they call adjoint functions
-        source += self._codegen_functions(grad_functions, device, forward_only=True)
+        # Pass 3: Forward functions that use wp.grad(), and their callers
+        # These must come after pass 2 because they call adjoint functions. The callers (functions
+        # that do not use wp.grad() themselves) keep their own adjoints, emitted right after their
+        # forward, so a later wp.grad() of such a caller finds it (calls into wp.grad() users have
+        # no reverse part). Each function follows everything of pass 3 it calls, including its
+        # callees' custom replay and gradient functions, which the builder adds after their callers.
+        for func in self._dependency_order(grad_functions, late):
+            source += self._codegen_functions([func], device, forward_only=True)
+            if not func.adj.uses_grad_call:
+                source += self._codegen_functions([func], device, reverse_only=True)
 
         for kernel in self.kernels:
             source += warp._src.codegen.codegen_kernel(kernel, device=device, options=self.options)
