@@ -1406,9 +1406,10 @@ def test_element_dispatch_assembly(test, device):
     """Dispatched bilinear assembly matches generic assembly on meshes with an element per multiprocessor."""
 
     def check(form, space, domain, quadrature, **kwargs):
-        fields = {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)}
-        expected = fem.integrate(form, quadrature=quadrature, fields=fields, assembly="generic", **kwargs)
-        actual = fem.integrate(form, quadrature=quadrature, fields=fields, assembly="dispatch", **kwargs)
+        kwargs["fields"] = {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)}
+        kwargs["kernel_options"] = {"enable_backward": False}
+        expected = fem.integrate(form, quadrature=quadrature, assembly="generic", **kwargs)
+        actual = fem.integrate(form, quadrature=quadrature, assembly="dispatch", **kwargs)
         _assert_same_action(test, actual, expected)
 
     with wp.ScopedDevice(device):
@@ -1464,7 +1465,12 @@ def test_element_dispatch_pic_capture(test, device):
         quadrature = fem.PicQuadrature(domain, positions=positions)
         bsr_options = {"construction": "row_compress", "topology": "padded"}
         matrix = fem.integrate(
-            bilinear_form, fields=fields, quadrature=quadrature, assembly="dispatch", bsr_options=bsr_options
+            bilinear_form,
+            fields=fields,
+            quadrature=quadrature,
+            assembly="dispatch",
+            bsr_options=bsr_options,
+            kernel_options={"enable_backward": False},
         )
         expected = _dense(matrix)
         test.assertGreater(np.max(np.abs(expected)), 0.0)
@@ -1478,6 +1484,7 @@ def test_element_dispatch_pic_capture(test, device):
                 assembly="dispatch",
                 output=matrix,
                 bsr_options={**bsr_options, "capacity": "reuse"},
+                kernel_options={"enable_backward": False},
             )
         wp.capture_launch(capture.graph)
 
@@ -1529,10 +1536,13 @@ def test_element_dispatch_side_assembly(test, device):
                     (fem.BoundarySides(geo), side_dispatch_boundary_form),
                     (fem.Sides(geo), side_dispatch_interior_form if discontinuous else side_dispatch_boundary_form),
                 ):
-                    fields = {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)}
-                    quadrature = fem.RegularQuadrature(domain, order=2 * degree)
-                    expected = fem.integrate(form, fields=fields, quadrature=quadrature, assembly="generic")
-                    actual = fem.integrate(form, fields=fields, quadrature=quadrature, assembly="dispatch")
+                    kwargs = {
+                        "fields": {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)},
+                        "quadrature": fem.RegularQuadrature(domain, order=2 * degree),
+                        "kernel_options": {"enable_backward": False},
+                    }
+                    expected = fem.integrate(form, assembly="generic", **kwargs)
+                    actual = fem.integrate(form, assembly="dispatch", **kwargs)
                     _assert_same_action(test, actual, expected, tol=1.0e-4)
 
 
@@ -1564,16 +1574,17 @@ def test_linear_dispatch_assembly(test, device):
     """Dispatched linear-form assembly matches generic assembly."""
 
     def check(form, space, domain, quadrature, **kwargs):
-        v = fem.make_test(space, domain=domain)
-        ref = fem.integrate(form, quadrature=quadrature, fields={"v": v}, assembly="generic", **kwargs).numpy()
+        kwargs["fields"] = {"v": fem.make_test(space, domain=domain)}
+        kwargs["kernel_options"] = {"enable_backward": False}
+        ref = fem.integrate(form, quadrature=quadrature, assembly="generic", **kwargs).numpy()
         scale = np.max(np.abs(ref))
         test.assertGreater(scale, 0.0)
 
-        res = fem.integrate(form, quadrature=quadrature, fields={"v": v}, assembly="dispatch", **kwargs)
+        res = fem.integrate(form, quadrature=quadrature, assembly="dispatch", **kwargs)
         np.testing.assert_allclose(res.numpy(), ref, rtol=0.0, atol=1.0e-5 * scale)
 
         # adding to an existing output
-        fem.integrate(form, quadrature=quadrature, fields={"v": v}, assembly="dispatch", output=res, add=True, **kwargs)
+        fem.integrate(form, quadrature=quadrature, assembly="dispatch", output=res, add=True, **kwargs)
         np.testing.assert_allclose(res.numpy(), 2.0 * ref, rtol=0.0, atol=2.0e-5 * scale)
 
     with wp.ScopedDevice(device):

@@ -21,6 +21,9 @@ from warp.sparse import bsr_zeros
 from warp.tests.fem.utils import grad_field
 from warp.tests.unittest_utils import *
 
+# Tests in this file do not compute gradients
+wp.set_module_options({"enable_backward": False})
+
 
 def _gen_trimesh(Nx, Ny):
     x = np.linspace(0.0, 1.0, Nx + 1)
@@ -899,7 +902,7 @@ def test_traced_cells_field_lookup_is_correct(test, device):
         )
 
 
-@fem.integrand(kernel_options={"enable_backward": False})
+@fem.integrand
 def _check_default_at_node(s: fem.Sample, domain: fem.Domain, U: fem.Field, positions: wp.array[wp.vec2]):
     for k in range(fem.node_count(U, s)):
         node_sample = fem.at_node(U, s, k)

@@ -13,6 +13,9 @@ from warp.fem.utils import grid_to_tris
 from warp.tests.fem.utils import bilinear_form
 from warp.tests.unittest_utils import add_function_test, get_selected_cuda_test_devices, get_test_devices
 
+# Tests in this file do not compute gradients, and adjoints of high-degree forms are slow to compile
+wp.set_module_options({"enable_backward": False})
+
 
 @fem.integrand
 def _cross_trace_form(s: fem.Sample, u: fem.Field, v: fem.Field):
@@ -57,7 +60,7 @@ def _test_where_node_stays(s: fem.Sample, v: fem.Field):
     return wp.where(fem.at_node(v, s).element_index == s.element_index, v(s), 0.0)
 
 
-@fem.integrand(kernel_options={"enable_backward": False})
+@fem.integrand
 def _count_moved_samples(s: fem.Sample, v: fem.Field, moved: wp.array[int]):
     if fem.at_node(v, s).element_index != s.element_index:
         wp.atomic_add(moved, 0, 1)
@@ -140,7 +143,7 @@ def _periodic_offset(offset: wp.vec3, period: wp.vec3):
     return wrapped
 
 
-@fem.integrand(kernel_options={"enable_backward": False})
+@fem.integrand
 def _check_master_samples(
     s: fem.Sample,
     domain: fem.Domain,
@@ -183,7 +186,9 @@ def _dense(matrix):
     return dense
 
 
-def _mass_matrix(space, domain, device, form=bilinear_form, assembly="generic", bsr_options=None):
+def _mass_matrix(
+    space, domain, device, form=bilinear_form, assembly="generic", bsr_options=None, enable_backward=False
+):
     test = fem.make_test(space, domain=domain)
     trial = fem.make_trial(space, domain=domain)
     return fem.integrate(
@@ -193,6 +198,7 @@ def _mass_matrix(space, domain, device, form=bilinear_form, assembly="generic", 
         assembly=assembly,
         bsr_options=bsr_options,
         device=device,
+        kernel_options={"enable_backward": enable_backward},
     )
 
 
@@ -1022,11 +1028,14 @@ def test_user_prolongation(test, device):
                 np.testing.assert_allclose(basis.node_positions().numpy(), raw_positions[anchor_nodes])
                 np.testing.assert_allclose(_dense(basis.prolongation_matrix()), expected)
                 space = fem.make_collocated_function_space(basis)
+                # Also check that the adjoints of constrained shape functions compile
                 np.testing.assert_allclose(
-                    _dense(_mass_matrix(space, cells, device)), expected.T @ raw_mass @ expected, atol=1.0e-6
+                    _dense(_mass_matrix(space, cells, device, enable_backward=True)),
+                    expected.T @ raw_mass @ expected,
+                    atol=1.0e-6,
                 )
                 np.testing.assert_allclose(
-                    _dense(_mass_matrix(space, cells, device, _diffusion_form)),
+                    _dense(_mass_matrix(space, cells, device, _diffusion_form, enable_backward=True)),
                     expected.T @ raw_diffusion @ expected,
                     atol=1.0e-5,
                 )
