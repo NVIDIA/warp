@@ -987,6 +987,30 @@ def test_lipschitz_octree_brackets_surface(test, device):
     test.assertEqual(len(missing), 0, f"{len(missing)} surface cells were not bracketed by the octree")
 
 
+def test_sparse_mc_rejects_graph_capture(test, device):
+    """Verify that sparse extraction rejects graph capture and allows replay."""
+    cells = wp.zeros(1, dtype=wp.vec3i, device=device)
+    corner_values = wp.array([-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], dtype=wp.float32, device=device)
+
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        with test.assertRaisesRegex(RuntimeError, r"sparse_marching_cubes\(\) is not supported during graph capture"):
+            wp.geometry.sparse_marching_cubes(
+                sphere_evaluate, 5, 5, 5, lower=(-1.0, -1.0, -1.0), upper=(1.0, 1.0, 1.0), device=device
+            )
+        with test.assertRaisesRegex(RuntimeError, r"lipschitz_octree\(\) is not supported during graph capture"):
+            wp.geometry.lipschitz_octree(
+                sphere_evaluate, origin=(-1.0, -1.0, -1.0), root_width=2.0, max_depth=2, device=device
+            )
+        with test.assertRaisesRegex(
+            RuntimeError, r"sparse_marching_cubes_from_cells\(\) is not supported during graph capture"
+        ):
+            wp.geometry.sparse_marching_cubes_from_cells(cells, corner_values, device=device)
+        corner_values.fill_(2.0)
+
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(corner_values.numpy(), 2.0)
+
+
 def test_sparse_mc_invalid_arguments(test, device):
     """Check that argument validation raises informative errors."""
     with test.assertRaises(ValueError):
@@ -1111,6 +1135,12 @@ add_function_test(
     TestSparseMarchingCubes,
     "test_lipschitz_octree_brackets_surface",
     test_lipschitz_octree_brackets_surface,
+    devices=devices,
+)
+add_function_test(
+    TestSparseMarchingCubes,
+    "test_sparse_mc_rejects_graph_capture",
+    test_sparse_mc_rejects_graph_capture,
     devices=devices,
 )
 add_function_test(

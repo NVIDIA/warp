@@ -160,6 +160,23 @@ def test_marching_cubes_functional(test, device):
     test.assertTrue(np.max(error) < 1.0)
 
 
+def test_marching_cubes_rejects_graph_capture(test, device):
+    """Verify that marching cubes extraction rejects graph capture and allows replay."""
+    values = np.ones((2, 2, 2), dtype=np.float32)
+    values[0] = -1.0
+    field = wp.array(values, device=device)
+
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        with test.assertRaisesRegex(
+            RuntimeError, r"IsoSurfaceMarchingCubes\.extract\(\) is not supported during graph capture"
+        ):
+            wp.geometry.IsoSurfaceMarchingCubes.extract(field)
+        field.fill_(2.0)
+
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(field.numpy(), 2.0)
+
+
 def test_marching_cubes_nonuniform(test, device):
     """Test the logic for when the dimensions of the grid are not uniform."""
 
@@ -587,6 +604,12 @@ class TestMarchingCubes(unittest.TestCase):
 
 add_function_test(TestMarchingCubes, "test_marching_cubes", test_marching_cubes, devices=devices)
 add_function_test(TestMarchingCubes, "test_marching_cubes_functional", test_marching_cubes_functional, devices=devices)
+add_function_test(
+    TestMarchingCubes,
+    "test_marching_cubes_rejects_graph_capture",
+    test_marching_cubes_rejects_graph_capture,
+    devices=devices,
+)
 add_function_test(TestMarchingCubes, "test_marching_cubes_nonuniform", test_marching_cubes_nonuniform, devices=devices)
 add_function_test(
     TestMarchingCubes, "test_marching_cubes_empty_output", test_marching_cubes_empty_output, devices=devices

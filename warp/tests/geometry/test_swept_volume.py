@@ -437,6 +437,27 @@ def test_domain_inside_the_solid_keeps_its_sign(test, device):
     np.testing.assert_allclose(f[4, 4, 4], -radius, atol=0.1)
 
 
+def test_swept_volume_rejects_graph_capture(test, device):
+    """Verify that swept-volume queries reject graph capture and allow replay."""
+    mesh = _sphere_mesh(device, subdivisions=0)
+    tr = _translation_transforms([[[0.0, 0.0, 0.0]]])
+    result = wp.zeros(1, dtype=wp.int32, device=device)
+
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        with test.assertRaisesRegex(RuntimeError, r"swept_volume_bounds\(\) is not supported during graph capture"):
+            geo.swept_volume_bounds([mesh], tr)
+        with test.assertRaisesRegex(RuntimeError, r"swept_volume_field\(\) is not supported during graph capture"):
+            geo.swept_volume_field(
+                [mesh], tr, resolution=(4, 4, 4), lower=(-1.0, -1.0, -1.0), upper=(1.0, 1.0, 1.0), device=device
+            )
+        with test.assertRaisesRegex(RuntimeError, r"swept_volume_mesh\(\) is not supported during graph capture"):
+            geo.swept_volume_mesh([mesh], tr, voxel_size=0.25)
+        result.fill_(1)
+
+    wp.capture_launch(capture.graph)
+    test.assertEqual(result.numpy()[0], 1)
+
+
 def test_invalid_arguments(test, device):
     """Check that malformed arguments raise ``ValueError``."""
     mesh = _sphere_mesh(device, radius=0.5)
@@ -538,6 +559,9 @@ add_function_test(
     "test_domain_inside_the_solid_keeps_its_sign",
     test_domain_inside_the_solid_keeps_its_sign,
     devices=devices,
+)
+add_function_test(
+    TestSweptVolume, "test_swept_volume_rejects_graph_capture", test_swept_volume_rejects_graph_capture, devices=devices
 )
 add_function_test(TestSweptVolume, "test_invalid_arguments", test_invalid_arguments, devices=devices)
 

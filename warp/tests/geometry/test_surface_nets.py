@@ -218,6 +218,21 @@ def test_surface_nets_functional(test, device):
         wp.geometry.IsoSurfaceNets(nx=node_dim, ny=node_dim, nz=node_dim, topology="quads")
 
 
+def test_surface_nets_rejects_graph_capture(test, device):
+    """Verify that surface nets extraction rejects graph capture and allows replay."""
+    values = np.ones((3, 3, 3), dtype=np.float32)
+    values[1, 1, 1] = -1.0
+    field = wp.array(values, device=device)
+
+    with wp.ScopedCapture(device=device, force_module_load=False) as capture:
+        with test.assertRaisesRegex(RuntimeError, r"IsoSurfaceNets\.extract\(\) is not supported during graph capture"):
+            wp.geometry.IsoSurfaceNets.extract(field)
+        field.fill_(2.0)
+
+    wp.capture_launch(capture.graph)
+    np.testing.assert_array_equal(field.numpy(), 2.0)
+
+
 def test_surface_nets_topology(test, device):
     """Check that the topology parameter selects the face type written to the same indices array."""
     node_dim = 32
@@ -819,6 +834,12 @@ class TestSurfaceNets(unittest.TestCase):
 
 add_function_test(TestSurfaceNets, "test_surface_nets", test_surface_nets, devices=devices)
 add_function_test(TestSurfaceNets, "test_surface_nets_functional", test_surface_nets_functional, devices=devices)
+add_function_test(
+    TestSurfaceNets,
+    "test_surface_nets_rejects_graph_capture",
+    test_surface_nets_rejects_graph_capture,
+    devices=devices,
+)
 add_function_test(TestSurfaceNets, "test_surface_nets_topology", test_surface_nets_topology, devices=devices)
 add_function_test(
     TestSurfaceNets, "test_surface_nets_closed_manifold", test_surface_nets_closed_manifold, devices=devices
