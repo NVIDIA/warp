@@ -313,6 +313,14 @@ def test_conjugate_solver_restart_validation(test, device):
         test.assertEqual(niter, 1)
         test.assertLessEqual(err, atol)
 
+    for value in (True, 1.5):
+        with test.assertRaises(TypeError):
+            gmres(A, b, x, run=False, restart=value)
+
+    for value in (0, -1):
+        with test.assertRaises(ValueError):
+            gmres(A, b, x, run=False, restart=value)
+
 
 def test_conjugate_solver_restart_conditional_graph(test, device):
     if not wp.is_conditional_graph_supported():

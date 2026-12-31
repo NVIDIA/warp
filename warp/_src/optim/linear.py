@@ -2413,7 +2413,14 @@ class GMRES(LinearSolverState):
         use_cuda_graph: bool | None = _DEPRECATED_NONE,
     ):
         use_graph = _resolve_use_graph(type(self).__name__, use_graph, use_cuda_graph)
-
+        if isinstance(restart, bool):
+            raise TypeError("restart must be an integer")
+        try:
+            restart = operator.index(restart)
+        except TypeError as error:
+            raise TypeError("restart must be an integer") from error
+        if restart < 1:
+            raise ValueError("restart must be positive")
         self._restart = restart
         self._is_left_preconditioner = is_left_preconditioner
         super().__init__(
