@@ -282,7 +282,8 @@ def fa_struct_array_kernel(args: wp.array[FabricArrayStruct]):
     arg.indexed_values[i] = arg.indexed_values[i] + 2.0
 
 
-@wp.kernel(enable_backward=False)
+# Launched with its own block_dim, which would otherwise rebuild every kernel in this file for that block_dim.
+@wp.kernel(enable_backward=False, module="unique")
 def fa_struct_tile_sort_kernel(
     input: wp.array[FabricArrayTilePayload],
     sort_keys: wp.array[int],
@@ -454,7 +455,6 @@ def test_fabricarray_struct_tile_sort(test, device):
         dim=8,
         inputs=[sorted_payloads],
         outputs=[values_out, indexed_values_out, tags_out],
-        block_dim=32,
         device=device,
     )
 
