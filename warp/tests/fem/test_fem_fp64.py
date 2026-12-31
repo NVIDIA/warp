@@ -18,6 +18,9 @@ import warp.fem as fem
 from warp.sparse import bsr_mv
 from warp.tests.unittest_utils import add_function_test, get_test_devices
 
+# Tests in this file do not compute gradients
+wp.set_module_options({"enable_backward": False})
+
 vec2d = wp.vec2d
 vec3d = wp.vec3d
 

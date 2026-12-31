@@ -124,7 +124,7 @@ class SpaceTopology:
     def element_node_indices(self, out: wp.array | None = None) -> wp.array:
         """Return a temporary array containing the global index for each node of each element."""
 
-        @cache.dynamic_kernel(suffix=self.name)
+        @cache.dynamic_kernel(suffix=self.name, kernel_options={"enable_backward": False})
         def fill_element_node_indices(
             geo_cell_arg: self.geometry.CellArg,
             topo_arg: self.TopologyArg,
@@ -163,6 +163,8 @@ class SpaceTopology:
                 element_node_indices,
             ],
             device=element_node_indices.device,
+            # Integer output carries no gradients, so a tape has nothing to replay
+            record_tape=False,
         )
 
         return element_node_indices

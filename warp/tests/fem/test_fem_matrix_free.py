@@ -53,10 +53,15 @@ def _random_vector(rng, node_count, node_dof_count, scalar, device):
 
 def _check_against_assembled(test_case, form, test, trial, quadrature, device, tol):
     rng = np.random.default_rng(123)
-    fields = {"u": trial, form.argspec.args[2]: test}
+    kwargs = {
+        "fields": {"u": trial, form.argspec.args[2]: test},
+        "quadrature": quadrature,
+        "device": device,
+        "kernel_options": {"enable_backward": False},
+    }
 
-    A = fem.integrate(form, quadrature=quadrature, fields=fields, assembly="dispatch", device=device)
-    op = fem.integrate(form, quadrature=quadrature, fields=fields, assembly="matrix_free", device=device)
+    A = fem.integrate(form, assembly="dispatch", **kwargs)
+    op = fem.integrate(form, assembly="matrix_free", **kwargs)
 
     test_case.assertIsInstance(op, LinearOperator)
     test_case.assertEqual(op.shape, A.shape)
@@ -82,6 +87,8 @@ def _check_against_assembled(test_case, form, test, trial, quadrature, device, t
     expected_np = expected.numpy()
     scale = np.max(np.abs(expected_np))
     np.testing.assert_allclose(y.numpy() / scale, expected_np / scale, atol=tol, rtol=0.0)
+
+    return op
 
 
 def test_matrix_free_matvec(test, device):
@@ -173,8 +180,12 @@ def test_matrix_free_cg(test, device):
         space = fem.make_polynomial_space(geo, degree=2, dtype=wp.float64)
         fields = {"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)}
 
-        A = fem.integrate(_mass_diffusion_form, fields=fields, assembly="dispatch")
-        op = fem.integrate(_mass_diffusion_form, fields=fields, assembly="matrix_free")
+        A = fem.integrate(
+            _mass_diffusion_form, fields=fields, assembly="dispatch", kernel_options={"enable_backward": False}
+        )
+        op = fem.integrate(
+            _mass_diffusion_form, fields=fields, assembly="matrix_free", kernel_options={"enable_backward": False}
+        )
 
         b = wp.array(np.random.default_rng(1).standard_normal(A.shape[0]), dtype=wp.float64)
         x_ref = wp.zeros_like(b)
@@ -194,7 +205,9 @@ def test_matrix_free_matvec_args(test, device):
         geo = fem.Grid2D(res=wp.vec2i(3))
         space = fem.make_polynomial_space(geo, degree=2, dtype=wp.vec2)
         fields = {"u": fem.make_trial(space), "v": fem.make_test(space)}
-        op = fem.integrate(_elasticity_form, fields=fields, assembly="matrix_free")
+        op = fem.integrate(
+            _elasticity_form, fields=fields, assembly="matrix_free", kernel_options={"enable_backward": False}
+        )
         node_count = space.node_count()
 
         rng = np.random.default_rng(2)
@@ -235,7 +248,7 @@ def test_matrix_free_errors(test, device):
         with test.assertRaisesRegex(ValueError, "node operators"):
             fem.integrate(_node_form, fields={"u": u, "v": v}, assembly="matrix_free")
 
-        A = fem.integrate(_mass_diffusion_form, fields={"u": u, "v": v})
+        A = fem.integrate(_mass_diffusion_form, fields={"u": u, "v": v}, kernel_options={"enable_backward": False})
         with test.assertRaisesRegex(ValueError, "output"):
             fem.integrate(_mass_diffusion_form, fields={"u": u, "v": v}, assembly="matrix_free", output=A)
 
@@ -250,14 +263,8 @@ def test_matrix_free_tensor_node(test, device):
             quadrature = fem.RegularQuadrature(domain, order=2 * degree)
             trial = fem.make_trial(space, domain=domain)
             test_field = fem.make_test(space, domain=domain)
-            op = fem.integrate(
-                _mass_diffusion_form,
-                fields={"u": trial, "v": test_field},
-                quadrature=quadrature,
-                assembly="matrix_free",
-            )
+            op = _check_against_assembled(test, _mass_diffusion_form, test_field, trial, quadrature, device, 1.0e-5)
             test.assertEqual(op._matrix_free_node, "tensor_product")
-            _check_against_assembled(test, _mass_diffusion_form, test_field, trial, quadrature, device, 1.0e-5)
 
             # Repeated calls with different inputs must not reuse stale per-element sums
             rng = np.random.default_rng(degree)
@@ -271,6 +278,7 @@ def test_matrix_free_tensor_node(test, device):
                 fields={"u": trial, "v": test_field},
                 quadrature=quadrature,
                 assembly="dispatch",
+                kernel_options={"enable_backward": False},
             )
             expected = (assembled @ x).numpy()
             scale = max(np.abs(expected).max(), 1.0e-30)
@@ -287,6 +295,7 @@ def test_matrix_free_tensor_node(test, device):
                     fields={"u": fem.make_trial(space, domain=domain), "v": fem.make_test(space, domain=domain)},
                     quadrature=quadrature,
                     assembly="matrix_free",
+                    kernel_options={"enable_backward": False},
                 )
             wp.capture_launch(capture.graph)
             test.assertEqual(captured._matrix_free_node, "tensor_product")
@@ -298,20 +307,15 @@ def test_matrix_free_tensor_node(test, device):
         quadrature2 = fem.RegularQuadrature(domain2, order=4)
         trial2 = fem.make_trial(space2, domain=domain2)
         test2 = fem.make_test(space2, domain=domain2)
-        sop = fem.integrate(
-            _mass_diffusion_form,
-            fields={"u": trial2, "v": test2},
-            quadrature=quadrature2,
-            assembly="matrix_free",
-        )
+        sop = _check_against_assembled(test, _mass_diffusion_form, test2, trial2, quadrature2, device, 1.0e-5)
         test.assertEqual(sop._matrix_free_node, "tensor_product")
-        _check_against_assembled(test, _mass_diffusion_form, test2, trial2, quadrature2, device, 1.0e-5)
 
         vspace = fem.make_polynomial_space(geo2, degree=2, dtype=wp.vec2)
         vop = fem.integrate(
             _elasticity_form,
             fields={"u": fem.make_trial(vspace), "v": fem.make_test(vspace)},
             assembly="matrix_free",
+            kernel_options={"enable_backward": False},
         )
         test.assertEqual(vop._matrix_free_node, "generic")
 
@@ -325,14 +329,10 @@ def test_matrix_free_tensor_node(test, device):
         hex_quadrature = fem.RegularQuadrature(hex_domain, order=4)
         hex_trial = fem.make_trial(hex_space, domain=hex_domain)
         hex_test = fem.make_test(hex_space, domain=hex_domain)
-        hex_op = fem.integrate(
-            _mass_diffusion_form,
-            fields={"u": hex_trial, "v": hex_test},
-            quadrature=hex_quadrature,
-            assembly="matrix_free",
+        hex_op = _check_against_assembled(
+            test, _mass_diffusion_form, hex_test, hex_trial, hex_quadrature, device, 1.0e-5
         )
         test.assertEqual(hex_op._matrix_free_node, "tensor_product")
-        _check_against_assembled(test, _mass_diffusion_form, hex_test, hex_trial, hex_quadrature, device, 1.0e-5)
 
         # Cap the 1D size so the unrolled kernel stays bounded; larger rules use the generic pass
         capped_space = fem.make_polynomial_space(geo, degree=2)
@@ -346,6 +346,7 @@ def test_matrix_free_tensor_node(test, device):
             },
             quadrature=capped_quadrature,
             assembly="matrix_free",
+            kernel_options={"enable_backward": False},
         )
         test.assertEqual(capped._matrix_free_node, "generic")
 
@@ -356,14 +357,8 @@ def test_matrix_free_tensor_node(test, device):
         quadrature64 = fem.RegularQuadrature(domain64, order=4)
         trial64 = fem.make_trial(space64, domain=domain64)
         test64 = fem.make_test(space64, domain=domain64)
-        op64 = fem.integrate(
-            _mass_diffusion_form,
-            fields={"u": trial64, "v": test64},
-            quadrature=quadrature64,
-            assembly="matrix_free",
-        )
+        op64 = _check_against_assembled(test, _mass_diffusion_form, test64, trial64, quadrature64, device, 1.0e-10)
         test.assertEqual(op64._matrix_free_node, "tensor_product")
-        _check_against_assembled(test, _mass_diffusion_form, test64, trial64, quadrature64, device, 1.0e-10)
 
 
 def test_tensor_product_apis(test, device):
@@ -405,6 +400,7 @@ def test_tensor_product_apis(test, device):
                 "v": fem.make_test(space, domain=legacy_domain),
             },
             assembly="matrix_free",
+            kernel_options={"enable_backward": False},
         )
         test.assertEqual(legacy_op._matrix_free_node, "generic")
 
