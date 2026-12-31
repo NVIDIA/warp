@@ -68,8 +68,12 @@ def _get_xla_data_type_to_constructor():
 
 
 def _jnp_dtype_for_xla(xla_dtype):
+    """Return the ``jax.numpy`` dtype for an ``XLA_FFI_DataType`` value, or raise ``ValueError``."""
+    constructors = _get_xla_data_type_to_constructor()
+    if xla_dtype not in constructors:
+        raise ValueError(f"Unsupported XLA FFI data type: {xla_dtype}")
     jnp = _get_jnp()
-    return jnp.dtype(_get_xla_data_type_to_constructor()[xla_dtype])
+    return jnp.dtype(constructors[xla_dtype])
 
 
 #######################################################################
@@ -543,14 +547,14 @@ def decode_bytespan(span: XLA_FFI_ByteSpan):
 
 
 def decode_scalar(scalar: XLA_FFI_Scalar):
-    # TODO validate if dtype supported
+    """Decode an ``XLA_FFI_Scalar`` into a 0-D NumPy array."""
     dtype = _jnp_dtype_for_xla(scalar.dtype)
     bytes = ctypes.string_at(scalar.value, dtype.itemsize)
     return np.frombuffer(bytes, dtype=dtype).reshape(())
 
 
 def decode_array(array: XLA_FFI_Array):
-    # TODO validate if dtype supported
+    """Decode an ``XLA_FFI_Array`` into a 1-D NumPy array."""
     dtype = _jnp_dtype_for_xla(array.dtype)
     bytes = ctypes.string_at(array.data, dtype.itemsize * array.size)
     return np.frombuffer(bytes, dtype=dtype)
