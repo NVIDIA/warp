@@ -10,6 +10,7 @@ unittest-parallel command-line script main module
 
 import argparse
 import concurrent.futures  # NVIDIA Modification
+import gc  # NVIDIA Modification
 import multiprocessing
 import os
 import sys
@@ -643,6 +644,12 @@ class ParallelTestManager:
         else:
             resultclass = ParallelTextTestResult
 
+        # NVIDIA Modification: the result classes collect garbage after each test. Freeze the objects that already
+        # exist, mostly from imported test modules, so that those collections only scan what the tests create.
+        gc.unfreeze()
+        gc.collect()
+        gc.freeze()
+
         # Run unit tests
         with _coverage(self.args, self.temp_dir):
             runner = unittest.TextTestRunner(
@@ -701,8 +708,6 @@ class ParallelTextTestResult(unittest.TextTestResult):
         super().stopTest(test)
         # Force garbage collection of CPU-side allocations to reduce peak
         # host RSS in parallel test runs.
-        import gc  # noqa: PLC0415
-
         gc.collect()
 
     def _add_helper(self, test, dots_message, show_all_message):
