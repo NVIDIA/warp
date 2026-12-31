@@ -38,24 +38,38 @@ Build docs (~1 min) with `uv run --extra docs build_docs.py 2>&1 | tee /tmp/buil
 
 ## Tests
 
-- Keep `warp/tests/**` for core Warp Python library unit tests. Do not add
-  meta-tests there for docs config, CI/release scripts, packaging, or test
-  harness machinery; verify those workflows directly instead.
-
 Always use `unittest`, not pytest.
+
+### Running tests
 
 - Run all tests (~10-20 min): `uv run --extra dev -m warp.tests -s autodetect`
 - Run all tests in a specific file: `uv run warp/tests/test_modules_lite.py`
 - Prefer running multiple test classes in parallel over running test files one at a time in a loop: `uv run --extra dev -m warp.tests -s autodetect -k TestArray -k TestCodeGen -k TestFunc`
+
+### Writing tests
+
+- Keep `warp/tests/**` for core Warp Python library unit tests. Do not add
+  meta-tests there for docs config, CI/release scripts, packaging, or test
+  harness machinery; verify those workflows directly instead.
 - Always add new test modules to `default_suite` in `warp/tests/unittest_suites.py`.
 - Use standard `unittest.TestCase` methods when tests target a fixed device (e.g., CPU-only). Use `add_function_test()` only when tests need to run across multiple devices via `get_test_devices()`.
 - Test through public APIs, real launches, or subprocesses. Don't mock or patch Warp internals unless the condition can't be produced on a test machine.
 - Keep tests small and in the style of existing files: a module-level kernel, a launch, and an assertion. Cover each changed branch once.
 - Don't reference NVIDIA/warp issues (`GH-123` or issue URLs) in test names or comments; describe the behavior in the test's docstring instead. A full URL to an issue in another repository is fine.
+- Use `np.testing.assert_allclose()` instead of `np.allclose()` for detailed error messages on failure.
+
+### Kernel compilation time
+
+- Finish a shared module before its first launch: declare generic kernel overloads with `wp.overload()` next to the kernel, and use `module="unique"` for kernels defined inside a test. Anything added later rebuilds the whole module.
+- Launch at a `block_dim` the file already uses unless the test depends on another one, and put kernels that need another one in their own module. Each `block_dim` builds the whole module again.
+
+### Parallel runs and synchronization
+
 - Avoid timing-based assertions (e.g., asserting speedup ratios)—they are flaky in parallel CI environments with variable CPU load.
 - Never call `wp.clear_kernel_cache()` or `wp.clear_lto_cache()` in test files—not in `__main__` blocks, test methods, or module scope. Cache clearing is not multi-process-safe; concurrent clears cause LLVM crashes. The test suite runner and `build_lib.py` already handle this.
-- Use `np.testing.assert_allclose()` instead of `np.allclose()` for detailed error messages on failure.
-- Explicit synchronization is rarely needed for correct behavior—most operations (e.g., `.numpy()`) implicitly synchronize. A test registered with `add_function_test()` needs no trailing sync because the harness synchronizes all devices before checking output; with `check_output=False`, end the test with `wp.synchronize_device(device)` unless it already syncs. Prefer `wp.synchronize_device(device)` over `wp.synchronize()` (the latter syncs all devices).
+- Explicit synchronization is rarely needed for correct behavior—most operations (e.g., `.numpy()`) implicitly synchronize.
+- A test registered with `add_function_test()` needs no trailing sync because the harness synchronizes all devices before checking output; with `check_output=False`, end the test with `wp.synchronize_device(device)` unless it already syncs.
+- Prefer `wp.synchronize_device(device)` over `wp.synchronize()` (the latter syncs all devices).
 
 ## ASV Benchmarking
 
