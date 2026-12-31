@@ -4197,6 +4197,59 @@ def test_dynamic_array_slice(test, device):
             np.testing.assert_array_equal(output.numpy(), expected)
 
 
+@wp.kernel
+def array_slice_bounds_kernel(arr: wp.array[int], start: int, stop: int, step: int, out: wp.array[int]):
+    view = arr[start:stop:step]
+    out[0] = view.shape[0]
+    for i in range(wp.min(view.shape[0], out.shape[0] - 1)):
+        out[i + 1] = view[i]
+
+
+@wp.kernel
+def array_slice_start_bound_kernel(arr: wp.array[int], start: int, step: int, out: wp.array[int]):
+    view = arr[start::step]
+    out[0] = view.shape[0]
+    for i in range(wp.min(view.shape[0], out.shape[0] - 1)):
+        out[i + 1] = view[i]
+
+
+@wp.kernel
+def array_slice_stop_bound_kernel(arr: wp.array[int], stop: int, step: int, out: wp.array[int]):
+    view = arr[:stop:step]
+    out[0] = view.shape[0]
+    for i in range(wp.min(view.shape[0], out.shape[0] - 1)):
+        out[i + 1] = view[i]
+
+
+def test_array_slice_out_of_range_bounds(test, device):
+    padded = np.full(15, -1, dtype=np.int32)
+    padded[5:10] = np.arange(10, 15, dtype=np.int32)
+    values = padded[5:10]
+    arr = wp.array(padded, dtype=int, device=device)[5:10]
+
+    cases = (
+        (array_slice_bounds_kernel, (5, 0, -1), slice(5, 0, -1)),
+        (array_slice_bounds_kernel, (9, -9, -1), slice(9, -9, -1)),
+        (array_slice_bounds_kernel, (2, -9, -1), slice(2, -9, -1)),
+        (array_slice_bounds_kernel, (7, 1, -2), slice(7, 1, -2)),
+        (array_slice_bounds_kernel, (-9, 3, 1), slice(-9, 3, 1)),
+        (array_slice_bounds_kernel, (3, 9, 1), slice(3, 9, 1)),
+        (array_slice_start_bound_kernel, (5, -1), slice(5, None, -1)),
+        (array_slice_start_bound_kernel, (9, -2), slice(9, None, -2)),
+        (array_slice_stop_bound_kernel, (-9, -1), slice(None, -9, -1)),
+        (array_slice_stop_bound_kernel, (-6, -2), slice(None, -6, -2)),
+    )
+
+    for kernel, args, ref in cases:
+        with test.subTest(kernel=kernel.key, args=args):
+            out = wp.full(6, -2, dtype=int, device=device)
+            wp.launch(kernel, dim=1, inputs=[arr, *args, out], device=device)
+            expected = values[ref]
+            result = out.numpy()
+            test.assertEqual(result[0], len(expected))
+            np.testing.assert_array_equal(result[1 : 1 + len(expected)], expected)
+
+
 def _trigger_runtime_zero_step(device_alias: str):
     """Trigger a runtime zero-step array slice on the requested device."""
     with wp.ScopedDevice(device_alias):
@@ -5316,6 +5369,9 @@ add_function_test(TestArray, "test_array2d_slicing", test_array2d_slicing, devic
 add_function_test(TestArray, "test_array3d_slicing", test_array3d_slicing, devices=devices)
 add_function_test(TestArray, "test_array4d_slicing", test_array4d_slicing, devices=devices)
 add_function_test(TestArray, "test_dynamic_array_slice", test_dynamic_array_slice, devices=devices)
+add_function_test(
+    TestArray, "test_array_slice_out_of_range_bounds", test_array_slice_out_of_range_bounds, devices=devices
+)
 add_function_test(TestArray, "test_array_runtime_zero_step", test_array_runtime_zero_step, devices=devices)
 add_function_test(TestArray, "test_array_descriptor_stride_range", test_array_descriptor_stride_range, devices=devices)
 add_function_test(TestArray, "test_array_stride_range_launch", test_array_stride_range_launch, devices=devices)
