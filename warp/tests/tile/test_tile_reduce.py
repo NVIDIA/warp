@@ -804,7 +804,15 @@ def test_tile_reduce_custom_struct_argmax(test, device, block_dim=TILE_DIM):
     input_wp = wp.array(input, dtype=wp.float32, device=device)
     keyvalues_wp = wp.empty(input_wp.shape, dtype=KeyValue, device=device)
 
-    wp.launch(initialize_key_value, dim=[batch_count, N], inputs=[input_wp], outputs=[keyvalues_wp], device=device)
+    # Any block_dim works here. TILE_DIM reuses a build of this module that other tests need anyway.
+    wp.launch(
+        initialize_key_value,
+        dim=[batch_count, N],
+        inputs=[input_wp],
+        outputs=[keyvalues_wp],
+        block_dim=TILE_DIM,
+        device=device,
+    )
 
     output_wp = wp.empty(batch_count, dtype=KeyValue, device=device)
 
@@ -915,68 +923,72 @@ def tile_sum_axis_1d_gradient_kernel(x: wp.array[float], y: wp.array[float]):
     wp.tile_store(y, wp.tile_sum(a, axis=0))
 
 
-@wp.kernel
+# These kernels only launch at block_dim=32, so they have their own module instead of being built for every block_dim
+# that this file uses.
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis0_gradient_kernel(x: wp.array2d[float], y: wp.array[float]):
     a = wp.tile_load(x, shape=(2, 3), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=0))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis1_gradient_kernel(x: wp.array2d[float], y: wp.array[float]):
     a = wp.tile_load(x, shape=(3, 2), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=1))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_3d_axis0_gradient_kernel(x: wp.array3d[float], y: wp.array2d[float]):
     a = wp.tile_load(x, shape=(2, 3, 4), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=0))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_3d_axis1_gradient_kernel(x: wp.array3d[float], y: wp.array2d[float]):
     a = wp.tile_load(x, shape=(2, 3, 4), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=1))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_3d_axis2_gradient_kernel(x: wp.array3d[float], y: wp.array2d[float]):
     a = wp.tile_load(x, shape=(2, 3, 4), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=2))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_4d_axis0_gradient_kernel(x: wp.array4d[float], y: wp.array3d[float]):
     a = wp.tile_load(x, shape=(2, 3, 4, 5), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=0))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_4d_axis1_gradient_kernel(x: wp.array4d[float], y: wp.array3d[float]):
     a = wp.tile_load(x, shape=(2, 3, 4, 5), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=1))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_4d_axis2_gradient_kernel(x: wp.array4d[float], y: wp.array3d[float]):
     a = wp.tile_load(x, shape=(2, 3, 4, 5), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=2))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_4d_axis3_gradient_kernel(x: wp.array4d[float], y: wp.array3d[float]):
     a = wp.tile_load(x, shape=(2, 3, 4, 5), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=3))
 
 
-@wp.kernel
+@wp.kernel(module="test_tile_reduce_axis_gradients")
 def tile_sum_axis_broadcast_gradient_kernel(x: wp.array2d[float], y: wp.array[float]):
     a = wp.tile_load(x, shape=(3, 1), storage="shared")
     broadcasted = wp.tile_broadcast(a, shape=(3, 4))
     wp.tile_store(y, wp.tile_sum(broadcasted, axis=0))
 
 
-@wp.kernel
+# The adjoint of a large shared tile compiles faster with fewer elements per thread, so this kernel launches at
+# block_dim=256 from its own module.
+@wp.kernel(module="unique")
 def tile_sum_axis0_large_gradient_kernel(x: wp.array2d[float], y: wp.array[float]):
     a = wp.tile_load(x, shape=(2, 4608), storage="shared")
     wp.tile_store(y, wp.tile_sum(a, axis=0))
@@ -1055,7 +1067,7 @@ def test_tile_sum_axis_large_gradient(test, device):
 
     with wp.Tape() as tape:
         wp.launch_tiled(
-            tile_sum_axis0_large_gradient_kernel, dim=[1], inputs=[x], outputs=[y], block_dim=32, device=device
+            tile_sum_axis0_large_gradient_kernel, dim=[1], inputs=[x], outputs=[y], block_dim=256, device=device
         )
 
     y.grad = wp.array(output_gradient, dtype=float, device=device)
