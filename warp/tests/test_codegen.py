@@ -3544,6 +3544,51 @@ note at column 0
         self.assertIn("q[0] == 0.0", body)
         ast.parse(f"def generated(q, qd):\n    return {body}\n")
 
+    def test_extract_lambda_source_shared_line(self):
+        """Extract each lambda on a line, also after text whose byte and character columns differ."""
+        _, first, second = "é", lambda x: (x or 1) and 2, lambda x: sorted(x, key=lambda y: -y)
+
+        self.assertEqual(codegen.Adjoint.extract_lambda_source(first, only_body=True), "(x or 1) and 2")
+        self.assertEqual(codegen.Adjoint.extract_lambda_source(second, only_body=True), "sorted(x, key=lambda y: -y)")
+        self.assertEqual(codegen.Adjoint.extract_lambda_source(second), "lambda x: sorted(x, key=lambda y: -y)")
+
+    def test_extract_lambda_source_equal_code_object(self):
+        """Read the file again for an equal but distinct code object, as with a stale ``.pyc`` file."""
+        v1 = "f = lambda x: x + 1.0\n"
+        v2 = "f = lambda x: x + 42.25\n"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "lambda_source_demo.py")
+
+            bodies = []
+            funcs = []
+            for mtime, text in enumerate((v1, v2), start=1):
+                with open(path, "w") as f:
+                    f.write(text)
+                os.utime(path, (mtime, mtime))
+                ns = {}
+                exec(compile(v1, path, "exec"), ns)  # same old text both times
+                funcs.append(ns["f"])
+                bodies.append(codegen.Adjoint.extract_lambda_source(ns["f"], only_body=True))
+
+        self.assertEqual(funcs[0].__code__, funcs[1].__code__)
+        self.assertEqual(bodies, ["x + 1.0", "x + 42.25"])
+
+    def test_extract_lambda_source_without_positions(self):
+        """Raise instead of guessing when the code object can't tell lambdas on one line apart."""
+
+        def strip_positions(func):
+            # Same effect as running Python with ``-X no_debug_ranges``.
+            return types.FunctionType(func.__code__.replace(co_linetable=b""), func.__globals__, func.__name__)
+
+        alone = lambda x: x - 1  # noqa: E731
+        first, second = lambda x: x + 1, lambda x: x * 10
+
+        self.assertEqual(codegen.Adjoint.extract_lambda_source(strip_positions(alone), only_body=True), "x - 1")
+        for func in (first, second):
+            with self.assertRaisesRegex(codegen.WarpCodegenError, "Could not locate the lambda function"):
+                codegen.Adjoint.extract_lambda_source(strip_positions(func), only_body=True)
+
     def test_direct_tid_reference_scan_avoids_fallback_scans(self):
         def direct_tid_kernel(values: wp.array2d[wp.int32]):
             i, j = wp.tid()
