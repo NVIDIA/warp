@@ -897,6 +897,9 @@ def test_radix_sort_pairs_graph_capture_stream_destruction(test, device):
         with wp.ScopedCapture(device, stream=stream, force_module_load=False) as capture:
             wp.utils.radix_sort_pairs(k, v, n)
 
+    # the sort outside the capture may still be using the arrays that are uploaded again below
+    wp.synchronize_stream(stream)
+
     # destroying the stream releases its cached scratch buffer
     graph = capture.graph
     del capture, stream
