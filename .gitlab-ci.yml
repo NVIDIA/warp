@@ -53,10 +53,10 @@ variables:
   UV_TRIXIE_SLIM_ARM_IMAGE: "ghcr.io/astral-sh/uv:0.14.0-trixie-slim@sha256:6212b4b8c1a01de79731d1ed11daf298f8e4179c8cc8d6ac62ff1f1fc3639af4"
   MINIFORGE_IMAGE: "condaforge/miniforge3:25.11.0-0@sha256:d2fadb08950045962fd1cfb1eeb6224442027f03095862e725f4c1c7b17a3caf"
   # Warp builder images are pinned per architecture for supply chain security.
-  WARP_BUILDER_IMAGE_CU12_X86_64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_28-cuda12.9.2-uv0.13.6-x86_64@sha256:d2966c9e898d00b30b2514ecca1d6ef3533d7485e45ed9bafd946849930a5a2d"
-  WARP_BUILDER_IMAGE_CU12_AARCH64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_34-cuda12.9.2-uv0.13.6-aarch64@sha256:97978756b55901c6794c29652c48d672b1164bface4aba87b428bc847cdd0982"
-  WARP_BUILDER_IMAGE_CU13_X86_64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_28-cuda13.4.2-uv0.13.6-x86_64@sha256:a04d0592e2e8c4dc30e15295e7b01bfd7beda42343025881dd09bdbb0bb92b1d"
-  WARP_BUILDER_IMAGE_CU13_AARCH64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_34-cuda13.4.2-uv0.13.6-aarch64@sha256:d4806e01bae87b50dd180f4357272fb8edace1ab77cb15b9013f4cce1925cd5e"
+  WARP_BUILDER_IMAGE_CU12_X86_64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_28-cuda12.9.2-uv0.14.0-x86_64@sha256:dbd5e878510c1c7f94187fc84d1d42b5c32bdb6577f84200bad0720992922a35"
+  WARP_BUILDER_IMAGE_CU12_AARCH64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_34-cuda12.9.2-uv0.14.0-aarch64@sha256:6dfb1340a1c27b7a4dd9b6738172e27bfb45498e627e63e40b62db6e95eb7399"
+  WARP_BUILDER_IMAGE_CU13_X86_64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_28-cuda13.4.2-uv0.14.0-x86_64@sha256:d22be2475bb1eba4b78b5df8416114d908158ac0a2149e20eb041c6f6e3bf1ca"
+  WARP_BUILDER_IMAGE_CU13_AARCH64: "${CI_REGISTRY_IMAGE}/warp-builder:manylinux_2_34-cuda13.4.2-uv0.14.0-aarch64@sha256:27ce0d8736f6dc7a8e74408a0632faff6872f34dad0d5408777ce7420c44da86"
   
   UV_PYTHON:
     value: "3.12"
@@ -961,7 +961,7 @@ linux-x86_64 cu13 python-matrix test:
 # Ensure cpp examples compile and run
 linux-x86_64 cu13 cpp-examples test:
   stage: test
-  image: ${CI_REGISTRY_IMAGE}/warp-cpp-test-env:cuda13.4.2-ubuntu24.04-e3d68d7bf4f0@sha256:ed661d6f792416356d28f2e0650f774046e9c58f87732cb1865cfd961adf9807
+  image: ${CI_REGISTRY_IMAGE}/warp-cpp-test-env:cuda13.4.2-ubuntu24.04-c60321c6debe@sha256:859865f346b4d65dd9b3fec5b17948780b4ca5bfe52f672bdebded1258f170c4
   needs: [linux-x86_64 cu13 build]
   variables:
     IPP_RUNNER_EXECUTION_DURATION: "3600"
