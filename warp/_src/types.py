@@ -4207,6 +4207,11 @@ class ref:
 
     ``wp.ref[T]`` is not allowed in ``@wp.kernel`` signatures; pass addressable
     values into helper functions instead.
+
+    When using ``wp.ref`` in differentiable code, ensure that values needed
+    during the backward pass remain available. If a function modifies such
+    a value through a reference, use a separate copy for computations that
+    depend on its original value.
     """
 
     def __class_getitem__(cls, dtype):
