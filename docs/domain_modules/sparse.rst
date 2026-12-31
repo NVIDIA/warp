@@ -453,7 +453,10 @@ stored blocks only, since the sparsity pattern itself is not differentiable:
     # x.grad, A.values.grad and B.values.grad (if B.values.requires_grad) now hold the gradients
 
 Gradients also flow to the input ``y`` of :func:`bsr_mv` and the input ``z`` of :func:`bsr_mm` when ``beta``
-is nonzero. Differentiating a :func:`bsr_mm` product whose output aliases one of its operands, such as
+is nonzero. For a symmetric matrix, passing ``self_adjoint=True`` to :func:`bsr_mv` lets the backward
+pass reuse the non-transposed kernel for ``x.grad`` instead of switching to the atomic transposed
+kernel, making the gradients deterministic and allowing tiled execution on CUDA. Differentiating a
+:func:`bsr_mm` product whose output aliases one of its operands, such as
 ``A @= B``, raises a :class:`NotImplementedError`.
 
 Recorded products read their matrix operands by reference, like any other kernel input on the tape, so do
