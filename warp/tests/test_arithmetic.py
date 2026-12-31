@@ -1342,12 +1342,169 @@ def test_masked_mod_gradients(test, device, dtype, register_kernels=False):
     test.assertEqual(b.grad.list(), [1.0, 1.0, -2.0])
 
 
+def test_mod_gradient_destinations(test, device, dtype, register_kernels=False):
+    """Honor explicit and attached gradients when the divisor is read from an array."""
+
+    def direct(a: wp.array[dtype], b: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        out[i] = wp.mod(a[i], b[i])
+
+    def copied(a: wp.array[dtype], b: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        y = b[i]
+        out[i] = a[i] % y
+
+    def dependent(a: wp.array[dtype], b: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        out[i] = a[i] % (b[i] + dtype(0.25) * a[i])
+
+    @wp.func
+    def array_mod(a: wp.array[dtype], b: wp.array[dtype], i: int):
+        return wp.mod(a[i], b[i])
+
+    def wrapped(a: wp.array[dtype], b: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        out[i] = array_mod(a, b, i)
+
+    direct_kernel, copied_kernel, dependent_kernel, wrapped_kernel = (
+        getkernel(fn, suffix=dtype.__name__) for fn in (direct, copied, dependent, wrapped)
+    )
+    if register_kernels:
+        return
+
+    dividends = [5.5, 7.5, -5.5, 0.5]
+    divisors = [1.5, 2.0, 1.5, 2.0]
+    seeds = [0.5, -0.25, 1.0, 0.0]
+    direct_grad_b = [-1.5, 0.75, 3.0, 0.0]
+    seed = wp.array(seeds, dtype=dtype, device=device)
+    a = wp.array(dividends, dtype=dtype, device=device)
+    out = wp.zeros_like(a, requires_grad=True, retain_grad=True)
+    for kernel, expected_a, expected_b in (
+        (direct_kernel, seeds, direct_grad_b),
+        (copied_kernel, seeds, direct_grad_b),
+        (dependent_kernel, [0.375, -0.1875, 12.0, 0.0], [-0.5, 0.25, 44.0, 0.0]),
+        (wrapped_kernel, seeds, direct_grad_b),
+    ):
+        # Exercise both destinations, their precedence, and a return to no
+        # divisor gradient without recompiling the cached backward kernel.
+        for explicit, attached in ((False, False), (True, False), (False, True), (True, True), (False, False)):
+            b = wp.array(divisors, dtype=dtype, device=device, requires_grad=attached)
+            adj_a = wp.zeros_like(a)
+            adj_b = wp.zeros_like(b) if explicit else None
+            wp.launch(kernel, dim=4, inputs=[a, b, out], adj_inputs=[adj_a, adj_b, seed], adjoint=True, device=device)
+            test.assertEqual(adj_a.list(), expected_a)
+            if explicit:
+                test.assertEqual(adj_b.list(), expected_b)
+            if attached:
+                test.assertEqual(b.grad.list(), [0.0] * 4 if explicit else expected_b)
+
+    shared = wp.array(dividends, dtype=dtype, device=device, requires_grad=True)
+    shared_out = wp.zeros(4, dtype=dtype, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(direct_kernel, dim=4, inputs=[shared, shared], outputs=[shared_out], device=device)
+    tape.backward(grads={shared_out: seed})
+    test.assertEqual(shared.grad.list(), [0.0] * 4)
+
+
+@wp.func
+def redirect_mod_gradient(b: wp.array[float], scratch: wp.array[float]):
+    pass
+
+
+@wp.func_grad(redirect_mod_gradient)
+def adj_redirect_mod_gradient(b: wp.array[float], scratch: wp.array[float]):
+    wp.adjoint[b] = scratch
+
+
+@wp.kernel(module="unique")
+def mod_redirected_divisor(b: wp.array[float], scratch: wp.array[float], out: wp.array[float]):
+    i = wp.tid()
+    y = b[i]
+    redirect_mod_gradient(b, scratch)
+    out[i] = 7.0 % y
+
+
+def test_mod_redirected_gradient(test, device):
+    """A custom adjoint can supply gradient storage after the remainder's backward step."""
+    b = wp.array([2.0, -2.0], dtype=float, device=device)
+    scratch = wp.zeros_like(b)
+    out = wp.zeros_like(b, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(mod_redirected_divisor, dim=2, inputs=[b, scratch], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+    test.assertEqual(scratch.list(), [-3.0, 3.0])
+
+
+@wp.func
+def read_mod_gradient(y: float, x: float):
+    pass
+
+
+@wp.func_grad(read_mod_gradient)
+def adj_read_mod_gradient(y: float, x: float):
+    wp.adjoint[x] += wp.adjoint[y]
+
+
+@wp.kernel(module="unique")
+def mod_scalar_adjoint(b: wp.array[float], x: wp.array[float], out: wp.array[float]):
+    i = wp.tid()
+    y = b[i]
+    read_mod_gradient(y, x[i])
+    out[i] = 7.0 % y
+
+
+def test_mod_scalar_adjoint(test, device):
+    """A custom adjoint can read a local divisor's gradient even when its array has no gradient buffer."""
+    for requires_grad in (False, True):
+        with test.subTest(requires_grad=requires_grad):
+            b = wp.array([2.0, -2.0], dtype=float, device=device, requires_grad=requires_grad)
+            x = wp.zeros_like(b, requires_grad=True)
+            out = wp.zeros_like(x)
+            with wp.Tape() as tape:
+                wp.launch(mod_scalar_adjoint, dim=2, inputs=[b, x], outputs=[out], device=device)
+            tape.backward(grads={out: wp.ones_like(out)})
+            test.assertEqual(x.grad.list(), [-3.0, 3.0])
+
+
+@wp.func_native("y = x;", adj_snippet="adj_x += adj_y; adj_y = 0.0f;")
+def overwrite_mod_divisor(y: wp.ref[float], x: float): ...
+
+
+@wp.kernel(module="unique")
+def mutable_mod_divisors(x: wp.array[float], b: wp.array[float], n: int, out: wp.array[float]):
+    y = b[0]
+    total = float(0.0)
+    for i in range(n):
+        total += 7.0 % y
+        y += x[i]
+    z = b[0]
+    overwrite_mod_divisor(z, x[n])
+    out[0] = total + 7.0 % y + 7.0 % z
+
+
+def test_mod_mutable_divisors(test, device):
+    """Copies of a gradient-free array can acquire dependencies through loops or references."""
+    x = wp.array([0.0, 0.0, 2.0], dtype=float, device=device, requires_grad=True)
+    b = wp.array([2.0], dtype=float, device=device)
+    out = wp.zeros(1, dtype=float, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(mutable_mod_divisors, dim=1, inputs=[x, b, 2], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+    # x[0] affects the second iteration and the final y. x[1] only affects
+    # the final y, and x[2] replaces z. Each contributes -trunc(7/2).
+    test.assertEqual(x.grad.list(), [-6.0, -3.0, -3.0])
+
+
+add_function_test(TestArithmetic, "test_mod_redirected_gradient", test_mod_redirected_gradient, devices=devices)
+add_function_test(TestArithmetic, "test_mod_scalar_adjoint", test_mod_scalar_adjoint, devices=devices)
+add_function_test(TestArithmetic, "test_mod_mutable_divisors", test_mod_mutable_divisors, devices=devices)
 add_function_test(TestArithmetic, "test_mod_gradients_fast_math", test_mod_gradients_fast_math, devices=devices)
 
 for dtype in (wp.float16, wp.bfloat16, wp.float32, wp.float64):
     for mod_test in (
         test_mod_gradients,
         test_masked_mod_gradients,
+        test_mod_gradient_destinations,
         test_mod_gradient_accumulation,
         test_mod_infinite_gradient,
         test_mod_zero_quotient,

@@ -47,6 +47,19 @@ def cpu_simple_array_kernel(a: wp.array[float], output: wp.array[float]):
     output[i] = a[i] * 2.0
 
 
+@wp.func
+def cpu_array_mod(divisor: wp.array[float], dividend: wp.array[float], i: int):
+    return dividend[i] % divisor[i]
+
+
+@wp.kernel(module="unique")
+def cpu_mod_kernel(a: wp.array[float], b: wp.array[float], c: wp.array[float], output: wp.array[float]):
+    i = wp.tid()
+    y = b[i]
+    z = y
+    output[i] = wp.mod(a[i], z) + cpu_array_mod(c, a, i)
+
+
 @wp.kernel(module="unique", module_options={"enable_backward": False, "optimization_level": 2})
 def cpu_tid_linear_array_kernel(a: wp.array[float], output: wp.array[float]):
     i = wp.tid_linear()
@@ -279,6 +292,52 @@ class TestCpuVectorization(unittest.TestCase):
             block_dim=1,
         )
         np.testing.assert_allclose(output.numpy(), values_np * 2.0 + 1.0)
+
+    def test_mod_gradient_dispatch(self):
+        """The CPU dispatcher can skip both the copied divisor and the helper's divisor."""
+        module = cpu_mod_kernel.module
+        options = module.resolve_options(wp.config, block_dim=1)
+        options["deterministic"] = wp.DeterministicMode.NOT_GUARANTEED
+        source, _, _, _, _ = module._run_codegen(options, is_cpu=True)
+        for arg in ("b", "c"):
+            with self.subTest(divisor=arg):
+                self.assertIn(f"!_wp_adj_args->var_{arg}.data && !_wp_args->var_{arg}.grad", source)
+        self.assertNotIn("!_wp_adj_args->var_a.data", source)
+
+    def test_mod_gradient_layouts(self):
+        """Switch between missing, mixed, and strided gradients on the same backward kernel."""
+        n = LOOP_COLUMNS
+        a = wp.full(n, 7.0, device="cpu")
+        b = wp.full(n, 2.0, device="cpu")
+        c = wp.full(n, 3.0, device="cpu")
+        output = wp.empty_like(a, requires_grad=True, retain_grad=True)
+        seed = wp.ones_like(a)
+
+        for step, need_b, need_c in (
+            (1, False, False),
+            (1, True, True),
+            (1, False, True),
+            (2, False, False),
+            (2, True, True),
+        ):
+            grad = wp.zeros(step * n, dtype=float, device="cpu")
+            adj_b = wp.zeros_like(b) if need_b else None
+            adj_c = wp.zeros_like(c) if need_c else None
+            wp.launch(
+                cpu_mod_kernel,
+                dim=n,
+                inputs=[a, b, c, output],
+                adj_inputs=[grad[::step], adj_b, adj_c, seed],
+                adjoint=True,
+                device="cpu",
+            )
+            np.testing.assert_array_equal(grad.numpy()[::step], 2.0)
+            if step == 2:
+                np.testing.assert_array_equal(grad.numpy()[1::2], 0.0)
+            if need_b:
+                np.testing.assert_array_equal(adj_b.numpy(), -3.0)
+            if need_c:
+                np.testing.assert_array_equal(adj_c.numpy(), -2.0)
 
     def test_contiguous_specialization_preserves_aliasing(self):
         rows = 2

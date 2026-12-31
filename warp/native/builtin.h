@@ -956,11 +956,15 @@ inline CUDA_CALLABLE void adj_floordiv(T a, T b, T& adj_a, T& adj_b, T adj_ret) 
 { \
     /* MISSINGADJOINT: gradient is zero almost everywhere (subgradient at integer points) */ \
 } \
-inline CUDA_CALLABLE void adj_mod(T a, T b, T& adj_a, T& adj_b, T adj_ret)\
+inline CUDA_CALLABLE void adj_mod_masked(T a, T b, T& adj_a, T& adj_b, T adj_ret, bool needs_adj_b)\
 {\
     adj_a += adj_ret;\
-    if (adj_ret != T(0))\
+    if (needs_adj_b && adj_ret != T(0))\
         adj_b = _wp_mod_divisor_adjoint(a, b, adj_b, adj_ret);\
+}\
+inline CUDA_CALLABLE void adj_mod(T a, T b, T& adj_a, T& adj_b, T adj_ret)\
+{\
+    adj_mod_masked(a, b, adj_a, adj_b, adj_ret, true);\
 }\
 inline CUDA_CALLABLE void adj_sign(T x, T adj_x, T& adj_ret) \
 { \
