@@ -849,6 +849,55 @@ inline CUDA_CALLABLE bfloat16 _wp_native_fmax(bfloat16 a, bfloat16 b)
 }
 #endif
 
+// fmod uses the integer part of the exact quotient. If division rounded up to
+// an integer, the fused residual detects the overshoot even when q*b rounds
+// back to a. Work with magnitudes so the same test covers either sign.
+// If the quotient overflows, its fractional part is negligible. Apply the
+// seed before dividing so the accumulated gradient can still be finite.
+// Compare against the finite maximum because isinf() calls an external
+// function in CPU kernels and prevents LLVM from vectorizing the loop.
+inline CUDA_CALLABLE float _wp_mod_divisor_adjoint(float a, float b, float adj_b, float adj_ret)
+{
+#if defined(__CUDA_ARCH__)
+    // Even under fast math, an approximate division must not cross an integer boundary.
+    float q = ::truncf(__fdiv_rn(a, b));
+    // Normal operands can produce a subnormal residual. Preserve its sign
+    // through both the FMA and the comparison when flush-to-zero is enabled.
+    float residual = __fmaf_ieee_rn(-::fabsf(q), ::fabsf(b), ::fabsf(a));
+    bool overshot = __float_as_int(residual) < 0;
+#else
+    float q = ::truncf(a / b);
+    bool overshot = ::fmaf(-::fabsf(q), ::fabsf(b), ::fabsf(a)) < 0.0f;
+#endif
+    if (::fabsf(q) > FLT_MAX)
+        return ::fmaf(-a, adj_ret, adj_b * b) / b;
+    if (overshot)
+        q += q < 0.0f ? 1.0f : -1.0f;
+    // When the remainder is independent of b, avoid multiplying zero by an infinite seed.
+    return q == 0.0f ? adj_b : ::fmaf(-q, adj_ret, adj_b);
+}
+
+inline CUDA_CALLABLE double _wp_mod_divisor_adjoint(double a, double b, double adj_b, double adj_ret)
+{
+    double q = ::trunc(a / b);
+    if (::fabs(q) > DBL_MAX)
+        return ::fma(-a, adj_ret, adj_b * b) / b;
+    if (::fma(-::fabs(q), ::fabs(b), ::fabs(a)) < 0.0)
+        q += q < 0.0 ? 1.0 : -1.0;
+    return q == 0.0 ? adj_b : ::fma(-q, adj_ret, adj_b);
+}
+
+inline CUDA_CALLABLE half _wp_mod_divisor_adjoint(half a, half b, half adj_b, half adj_ret)
+{
+    return half(_wp_mod_divisor_adjoint(float(a), float(b), float(adj_b), float(adj_ret)));
+}
+#ifndef WP_NO_BFLOAT16
+inline CUDA_CALLABLE bfloat16 _wp_mod_divisor_adjoint(bfloat16 a, bfloat16 b, bfloat16 adj_b, bfloat16 adj_ret)
+{
+    return bfloat16(_wp_mod_divisor_adjoint(float(a), float(b), float(adj_b), float(adj_ret)));
+}
+#endif
+
 // basic ops for float types
 //
 // min/max/clamp on floats follow C fmin/fmax semantics: NaN is treated as
@@ -907,7 +956,12 @@ inline CUDA_CALLABLE void adj_floordiv(T a, T b, T& adj_a, T& adj_b, T adj_ret) 
 { \
     /* MISSINGADJOINT: gradient is zero almost everywhere (subgradient at integer points) */ \
 } \
-inline CUDA_CALLABLE void adj_mod(T a, T b, T& adj_a, T& adj_b, T adj_ret){ adj_a += adj_ret; }\
+inline CUDA_CALLABLE void adj_mod(T a, T b, T& adj_a, T& adj_b, T adj_ret)\
+{\
+    adj_a += adj_ret;\
+    if (adj_ret != T(0))\
+        adj_b = _wp_mod_divisor_adjoint(a, b, adj_b, adj_ret);\
+}\
 inline CUDA_CALLABLE void adj_sign(T x, T adj_x, T& adj_ret) \
 { \
     /* MISSINGADJOINT: gradient is zero almost everywhere (subgradient at x = 0) */ \

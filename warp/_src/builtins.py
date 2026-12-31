@@ -17764,7 +17764,15 @@ add_builtin(
     "mod",
     input_types={"a": Scalar, "b": Scalar},
     value_func=sametypes_create_value_func(Scalar),
-    doc="Modulo operation using truncated division.",
+    doc="""Compute the remainder of ``a`` divided by ``b`` using truncated division.
+
+    For floating-point inputs, the derivatives between discontinuities are
+    ``1`` with respect to ``a`` and ``-trunc(a / b)`` with respect to ``b``.
+    Here, ``trunc`` rounds the exact ratio of the stored operands toward zero.
+
+    As with other floating-point operations, gradient calculations are subject
+    to rounding, overflow, underflow, and cancellation, even when the
+    mathematical gradient is representable.""",
     group="Operators",
 )
 add_builtin(

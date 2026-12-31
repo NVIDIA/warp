@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
+from fractions import Fraction
 
 import numpy as np
 
@@ -428,7 +429,7 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
 
             # modulus. unless at discontinuities,
             # d/dx1( x1 % x2 ) == 1
-            # d/dx2( x1 % x2 ) == 0
+            # d/dx2( x1 % x2 ) == -trunc(x1 / x2)
             tape = wp.Tape()
             with tape:
                 wp.launch(kernel, dim=1, inputs=[in1, in2], outputs=[outputs], device=device)
@@ -438,7 +439,7 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
             expected = np.zeros_like(in1.numpy())
             expected[4, i] = 2.0
             assert_np_equal(tape.gradients[in1].numpy(), expected, tol=tol)
-            expected[4, i] = 0.0
+            expected[4, i] = -2.0 * _mod_quotient(vals1[4, i], vals2[4, i])
             assert_np_equal(tape.gradients[in2].numpy(), expected, tol=tol)
             tape.zero()
 
@@ -1125,6 +1126,239 @@ def test_floordiv_negative(test, device, dtype, register_kernels=False):
 
     wp.launch(kernel, dim=1, inputs=[a, b], outputs=[outputs], device=device)
     assert_np_equal(outputs.numpy(), np.floor_divide(a_np, b_np))
+
+
+# Largest finite power of two in each dtype. Doubling it overflows.
+_MOD_HIGH = {wp.float16: 2.0**15, wp.bfloat16: 2.0**127, wp.float32: 2.0**127, wp.float64: 2.0**1023}
+
+
+def _mod_quotient(a, b):
+    # Integer conversion truncates the exact ratio of the stored operands toward zero.
+    return int(Fraction(float(a)) / Fraction(float(b)))
+
+
+def _mod_gradient_cases(dtype):
+    """Return dividends, divisors, seeds, and reference gradients for both remainder operators."""
+    precision = {wp.float16: 11, wp.bfloat16: 8, wp.float32: 24, wp.float64: 53}[dtype]
+    cases = [(11.5, 2.25, 0.5), (0.25, 2.25, -0.75), (0.0, 2.25, 1.0)]
+    # 5*b - a = 2**(1-precision), but division in dtype rounds a/b up to 5.
+    for exponent in (-10, 0, 10):
+        scale = 2.0**exponent
+        cases.append(((5.0 + 2.0 ** (3 - precision)) * scale, (1.0 + 2.0 ** (1 - precision)) * scale, 1.0))
+
+    if dtype in (wp.float32, wp.float64):
+        # The stored divisor is slightly greater than 1/10, so the quotient is 9.
+        cases.append((1.0, float(np.float32(0.1)) if dtype == wp.float32 else 0.1, 1.0))
+
+    # The quotient overflows the input dtype, but the seeded derivative fits.
+    cases.extend((_MOD_HIGH[dtype], 0.375, seed) for seed in (0.125, 0.0))
+
+    rng = np.random.default_rng(4223)
+    # Binary fractions with at most seven significant bits are exact in every dtype.
+    for _ in range(256):
+        x = float(rng.integers(1, 121)) * 2.0 ** int(rng.integers(-5, 6))
+        y = float(rng.integers(1, 121)) * 2.0 ** int(rng.integers(-6, 1))
+        cases.append((x, y, 0.125))
+
+    cases = [(sa * x, sb * y, seed) for x, y, seed in cases for sa in (-1, 1) for sb in (-1, 1)]
+    expected_b = [-float(_mod_quotient(x, y) * Fraction(seed)) for x, y, seed in cases]
+    a, b, seeds = np.array(cases, dtype=np.float64).T
+    return a, b, seeds, expected_b, 2.0 ** (1 - precision)
+
+
+def test_mod_gradients(test, device, dtype, register_kernels=False):
+    """Differentiate both remainder operands, including rounded integer quotients."""
+
+    def remainder(a: wp.array[wp.float64], b: wp.array[wp.float64], outputs: wp.array2d[wp.float64]):
+        i = wp.tid()
+        x = dtype(a[i])
+        y = dtype(b[i])
+        outputs[0, i] = wp.float64(wp.mod(x, y))
+        outputs[1, i] = wp.float64(x % y)
+
+    def shared_remainder(a: wp.array[wp.float64], outputs: wp.array[wp.float64]):
+        i = wp.tid()
+        x = dtype(a[i])
+        outputs[i] = wp.float64(wp.mod(x, x - dtype(1.0)))
+
+    kernel = getkernel(remainder, suffix=dtype.__name__)
+    shared_kernel = getkernel(shared_remainder, suffix=dtype.__name__)
+    if register_kernels:
+        return
+
+    a_np, b_np, seeds, expected_b, tolerance = _mod_gradient_cases(dtype)
+    a = wp.array(a_np, dtype=wp.float64, device=device, requires_grad=True)
+    b = wp.array(b_np, dtype=wp.float64, device=device, requires_grad=True)
+    outputs = wp.zeros((2, len(seeds)), dtype=wp.float64, device=device, requires_grad=True)
+    for row in range(2):
+        with wp.Tape() as tape:
+            wp.launch(kernel, dim=len(seeds), inputs=[a, b], outputs=[outputs], device=device)
+        output_seed = np.zeros((2, len(seeds)), dtype=np.float64)
+        output_seed[row] = seeds
+        tape.backward(grads={outputs: wp.array(output_seed, dtype=wp.float64, device=device)})
+        np.testing.assert_allclose(a.grad.numpy(), seeds, rtol=0, atol=0)
+        np.testing.assert_allclose(b.grad.numpy(), expected_b, rtol=tolerance, atol=0)
+        tape.zero()
+
+    shared = wp.array([2.5, 3.5, -2.5, -3.5], dtype=wp.float64, device=device, requires_grad=True)
+    shared_out = wp.zeros(4, dtype=wp.float64, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(shared_kernel, dim=4, inputs=[shared], outputs=[shared_out], device=device)
+    tape.backward(grads={shared_out: wp.ones_like(shared_out)})
+    np.testing.assert_allclose(shared.grad.numpy(), [0.0, 0.0, 1.0, 1.0], rtol=0, atol=0)
+
+
+@wp.kernel(module="unique", module_options={"fast_math": True})
+def mod_difference(a: wp.array[float], b: wp.array[float], out: wp.array[float]):
+    i = wp.tid()
+    y = b[i]
+    out[i] = a[2 * i] % y - a[2 * i + 1] % y
+
+
+def test_mod_gradients_fast_math(test, device):
+    # The first pair truncates to 3, but approximate division can undershoot.
+    # The second pair truncates to 4, but the residual detecting a rounded 5 is subnormal.
+    scale = 2.0**-120
+    dividends = [153.69, 154.0, (5.0 + 2.0**-21) * scale, 4.5 * scale]
+    divisors = [51.23, (1.0 + 2.0**-23) * scale]
+    a = wp.array(dividends, dtype=wp.float32, device=device, requires_grad=True)
+    b = wp.array(divisors, dtype=wp.float32, device=device, requires_grad=True)
+    out = wp.zeros_like(b)
+    with wp.Tape() as tape:
+        wp.launch(mod_difference, dim=2, inputs=[a, b], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+    test.assertEqual(a.grad.list(), [1.0, -1.0, 1.0, -1.0])
+    test.assertEqual(b.grad.list(), [0.0, 0.0])
+
+
+def test_mod_gradient_accumulation(test, device, dtype, register_kernels=False):
+    """Accumulate before narrowing when the seeded product or quotient would overflow."""
+
+    def accumulated(
+        x: wp.array[dtype], a: wp.array[dtype], b: wp.array[dtype], scale: wp.array[dtype], out: wp.array[dtype]
+    ):
+        i = wp.tid()
+        y = x[i] * x[i] + b[i]
+        out[i] = a[i] % y + scale[i] * y + x[i]
+
+    kernel = getkernel(accumulated, suffix=dtype.__name__)
+    if register_kernels:
+        return
+
+    high = _MOD_HIGH[dtype]
+    # The first product and the second quotient exceed the storage range.
+    # Both divisor gradients are high - 2 * high. A premature infinity would
+    # propagate through x*x at zero and contaminate the input gradient.
+    x = wp.zeros(2, dtype=dtype, device=device, requires_grad=True)
+    a = wp.array([5.0, high], dtype=dtype, device=device)
+    b = wp.array([2.0, 0.5], dtype=dtype, device=device, requires_grad=True)
+    scale = wp.array([1.0, high], dtype=dtype, device=device)
+    seed = wp.array([high, 1.0], dtype=dtype, device=device)
+    out = wp.zeros_like(x)
+    with wp.Tape() as tape:
+        wp.launch(kernel, dim=2, inputs=[x, a, b, scale], outputs=[out], device=device)
+    tape.backward(grads={out: seed})
+    test.assertEqual(x.grad.list(), [high, 1.0])
+    test.assertEqual(b.grad.list(), [-high, -high])
+
+
+def test_mod_infinite_gradient(test, device, dtype, register_kernels=False):
+    """A finite remainder contribution must preserve an existing infinite gradient."""
+
+    def infinite_grad(a: wp.array[dtype], b: wp.array[dtype], weight: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        y = b[i]
+        w = weight[i]
+        out[i] = a[i] % y + w * y + w * y
+
+    kernel = getkernel(infinite_grad, suffix=dtype.__name__)
+    if register_kernels:
+        return
+    if wp.config.verify_fp:
+        test.skipTest("Floating-point checks reject the intentional gradient overflow.")
+
+    # The two products have finite values but their derivatives sum to infinity.
+    high = _MOD_HIGH[dtype]
+    a = wp.array([0.125, 0.625], dtype=dtype, device=device)
+    b = wp.full(2, 0.25, dtype=dtype, device=device, requires_grad=True)
+    weight = wp.array([high, -high], dtype=dtype, device=device)
+    out = wp.zeros_like(b)
+    with wp.Tape() as tape:
+        wp.launch(kernel, dim=2, inputs=[a, b, weight], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+    test.assertEqual(b.grad.list(), [np.inf, -np.inf])
+
+
+def test_mod_zero_quotient(test, device, dtype, register_kernels=False):
+    """An overflowing upstream gradient must not affect a divisor with zero derivative."""
+
+    def zero_quotient(a: wp.array[dtype], b: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        y = b[i]
+        out[i] = dtype(2.0) * (a[i] % y) + y
+
+    kernel = getkernel(zero_quotient, suffix=dtype.__name__)
+    if register_kernels:
+        return
+    if wp.config.verify_fp:
+        test.skipTest("Floating-point checks reject the intentional gradient overflow.")
+
+    # The remainder equals a for both signs of the quotient. Only the final
+    # addition contributes to b, even though twice the seed overflows.
+    high = _MOD_HIGH[dtype]
+    a = wp.array([0.125, -0.125], dtype=dtype, device=device)
+    b = wp.full(2, 2.0, dtype=dtype, device=device, requires_grad=True)
+    seed = wp.array([high, -high], dtype=dtype, device=device)
+    out = wp.zeros_like(b)
+    with wp.Tape() as tape:
+        wp.launch(kernel, dim=2, inputs=[a, b], outputs=[out], device=device)
+    tape.backward(grads={out: seed})
+    test.assertEqual(b.grad.list(), [high, -high])
+
+
+def test_masked_mod_gradients(test, device, dtype, register_kernels=False):
+    """An unselected remainder with a zero divisor must leave the selected gradient intact."""
+
+    def masked_remainder(a: wp.array[dtype], b: wp.array[dtype], out: wp.array[dtype]):
+        i = wp.tid()
+        x = a[i]
+        y = b[i]
+        out[i] = wp.where(wp.abs(y) > dtype(0.01), wp.mod(x, y), x + y)
+
+    kernel = getkernel(masked_remainder, suffix=dtype.__name__)
+    if register_kernels:
+        return
+    if wp.config.verify_fp:
+        test.skipTest("Floating-point checks reject the zero divisor in the forward pass.")
+
+    a = wp.array([1.0, 2.0, 5.5], dtype=dtype, device=device, requires_grad=True)
+    b = wp.array([0.0, -0.0, 2.0], dtype=dtype, device=device, requires_grad=True)
+    out = wp.zeros_like(a)
+    with wp.Tape() as tape:
+        wp.launch(kernel, dim=3, inputs=[a, b], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+    test.assertEqual(out.list(), [1.0, 2.0, 1.5])
+    test.assertEqual(a.grad.list(), [1.0, 1.0, 1.0])
+    test.assertEqual(b.grad.list(), [1.0, 1.0, -2.0])
+
+
+add_function_test(TestArithmetic, "test_mod_gradients_fast_math", test_mod_gradients_fast_math, devices=devices)
+
+for dtype in (wp.float16, wp.bfloat16, wp.float32, wp.float64):
+    for mod_test in (
+        test_mod_gradients,
+        test_masked_mod_gradients,
+        test_mod_gradient_accumulation,
+        test_mod_infinite_gradient,
+        test_mod_zero_quotient,
+    ):
+        # The reference tests cast back to double before accumulating into array gradients.
+        grad_dtype = wp.float64 if mod_test is test_mod_gradients else dtype
+        min_arch = {wp.float16: 70, wp.bfloat16: 70, wp.float64: 60}.get(grad_dtype, 0)
+        grad_devices = [d for d in devices if not d.is_cuda or d.arch >= min_arch]
+        add_function_test_register_kernel(
+            TestArithmetic, f"{mod_test.__name__}_{dtype.__name__}", mod_test, devices=grad_devices, dtype=dtype
+        )
 
 
 for dtype in np_scalar_types:

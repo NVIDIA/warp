@@ -11285,7 +11285,15 @@ def mod(a: Vector[Scalar, Any], b: Vector[Scalar, Any]) -> Vector[Scalar, Any]:
 
 @over
 def mod(a: Scalar, b: Scalar) -> Scalar:
-    """Modulo operation using truncated division."""
+    """Compute the remainder of ``a`` divided by ``b`` using truncated division.
+
+    For floating-point inputs, the derivatives between discontinuities are
+    ``1`` with respect to ``a`` and ``-trunc(a / b)`` with respect to ``b``.
+    Here, ``trunc`` rounds the exact ratio of the stored operands toward zero.
+
+    As with other floating-point operations, gradient calculations are subject
+    to rounding, overflow, underflow, and cancellation, even when the
+    mathematical gradient is representable."""
     ...
 
 @over
