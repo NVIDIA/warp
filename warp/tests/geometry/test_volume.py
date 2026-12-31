@@ -845,6 +845,25 @@ def test_volume_sample_grad_index_kernel(
     sampled_grads[tid] = grad
 
 
+# Declare every overload up front. Otherwise, each launch with a new type adds an overload to this module, which rebuilds
+# all of its kernels.
+for dtype, grad_dtype in ((float, wp.vec3), (wp.vec3, wp.mat33)):
+    wp.overload(fill_leaf_values_kernel, {"values": wp.array[dtype]})
+    wp.overload(
+        test_volume_sample_index_kernel,
+        {"values": wp.array[dtype], "background": wp.array[dtype], "sampled_values": wp.array[dtype]},
+    )
+    wp.overload(
+        test_volume_sample_grad_index_kernel,
+        {
+            "values": wp.array[dtype],
+            "background": wp.array[dtype],
+            "sampled_values": wp.array[dtype],
+            "sampled_grads": wp.array[grad_dtype],
+        },
+    )
+
+
 def test_volume_sample_index(test, device):
     rng = np.random.default_rng(101215)
     points = rng.uniform(-10.0, 10.0, size=(100, 3))
@@ -1008,6 +1027,22 @@ def volume_sample_grad_index_v4_kernel(
     grad = grads.dtype()
     values[tid] = wp.volume_sample_grad_index(volume, points[tid], wp.Volume.LINEAR, voxel_data, background[0], grad)
     grads[tid] = grad
+
+
+# Declare every overload up front, as for the kernels above
+for dtype in (wp.vec4f, wp.vec4d):
+    grad_dtype = _vec4_grad_type(dtype)
+    wp.overload(volume_store_values_kernel, {"values": wp.array[dtype]})
+    wp.overload(volume_sample_grad_v4_kernel, {"values": wp.array[dtype], "grads": wp.array[grad_dtype]})
+    wp.overload(
+        volume_sample_grad_index_v4_kernel,
+        {
+            "voxel_data": wp.array[dtype],
+            "background": wp.array[dtype],
+            "values": wp.array[dtype],
+            "grads": wp.array[grad_dtype],
+        },
+    )
 
 
 def _allocate_vec4_field_volume(dtype, device):
