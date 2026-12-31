@@ -413,6 +413,95 @@ def test_slicing(test, device):
     assert_array_equal(wp_arr[:5,], wp.array(np_arr[:5], dtype=int, device=device))
 
 
+@wp.kernel
+def scale_reversed_kernel(x: wp.array[float], y: wp.array[float]):
+    tid = wp.tid()
+    y[tid] = x[tid] * float(tid + 1)
+
+
+@wp.kernel
+def copy_reversed_in_kernel(x: wp.array2d[float], y: wp.array2d[float]):
+    i, j = wp.tid()
+    view = x[::-1, ::-2]
+    y[i, j] = view[i, j]
+
+
+def test_slicing_negative_step(test, device):
+    for length in (1, 2, 5):
+        np_arr = np.arange(length, dtype=np.float32)
+        arr = wp.array(np_arr, dtype=float, device=device)
+        bounds = [None, *range(-length, length)]
+        for start in bounds:
+            for stop in [*bounds, length]:
+                for step in (-1, -2, -3, -7):
+                    key = slice(start, stop, step)
+                    with test.subTest(length=length, key=key):
+                        view = arr[key]
+                        expected = np_arr[key]
+                        test.assertEqual(view.shape, expected.shape)
+                        assert_np_equal(view.numpy(), expected)
+
+
+def test_slicing_negative_step_2d(test, device):
+    np_arr = np.arange(20, dtype=np.float32).reshape(4, 5)
+    arr = wp.array(np_arr, dtype=float, device=device)
+
+    for key in (
+        np.s_[::-1],
+        np.s_[:, ::-1],
+        np.s_[::-1, ::-2],
+        np.s_[1, ::-1],
+        np.s_[::-1, 2],
+        np.s_[-1:0:-2, 1:4],
+        np.s_[::2, 3::-1],
+    ):
+        with test.subTest(key=key):
+            assert_np_equal(arr[key].numpy(), np_arr[key])
+
+    assert_np_equal(arr[::-1][::-1].numpy(), np_arr)
+    assert_np_equal(arr[::-1][1:3].numpy(), np_arr[::-1][1:3])
+
+    view = arr[::-1, ::-2]
+    result = wp.zeros(view.shape, dtype=float, device=device)
+    wp.launch(copy_reversed_in_kernel, dim=view.shape, inputs=[arr], outputs=[result], device=device)
+    assert_np_equal(view.numpy(), result.numpy())
+
+
+def test_slicing_negative_step_write(test, device):
+    np_arr = np.arange(20, dtype=np.float32).reshape(4, 5)
+    arr = wp.array(np_arr, dtype=float, device=device)
+
+    arr[::-1, ::-2].fill_(-1.0)
+    np_arr[::-1, ::-2] = -1.0
+    assert_np_equal(arr.numpy(), np_arr)
+
+    values = np.arange(5, dtype=np.float32) + 100.0
+    wp.copy(arr[2, ::-1], wp.array(values, dtype=float, device=device))
+    np_arr[2, ::-1] = values
+    assert_np_equal(arr.numpy(), np_arr)
+
+
+def test_slicing_negative_step_grad(test, device):
+    x = wp.array(np.arange(5, dtype=np.float32), dtype=float, device=device, requires_grad=True)
+    y = wp.zeros(3, dtype=float, device=device, requires_grad=True)
+
+    tape = wp.Tape()
+    with tape:
+        wp.launch(scale_reversed_kernel, dim=3, inputs=[x[::-2]], outputs=[y], device=device)
+    assert_np_equal(y.numpy(), np.array([4.0, 4.0, 0.0], dtype=np.float32))
+
+    tape.backward(grads={y: wp.ones_like(y)})
+    assert_np_equal(x.grad.numpy(), np.array([3.0, 0.0, 2.0, 0.0, 1.0], dtype=np.float32))
+
+
+def test_slicing_negative_step_out_of_bounds(test, device):
+    arr = wp.zeros(5, dtype=float, device=device)
+
+    for key in (slice(5, None, -1), slice(-6, None, -1), slice(None, 6, -1), slice(None, -6, -1)):
+        with test.subTest(key=key), test.assertRaisesRegex(RuntimeError, "Invalid indexing in slice"):
+            arr[key]
+
+
 def test_view(test, device):
     with test.subTest(msg="scalars"):
         np_arr_a = np.arange(1, 10, 1, dtype=np.uint32)
@@ -5211,6 +5300,13 @@ add_function_test(TestArray, "test_flatten", test_flatten, devices=devices)
 add_function_test(TestArray, "test_reshape", test_reshape, devices=devices)
 
 add_function_test(TestArray, "test_slicing", test_slicing, devices=devices)
+add_function_test(TestArray, "test_slicing_negative_step", test_slicing_negative_step, devices=devices)
+add_function_test(TestArray, "test_slicing_negative_step_2d", test_slicing_negative_step_2d, devices=devices)
+add_function_test(TestArray, "test_slicing_negative_step_write", test_slicing_negative_step_write, devices=devices)
+add_function_test(TestArray, "test_slicing_negative_step_grad", test_slicing_negative_step_grad, devices=devices)
+add_function_test(
+    TestArray, "test_slicing_negative_step_out_of_bounds", test_slicing_negative_step_out_of_bounds, devices=devices
+)
 add_function_test(TestArray, "test_transpose", test_transpose, devices=devices)
 add_function_test(TestArray, "test_view", test_view, devices=devices)
 add_function_test(TestArray, "test_clone_adjoint", test_clone_adjoint, devices=devices)

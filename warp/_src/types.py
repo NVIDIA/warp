@@ -5242,27 +5242,33 @@ class array(Array[DType, NDim]):
             if isinstance(k, slice):
                 # operator.index() rejects non-integers, and turns NumPy integers into Python ints,
                 # whose arithmetic can't wrap or overflow
-                start = 0 if k.start is None else operator.index(k.start)
-                stop = self.shape[idx] if k.stop is None else operator.index(k.stop)
                 step = 1 if k.step is None else operator.index(k.step)
                 if step == 0:
                     raise ValueError("slice step cannot be zero")
-                if start < 0:
-                    start = self.shape[idx] + start
-                if stop < 0:
-                    stop = self.shape[idx] + stop
+                if k.start is None:
+                    start = 0 if step > 0 else self.shape[idx] - 1
+                else:
+                    start = operator.index(k.start)
+                    if start < 0:
+                        start = self.shape[idx] + start
+                if k.stop is None:
+                    stop = self.shape[idx] if step > 0 else -1
+                else:
+                    stop = operator.index(k.stop)
+                    if stop < 0:
+                        stop = self.shape[idx] + stop
+                    if stop < 0 or stop > self.shape[idx]:
+                        raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
 
                 if start < 0 or start >= self.shape[idx]:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
-                if stop < 0 or stop > self.shape[idx]:
-                    raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
-                if stop < start:
+                if step > 0 and stop < start:
                     raise RuntimeError(f"Invalid indexing in slice: {start}:{stop}:{step}")
 
                 # cast stride to int, since NumPy integer arithmetic would silently wrap
                 # the new stride or the pointer offset
                 stride = int(self.strides[idx])
-                new_shape.append(-((stop - start) // -step))  # ceil division
+                new_shape.append(max(0, -((stop - start) // -step)))  # ceil division
                 new_strides.append(stride * step)
                 ptr_offset += stride * start
 
