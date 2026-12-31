@@ -294,7 +294,7 @@ class TestCpuVectorization(unittest.TestCase):
         np.testing.assert_allclose(output.numpy(), values_np * 2.0 + 1.0)
 
     def test_mod_gradient_dispatch(self):
-        """The CPU dispatcher can skip both the copied divisor and the helper's divisor."""
+        """Verify that CPU dispatch guards copied divisors and divisors loaded in helper functions."""
         module = cpu_mod_kernel.module
         options = module.resolve_options(wp.config, block_dim=1)
         options["deterministic"] = wp.DeterministicMode.NOT_GUARANTEED
@@ -305,7 +305,7 @@ class TestCpuVectorization(unittest.TestCase):
         self.assertNotIn("!_wp_adj_args->var_a.data", source)
 
     def test_mod_gradient_layouts(self):
-        """Switch between missing, mixed, and strided gradients on the same backward kernel."""
+        """Verify CPU remainder gradients with missing divisor buffers and contiguous or strided layouts."""
         n = LOOP_COLUMNS
         a = wp.full(n, 7.0, device="cpu")
         b = wp.full(n, 2.0, device="cpu")

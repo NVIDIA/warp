@@ -395,7 +395,7 @@ for _dtype in (wp.float32, wp.float64):
 
 
 def test_tile_map_mod(test, device, dtype):
-    """Differentiate remainder maps with respect to both operands."""
+    """Verify that mapping ``wp.mod`` over tiles computes the expected remainders and both operand gradients."""
     a = wp.array([5.5, 7.5, -5.5, 0.5], dtype=dtype, device=device, requires_grad=True)
     b = wp.array([1.5, 2.0, 1.5, 2.0], dtype=dtype, device=device, requires_grad=True)
     out = wp.zeros(4, dtype=dtype, device=device, requires_grad=True)

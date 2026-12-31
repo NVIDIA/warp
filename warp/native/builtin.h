@@ -849,13 +849,11 @@ inline CUDA_CALLABLE bfloat16 _wp_native_fmax(bfloat16 a, bfloat16 b)
 }
 #endif
 
-// fmod uses the integer part of the exact quotient. If division rounded up to
-// an integer, the fused residual detects the overshoot even when q*b rounds
-// back to a. Work with magnitudes so the same test covers either sign.
-// If the quotient overflows, its fractional part is negligible. Apply the
-// seed before dividing so the accumulated gradient can still be finite.
-// Compare against the finite maximum because isinf() calls an external
-// function in CPU kernels and prevents LLVM from vectorizing the loop.
+// Use a fused residual to detect when division rounds the quotient magnitude
+// across an integer boundary, even if q*b rounds back to a.
+// If the quotient overflows, apply the seed before dividing so the gradient
+// can still be finite. Compare with the finite maximum to avoid the external
+// CPU isinf() call that blocks vectorization.
 inline CUDA_CALLABLE float _wp_mod_divisor_adjoint(float a, float b, float adj_b, float adj_ret)
 {
 #if defined(__CUDA_ARCH__)

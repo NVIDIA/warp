@@ -3402,7 +3402,19 @@ class Adjoint:
         return dispatched
 
     def _mod_adjoint_call(adj, func, args, name: str, arg_str: str) -> tuple[str, str]:
-        """Guard the scalar divisor update when its only destination is an array parameter."""
+        """Select the adjoint name and arguments for a remainder call.
+
+        For a floating-point scalar divisor loaded from an array parameter,
+        directly or through a plain copy, select ``adj_mod_masked`` when that
+        array is the only possible destination for the divisor gradient. Append
+        a runtime check for an explicit adjoint buffer or an attached array
+        gradient. Record the parameter so the CPU dispatcher can specialize
+        launches without divisor gradients.
+
+        Keep the original call when a computed divisor, a mutable copy, or an
+        intervening custom adjoint can route the gradient elsewhere.
+        Deterministic code generation also keeps the original call.
+        """
         if func.namespace != "wp::" or name != "mod" or adj.deterministic.enabled or len(args) != 2:
             return name, arg_str
 
