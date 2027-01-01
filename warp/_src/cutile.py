@@ -725,6 +725,42 @@ _WRAPPER_SYMBOL_PLACEHOLDER = "__WP_FOREIGN_SYMBOL__"
 _DECL_NAME_PLACEHOLDER = "__WP_FOREIGN_DECL__"
 """Sentinel declaration name used to emit the bytecode contract before the digest-derived name exists."""
 
+_NAMESPACE_PLACEHOLDER = "__WP_FOREIGN_NS__"
+"""Sentinel namespace used to isolate ``wp::`` symbols per foreign-function LTOIR."""
+
+_WP_HEADER_END = '#include "deterministic.h"\n'
+"""End of Warp's native header includes in ``cuda_module_header`` where ``#define wp`` is closed."""
+
+
+def _scope_wp_namespace(source: str) -> str:
+    """Scope ``#define wp`` to Warp's native headers, then restore ``wp`` as a namespace alias.
+
+    Keeping ``#define wp`` active across user code would alter ``#ifdef wp`` checks
+    and let ``#undef wp`` break later generated references; ending the macro right
+    after ``deterministic.h`` and aliasing ``namespace wp`` preserves canonical
+    ``wp_foreign_ns_<digest>::...`` linkage without leaking the macro.
+    """
+    head, sep, tail = source.partition(_WP_HEADER_END)
+    if not sep:
+        raise RuntimeError(
+            "Generated CUDA source is missing '#include \"deterministic.h\"' anchor for wp namespace isolation"
+        )
+    return (
+        f"#define wp {_NAMESPACE_PLACEHOLDER}\n{head}{sep}#undef wp\nnamespace wp = {_NAMESPACE_PLACEHOLDER};\n{tail}"
+    )
+
+
+def _instantiate_wp_namespace(source: str, wp_ns: str) -> str:
+    """Substitute the scoped ``wp`` placeholder directives with ``wp_ns``."""
+    for template, target in (
+        (f"#define wp {_NAMESPACE_PLACEHOLDER}\n", f"#define wp {wp_ns}\n"),
+        (f"namespace wp = {_NAMESPACE_PLACEHOLDER};\n", f"namespace wp = {wp_ns};\n"),
+    ):
+        if template not in source:
+            raise RuntimeError(f"Generated CUDA source is missing '{template.strip()}' for wp namespace isolation")
+        source = source.replace(template, target, 1)
+    return source
+
 
 def _digest_fields(*parts) -> str:
     """Hash heterogeneous fields with length framing.
@@ -801,7 +837,11 @@ def _check_operand_names(operands: Sequence[_Operand], func_key: str) -> None:
                 f"'{func_key}': operand name collision on '{op.name}'; parameter names may not clash with "
                 "generated operand names (ret0..retN, <array>_ptr, <array>_shape0..N)"
             )
-        if _WRAPPER_SYMBOL_PLACEHOLDER in op.name or _DECL_NAME_PLACEHOLDER in op.name:
+        if (
+            _WRAPPER_SYMBOL_PLACEHOLDER in op.name
+            or _DECL_NAME_PLACEHOLDER in op.name
+            or _NAMESPACE_PLACEHOLDER in op.name
+        ):
             raise ValueError(
                 f"'{func_key}': parameter '{op.name}' contains a token reserved by the foreign-function wrapper; rename it"
             )
@@ -970,7 +1010,7 @@ def _validate_declaration(func, num_worker_warps: int, scope: str) -> None:
         )
     if func.key.startswith("_wp_"):
         raise ValueError(f"Function key '{func.key}' uses the reserved prefix '_wp_'; pass another @wp.func(name=...)")
-    for placeholder in (_WRAPPER_SYMBOL_PLACEHOLDER, _DECL_NAME_PLACEHOLDER):
+    for placeholder in (_WRAPPER_SYMBOL_PLACEHOLDER, _DECL_NAME_PLACEHOLDER, _NAMESPACE_PLACEHOLDER):
         if placeholder in func.key:
             raise ValueError(f"Function name may not contain the reserved token '{placeholder}'")
     for arg in func.adj.args:
@@ -1054,6 +1094,13 @@ def _plan_foreign(ct: object, func: warp._src.context.Function, num_worker_warps
         source = "#define BVH_SCRATCH_STACK 1\n" + source
     if layout.smem_bytes > 0:
         source = "#define WP_TILE_EXTERNAL_SHARED_STORAGE\n" + source
+    # Isolate Warp's native namespace per exported artifact: builtin.h and the
+    # other native headers define inline functions, templates, and struct
+    # methods in namespace wp with linkonce_odr linkage under LTOIR. When two
+    # exported functions with different build options (such as fast_math) are
+    # linked into one cuTile kernel, the linker otherwise deduplicates those
+    # wp:: symbols and silently runs both calls under one module's math mode.
+    source = _scope_wp_namespace(source)
 
     return _ForeignPlan(
         source=source,
@@ -1952,6 +1999,7 @@ def export_func(
     # guarantees it is a plain identifier)
     symbol = f"wp_foreign_{func.key}_{digest}"
     decl_name = f"{func.key}_{digest}"
+    wp_ns = f"wp_foreign_ns_{digest}"
 
     # one NVRTC compile: the shared per-invocation code plus one thin
     # extern "C" wrapper (= one linkable symbol) per declared length
@@ -1962,7 +2010,8 @@ def export_func(
     # it was packed from identical inputs and needs neither NVRTC nor tileiras
     tilelib_path = os.path.join(_cache_dir(), f"{symbol}.{arch}.tilelib")
     if not os.path.isfile(tilelib_path):
-        ltoir_path = _compile_ltoir(plan.source + wrappers, symbol, arch, build_options=build_options)
+        ltoir_source = _instantiate_wp_namespace(plan.source, wp_ns)
+        ltoir_path = _compile_ltoir(ltoir_source + wrappers, symbol, arch, build_options=build_options)
         iface, impl = emit(decl_name, symbol)
         _pack_tilelib(iface, impl, ltoir_path, tilelib_path, tileiras)
 

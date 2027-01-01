@@ -561,6 +561,136 @@ class TestCutileHelpers(unittest.TestCase):
                 _cutile._check_tileiras_release("/tk/odd/tileiras")
             _cutile._check_tileiras_release("/tk/13.5/tileiras")
 
+    def test_wp_namespace_isolation_per_digest(self):
+        """Isolate Warp's native wp namespace per content-digest LTOIR build."""
+        fake_ct = types.SimpleNamespace(
+            float32="f32",
+            float64="f64",
+            int32="i32",
+            int64="i64",
+            uint32="u32",
+            uint64="u64",
+            int16="i16",
+            uint16="u16",
+            int8="i8",
+            uint8="u8",
+        )
+        fake_tp = types.SimpleNamespace(
+            Tilelib=lambda path, version: types.SimpleNamespace(path=path, version=version),
+            foreign_call=lambda **_kw: None,
+        )
+        fake_device = types.SimpleNamespace(is_cuda=True, arch=86, max_shared_memory_per_block=49152)
+
+        @wp.func(module="cutile_ns_fast_test")
+        def ns_sin_fast(x: float) -> float:
+            return wp.sin(x)
+
+        @wp.func(module="cutile_ns_precise_test")
+        def ns_sin_precise(x: float) -> float:
+            return wp.sin(x)
+
+        # The scoped placeholder directives must wrap only Warp's native headers and be rejected in user identifiers.
+        plan = _cutile._plan_foreign(fake_ct, ns_sin_precise, 4, "thread")
+        self.assertTrue(plan.source.startswith(f"#define wp {_cutile._NAMESPACE_PLACEHOLDER}\n"))
+        self.assertIn(
+            f'#include "deterministic.h"\n#undef wp\nnamespace wp = {_cutile._NAMESPACE_PLACEHOLDER};\n', plan.source
+        )
+        with self.assertRaisesRegex(RuntimeError, "deterministic.h"):
+            _cutile._scope_wp_namespace("// missing header anchor\n")
+        op = _cutile._Operand(_cutile._NAMESPACE_PLACEHOLDER, "float", fake_ct.float32, by_value=True)
+        with self.assertRaisesRegex(ValueError, "token reserved"):
+            _cutile._check_operand_names([op], "bad_op")
+        orig_key = ns_sin_precise.key
+        try:
+            ns_sin_precise.key = _cutile._NAMESPACE_PLACEHOLDER
+            with self.assertRaisesRegex(ValueError, "reserved token"):
+                _cutile._validate_declaration(ns_sin_precise, 4, "thread")
+        finally:
+            ns_sin_precise.key = orig_key
+
+        fake_modules = {
+            "cuda": types.ModuleType("cuda"),
+            "cuda.tile": fake_ct,
+            "cuda.tile_preview": fake_tp,
+        }
+
+        def export_and_capture(exports):
+            """Run export_func with mocked toolchain/backend and return (handles, captured compile args)."""
+            captured = []
+
+            def fake_compile_ltoir(source, symbol, arch, build_options=None):
+                captured.append((source, symbol, arch, dict(build_options or {})))
+                return f"/tmp/{symbol}.{arch}.ltoir"
+
+            with tempfile.TemporaryDirectory() as cache_dir:
+                with (
+                    unittest.mock.patch.dict(sys.modules, fake_modules),
+                    unittest.mock.patch.object(wp, "get_device", return_value=fake_device),
+                    unittest.mock.patch.object(_cutile, "_cache_dir", return_value=cache_dir),
+                    unittest.mock.patch.object(_cutile, "_compiler_runtime_fingerprint", return_value="rt000000"),
+                    unittest.mock.patch.object(_cutile, "_toolchain_fingerprint", return_value="tc000000"),
+                    unittest.mock.patch.object(_cutile, "_find_tileiras", return_value="/fake/tileiras"),
+                    unittest.mock.patch.object(_cutile, "_check_tileiras_release"),
+                    unittest.mock.patch.object(_cutile, "_emit_tilelib_modules", return_value=(b"if", b"im")),
+                    unittest.mock.patch.object(_cutile, "_compile_ltoir", side_effect=fake_compile_ltoir),
+                    unittest.mock.patch.object(_cutile, "_pack_tilelib"),
+                ):
+                    handles = []
+                    for fn, fast_math in exports:
+                        if fast_math is not None:
+                            wp.set_module_options({"fast_math": fast_math}, module=fn.module)
+                        handles.append(wpct.export_func(fn, device=fake_device))
+            return handles, captured
+
+        orig_fast = ns_sin_fast.module.options.get("fast_math", False)
+        orig_precise = ns_sin_precise.module.options.get("fast_math", False)
+        try:
+            handles, captured = export_and_capture(
+                [
+                    (ns_sin_fast, True),
+                    (ns_sin_precise, False),
+                    # Also verify the same @wp.func exported twice with opposite fast_math settings.
+                    (ns_sin_precise, True),
+                    (ns_sin_precise, False),
+                ]
+            )
+        finally:
+            wp.set_module_options({"fast_math": orig_fast}, module=ns_sin_fast.module)
+            wp.set_module_options({"fast_math": orig_precise}, module=ns_sin_precise.module)
+
+        self.assertEqual(len(captured), 4)
+        expected_ns = [f"wp_foreign_ns_{h.version}" for h in handles]
+        for (src, _sym, _arch, _opts), ns in zip(captured, expected_ns, strict=True):
+            self.assertTrue(src.startswith(f"#define wp {ns}\n"))
+            self.assertIn(f'#include "deterministic.h"\n#undef wp\nnamespace wp = {ns};\n', src)
+            self.assertNotIn(_cutile._NAMESPACE_PLACEHOLDER, src)
+        self.assertNotEqual(expected_ns[0], expected_ns[1])
+        self.assertNotEqual(expected_ns[2], expected_ns[3])
+        self.assertTrue(captured[0][3]["fast_math"])
+        self.assertFalse(captured[1][3]["fast_math"])
+        self.assertTrue(captured[2][3]["fast_math"])
+        self.assertFalse(captured[3][3]["fast_math"])
+
+        # Verify macro scoping (no leakage into @wp.func_native) and count=1 substitution.
+        sentinel_line = f"#define wp {_cutile._NAMESPACE_PLACEHOLDER}"
+
+        @wp.func_native(snippet=f"// {sentinel_line}\n#ifdef wp\nreturn -1.0f;\n#endif\nreturn x;\n")
+        def ns_sentinel_native(x: float) -> float: ...
+
+        @wp.func(module="cutile_ns_sentinel_test")
+        def ns_sentinel_caller(x: float) -> float:
+            return ns_sentinel_native(x)
+
+        sent_handles, sentinel_captured = export_and_capture([(ns_sentinel_caller, None)])
+        self.assertEqual(len(sentinel_captured), 1)
+        sent_src = sentinel_captured[0][0]
+        sent_ns = f"wp_foreign_ns_{sent_handles[0].version}"
+        self.assertTrue(sent_src.startswith(f"#define wp {sent_ns}\n"))
+        undef_pos = sent_src.index(f"#undef wp\nnamespace wp = {sent_ns};\n")
+        ifdef_pos = sent_src.index("#ifdef wp")
+        self.assertLess(undef_pos, ifdef_pos)
+        self.assertIn(f"// {sentinel_line}", sent_src)
+
 
 add_function_test(TestCutileHelpers, "test_array_pointer_args", test_array_pointer_args, devices=cuda_test_devices)
 
@@ -997,11 +1127,10 @@ def test_module_build_options_honored(test, device):
     xs = wp.array(x_np, dtype=wp.float32, device=device)
 
     def run(fast_math):
-        """Declare and call sin_probe under the given fast_math option; return (version, result, wp.launch reference)."""
+        """Declare and call sin_probe under the given fast_math option; return (handle, result, wp.launch reference)."""
         wp.set_module_options({"fast_math": fast_math}, module=module)
         wp_sin_probe = wpct.export_func(sin_probe, device=device)
 
-        # one kernel per build: two builds linked into one kernel share one math mode
         @ct.kernel(num_worker_warps=NUM_WARPS)
         def sin_probe_cutile_kernel(xs, out):
             ct.store(out, (0,), wp_sin_probe(ct.load(xs, (0,), shape=(NUM_THREADS,))))
@@ -1010,12 +1139,12 @@ def test_module_build_options_honored(test, device):
         _launch_cutile(device, sin_probe_cutile_kernel, (xs, out))
         expected = wp.zeros(NUM_THREADS, dtype=wp.float32, device=device)
         wp.launch(sin_probe_reference, dim=NUM_THREADS, inputs=[xs, expected], device=device)
-        return wp_sin_probe.version, out.numpy(), expected.numpy()
+        return wp_sin_probe, out.numpy(), expected.numpy()
 
     original = module.options.get("fast_math", False)
     try:
-        version_fast, out_fast, expected_fast = run(True)
-        version_precise, out_precise, expected_precise = run(False)
+        wp_sin_fast, out_fast, expected_fast = run(True)
+        wp_sin_precise, out_precise, expected_precise = run(False)
     finally:
         wp.set_module_options({"fast_math": original}, module=module)
     # the two builds must differ on these inputs, or the comparisons below prove nothing
@@ -1024,7 +1153,32 @@ def test_module_build_options_honored(test, device):
     # and the tilelib identity tracks the option
     np.testing.assert_array_equal(out_fast, expected_fast)
     np.testing.assert_array_equal(out_precise, expected_precise)
-    test.assertNotEqual(version_fast, version_precise)
+    test.assertNotEqual(wp_sin_fast.version, wp_sin_precise.version)
+
+    # Both math modes linked into the same cuTile kernel must stay isolated regardless of call order.
+    @ct.kernel(num_worker_warps=NUM_WARPS)
+    def mixed_fast_then_precise_cutile_kernel(xs, out_fast, out_precise):
+        x = ct.load(xs, (0,), shape=(NUM_THREADS,))
+        ct.store(out_fast, (0,), wp_sin_fast(x))
+        ct.store(out_precise, (0,), wp_sin_precise(x))
+
+    @ct.kernel(num_worker_warps=NUM_WARPS)
+    def mixed_precise_then_fast_cutile_kernel(xs, out_precise, out_fast):
+        x = ct.load(xs, (0,), shape=(NUM_THREADS,))
+        ct.store(out_precise, (0,), wp_sin_precise(x))
+        ct.store(out_fast, (0,), wp_sin_fast(x))
+
+    mixed_fast_1 = wp.zeros(NUM_THREADS, dtype=wp.float32, device=device)
+    mixed_precise_1 = wp.zeros(NUM_THREADS, dtype=wp.float32, device=device)
+    _launch_cutile(device, mixed_fast_then_precise_cutile_kernel, (xs, mixed_fast_1, mixed_precise_1))
+    np.testing.assert_array_equal(mixed_fast_1.numpy(), expected_fast)
+    np.testing.assert_array_equal(mixed_precise_1.numpy(), expected_precise)
+
+    mixed_precise_2 = wp.zeros(NUM_THREADS, dtype=wp.float32, device=device)
+    mixed_fast_2 = wp.zeros(NUM_THREADS, dtype=wp.float32, device=device)
+    _launch_cutile(device, mixed_precise_then_fast_cutile_kernel, (xs, mixed_precise_2, mixed_fast_2))
+    np.testing.assert_array_equal(mixed_precise_2.numpy(), expected_precise)
+    np.testing.assert_array_equal(mixed_fast_2.numpy(), expected_fast)
 
     # fuse_fp=False cannot be guaranteed: contraction is decided when
     # tileiras links the kernel, so declaring under it warns (Warp's logger
