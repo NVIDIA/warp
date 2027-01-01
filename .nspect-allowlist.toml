@@ -1,5 +1,30 @@
 version = "1.0.0"
 
+# Each path is a regex matched from the start of the "Package Location" in the
+# nSpect report. For uv.lock findings that is a dependency chain, not a file path.
+[[oss.excluded.directories]]
+paths = [ "warp-lang/.*/-uv/nvidia-sphinx-theme/.*/soupsieve/" ]
+comment = "soupsieve is only a transitive dependency of the optional docs extra and is not shipped with Warp."
+nspect_ids = [ "NSPECT-FJNW-03DX" ]
+
+[[oss.excluded.directories]]
+paths = [
+    "warp-lang/.*/-uv/pillow/",
+    "warp-lang/.*/-uv/matplotlib/.*/pillow/",
+]
+comment = "Pillow is only a dependency of optional extras such as examples and is not shipped with Warp."
+nspect_ids = [ "NSPECT-FJNW-03DX" ]
+
+[[oss.excluded.directories]]
+paths = [ "warp-lang/.*/-uv/.*/docutils/" ]
+comment = "docutils is only a transitive dependency of the optional docs extra and is not shipped with Warp."
+nspect_ids = [ "NSPECT-FJNW-03DX" ]
+
+[[oss.excluded.directories]]
+paths = [ "warp-lang/.*/-uv/torch/.*/setuptools/" ]
+comment = "setuptools is only a dependency of PyTorch in the optional torch extras and is not shipped with Warp."
+nspect_ids = [ "NSPECT-FJNW-03DX" ]
+
 [[pulse-trufflehog.files]]
 file = "tools/packman/config.packman.xml"
 
