@@ -731,6 +731,42 @@ def test_while_half_condition(test: unittest.TestCase, device):
 
 
 @wp.kernel
+def float16_truth_value(x: wp.array[wp.float16], out: wp.array[wp.bool]):
+    h = x[0]
+    if h:
+        out[0] = True
+    out[1] = h and True
+    out[2] = h or False
+    out[3] = bool(h)
+
+
+# Own module, so the bfloat16 code is compiled only on the devices that launch it.
+@wp.kernel(module="unique")
+def bfloat16_truth_value(x: wp.array[wp.bfloat16], out: wp.array[wp.bool]):
+    h = x[0]
+    if h:
+        out[0] = True
+    out[1] = h and True
+    out[2] = h or False
+    out[3] = bool(h)
+
+
+def test_half_truth_value(test: unittest.TestCase, device):
+    """Verify that every nonzero half-precision value, including a fraction and NaN, is true in a kernel."""
+    cases = [(wp.float16, float16_truth_value)]
+    if device.is_cpu or device.arch >= 80:
+        cases.append((wp.bfloat16, bfloat16_truth_value))
+
+    for dtype, kernel in cases:
+        for value, expected in ((0.0, False), (-0.0, False), (0.5, True), (float("nan"), True)):
+            with test.subTest(dtype=dtype.__name__, value=value):
+                x = wp.array([value], dtype=dtype, device=device)
+                out = wp.zeros(4, dtype=wp.bool, device=device)
+                wp.launch(kernel, dim=1, inputs=[x, out], device=device)
+                np.testing.assert_array_equal(out.numpy(), [expected] * 4)
+
+
+@wp.kernel
 def scalar_condition_mutated_in_while_kernel(
     x: wp.array[float], out: wp.array[float], flags: wp.array[int], initial: int, n: int
 ):
@@ -840,6 +876,7 @@ add_function_test(
 
 add_function_test(TestConditional, "test_while_array_condition", test_while_array_condition, devices=devices)
 add_function_test(TestConditional, "test_while_half_condition", test_while_half_condition, devices=devices)
+add_function_test(TestConditional, "test_half_truth_value", test_half_truth_value, devices=devices)
 
 
 if __name__ == "__main__":
