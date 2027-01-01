@@ -4778,7 +4778,17 @@ class Adjoint:
             if adj.is_constant_iter_symbol(name) and isinstance(var, Var) and var.constant is not None:
                 adj.symbols[name] = adj.add_builtin_call("copy", [var])
 
+    def check_loop_else(adj, node):
+        if node.orelse:
+            keyword = "for" if isinstance(node, ast.For) else "while"
+            raise WarpCodegenError(
+                f"The `else` clause of a `{keyword}` loop is not supported in kernels. "
+                "Set a flag before `break` and test it after the loop instead."
+            )
+
     def emit_While(adj, node):
+        adj.check_loop_else(node)
+
         adj._promote_mutated_iter_constants(node.body)
         adj.begin_while(node.test)
 
@@ -4944,6 +4954,8 @@ class Adjoint:
         return sym in adj.loop_const_iter_symbols
 
     def emit_For(adj, node):
+        adj.check_loop_else(node)
+
         # try and unroll simple range() statements that use constant args
         unroll_range = adj.get_unroll_range(node)
 

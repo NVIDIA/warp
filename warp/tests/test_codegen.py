@@ -960,6 +960,48 @@ def test_for_iter_mutated_reuse_in_dynamic_loop(test, device):
     assert_np_equal(out.numpy(), np.array([4], dtype=np.int32))
 
 
+def test_error_loop_else(test, device):
+    """Verify that the ``else`` clause of a loop is rejected instead of being dropped."""
+
+    @wp.kernel(module="unique")
+    def static_for_else_kernel(out: wp.array[wp.int32]):
+        # no `break`, since that would prevent the loop from being unrolled
+        for i in range(3):
+            out[i] = 0
+        else:  # noqa: PLW0120
+            out[0] = 1
+
+    @wp.kernel(module="unique")
+    def dynamic_for_else_kernel(out: wp.array[wp.int32]):
+        for i in range(out.shape[0]):
+            if out[i] > 0:
+                break
+        else:
+            out[0] = 1
+
+    @wp.kernel(module="unique")
+    def while_else_kernel(out: wp.array[wp.int32]):
+        i = int(0)
+        while i < 3:
+            if out[i] > 0:
+                break
+            i += 1
+        else:
+            out[0] = 1
+
+    out = wp.zeros(3, dtype=wp.int32, device=device)
+    for kernel, keyword in (
+        (static_for_else_kernel, "for"),
+        (dynamic_for_else_kernel, "for"),
+        (while_else_kernel, "while"),
+    ):
+        with test.subTest(kernel=kernel.key):
+            with test.assertRaisesRegex(
+                wp.WarpCodegenError, rf"The `else` clause of a `{keyword}` loop is not supported in kernels"
+            ):
+                wp.launch(kernel, dim=1, inputs=[out], device=device)
+
+
 def test_error_return_annotation_mismatch(test, device):
     @wp.func
     def foo_1(x: wp.int32) -> wp.int16:
@@ -4268,6 +4310,7 @@ add_function_test(
     name="test_error_mutating_constant_in_dynamic_loop",
     devices=devices,
 )
+add_function_test(TestCodeGen, func=test_error_loop_else, name="test_error_loop_else", devices=devices)
 add_function_test(
     TestCodeGen,
     func=test_for_iter_reused_in_dynamic_loop,

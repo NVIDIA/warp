@@ -13,6 +13,7 @@ To achieve good performance on GPUs some dynamic language features are not suppo
 
 * Lambda functions
 * List comprehensions
+* The ``else`` clause of ``for`` and ``while`` loops
 * Exceptions
 * Recursion
 * Runtime evaluation of expressions, e.g.: eval()
