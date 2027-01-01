@@ -3102,7 +3102,9 @@ def JetSpace(slots, dtype=None, *, width=None):
 
 
         @wp.func
-        def spring_directional_derivative(x0: wp.vec3, x1: wp.vec3, v0: wp.vec3, v1: wp.vec3):
+        def spring_directional_derivative(
+            x0: wp.vec3, x1: wp.vec3, v0: wp.vec3, v1: wp.vec3
+        ):
             # Derivative along the combined direction (v0, v1).
             x0_jet, x1_jet = J1.directional(x0, x1, v0, v1)
             return spring_energy(x0_jet, x1_jet).grad[0]

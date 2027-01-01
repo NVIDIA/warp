@@ -1190,15 +1190,24 @@ def swept_volume_mesh(
         >>> import numpy as np
         >>> import warp as wp
         >>> import warp.geometry as geo
-        >>> points = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        >>> points = np.array(
+        ...     [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        ... )
         >>> faces = [0, 2, 1, 0, 3, 2, 0, 1, 3, 1, 2, 3]
-        >>> tet = wp.Mesh(wp.array(points, dtype=wp.vec3), wp.array(faces, dtype=wp.int32), support_winding_number=True)
+        >>> tet = wp.Mesh(
+        ...     wp.array(points, dtype=wp.vec3),
+        ...     wp.array(faces, dtype=wp.int32),
+        ...     support_winding_number=True,
+        ... )
         >>> xforms = np.zeros((1, 8, 7), dtype=np.float32)  # one mesh, eight poses
         >>> xforms[..., 6] = 1.0  # identity quaternions
         >>> xforms[0, :, 0] = np.linspace(0.0, 1.0, 8)  # translate along x
         >>> voxel_size = 0.05
         >>> vertices, indices = geo.swept_volume_mesh(
-        ...     [tet], xforms, voxel_size=voxel_size, threshold=0.5 * np.sqrt(3.0) * voxel_size
+        ...     [tet],
+        ...     xforms,
+        ...     voxel_size=voxel_size,
+        ...     threshold=0.5 * np.sqrt(3.0) * voxel_size,
         ... )
         >>> v = vertices.numpy()
         >>> bool(np.all(v.min(axis=0) <= 0.0) and np.all(v.max(axis=0) >= [2.0, 1.0, 1.0]))

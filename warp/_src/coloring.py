@@ -139,7 +139,9 @@ def graph_coloring_balance(
             edges = wp.array([[0, 1], [1, 2], [2, 3]], dtype=wp.int32, device="cpu")
             colors = wp.empty(4, dtype=wp.int32, device="cpu")
 
-            color_count = wp.utils.graph_coloring_assign(edges, colors, wp.utils.GraphColoringAlgorithm.MCS)
+            color_count = wp.utils.graph_coloring_assign(
+                edges, colors, wp.utils.GraphColoringAlgorithm.MCS
+            )
             ratio = wp.utils.graph_coloring_balance(edges, colors, color_count, 1.1)
     """
     from warp._src.context import runtime  # noqa: PLC0415

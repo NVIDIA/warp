@@ -152,7 +152,9 @@ def closest_point_seg_seg(p0: wp.vec3, p1: wp.vec3, q0: wp.vec3, q1: wp.vec3):
         >>> import warp.geometry
         >>> p0, p1 = wp.vec3(-1.0, 0.0, 1.0), wp.vec3(1.0, 0.0, 1.0)
         >>> q0, q1 = wp.vec3(0.0, -1.0, 0.0), wp.vec3(0.0, 3.0, 0.0)
-        >>> s, t, distance_squared, p_feature, q_feature = wp.geometry.closest_point_seg_seg(p0, p1, q0, q1)
+        >>> s, t, distance_squared, p_feature, q_feature = (
+        ...     wp.geometry.closest_point_seg_seg(p0, p1, q0, q1)
+        ... )
         >>> s, t, distance_squared
         (0.5, 0.25, 1.0)
         >>> p0 + s * (p1 - p0)  # closest point on the first segment
@@ -304,15 +306,24 @@ def closest_point_seg_tri(p0: wp.vec3, p1: wp.vec3, v0: wp.vec3, v1: wp.vec3, v2
         >>> import warp as wp
         >>> import warp.geometry
         >>> p0, p1 = wp.vec3(1.0, -1.0, -1.0), wp.vec3(1.0, -1.0, 3.0)
-        >>> v0, v1, v2 = wp.vec3(0.0, 0.0, 0.0), wp.vec3(2.0, 0.0, 0.0), wp.vec3(0.0, 2.0, 0.0)
-        >>> t, bary, distance_squared, seg_feature, tri_feature = wp.geometry.closest_point_seg_tri(p0, p1, v0, v1, v2)
+        >>> v0, v1, v2 = (
+        ...     wp.vec3(0.0, 0.0, 0.0),
+        ...     wp.vec3(2.0, 0.0, 0.0),
+        ...     wp.vec3(0.0, 2.0, 0.0),
+        ... )
+        >>> t, bary, distance_squared, seg_feature, tri_feature = (
+        ...     wp.geometry.closest_point_seg_tri(p0, p1, v0, v1, v2)
+        ... )
         >>> t, bary, distance_squared
         (0.25, vec2f([0.5, 0.0]), 1.0)
         >>> p0 + t * (p1 - p0)  # closest point on the segment
         vec3f([1.0, -1.0, 0.0])
-        >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on the triangle
+        >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on triangle
         vec3f([1.0, 0.0, 0.0])
-        >>> wp.geometry.SegmentFeature(seg_feature), wp.geometry.TriangleFeature(tri_feature)
+        >>> (
+        ...     wp.geometry.SegmentFeature(seg_feature),
+        ...     wp.geometry.TriangleFeature(tri_feature),
+        ... )
         (<SegmentFeature.EDGE: 2>, <TriangleFeature.EDGE_01: 3>)
     """
     t, v, w, d2, seg_feature, tri_feature = _segment_triangle(p0, p1, v0, v1, v2)
@@ -503,11 +514,17 @@ def closest_point_point_tri(p: wp.vec3, v0: wp.vec3, v1: wp.vec3, v2: wp.vec3):
         >>> import warp as wp
         >>> import warp.geometry
         >>> p = wp.vec3(0.5, 1.0, 2.0)
-        >>> v0, v1, v2 = wp.vec3(0.0, 0.0, 0.0), wp.vec3(2.0, 0.0, 0.0), wp.vec3(0.0, 2.0, 0.0)
-        >>> bary, distance_squared, feature = wp.geometry.closest_point_point_tri(p, v0, v1, v2)
+        >>> v0, v1, v2 = (
+        ...     wp.vec3(0.0, 0.0, 0.0),
+        ...     wp.vec3(2.0, 0.0, 0.0),
+        ...     wp.vec3(0.0, 2.0, 0.0),
+        ... )
+        >>> bary, distance_squared, feature = wp.geometry.closest_point_point_tri(
+        ...     p, v0, v1, v2
+        ... )
         >>> bary, distance_squared
         (vec2f([0.25, 0.5]), 4.0)
-        >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on the triangle
+        >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on triangle
         vec3f([0.5, 1.0, 0.0])
         >>> wp.geometry.TriangleFeature(feature)
         <TriangleFeature.FACE: 6>

@@ -647,7 +647,13 @@ def from_dlpack(source, dtype=None, hint=None) -> warp.array | warp.Texture:
                 tensor = torch.arange(12, dtype=torch.float32, device=device).reshape(4, 3)
                 points = wp.from_dlpack(tensor, dtype=wp.vec3)
                 translated = wp.empty_like(points)
-                wp.launch(translate_points, dim=len(points), inputs=[points], outputs=[translated], device=device)
+                wp.launch(
+                    translate_points,
+                    dim=len(points),
+                    inputs=[points],
+                    outputs=[translated],
+                    device=device,
+                )
 
         If the last reference to the imported buffer could be dropped before
         the Warp kernel completes, keep ``tensor`` or ``points`` alive until

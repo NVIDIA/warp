@@ -3254,7 +3254,9 @@ class ModuleBuildOptions:
 
     Example::
 
-        build_options = wp.ModuleBuildOptions(extra_cuda_include_dirs=["/path/to/include"])
+        build_options = wp.ModuleBuildOptions(
+            extra_cuda_include_dirs=["/path/to/include"]
+        )
         wp.set_module_options({"extra_build_options": build_options})
 
     Changes to an instance take effect when it is passed to
@@ -10123,14 +10125,18 @@ def get_cpu_kernel_cache_key(*, cpu_compiler_flags: str | None = None) -> str:
 
             import warp as wp
 
-            archive = Path("kernel-caches") / f"warp-cpu-{wp.get_cpu_kernel_cache_key()}.zip"
+            archive = (
+                Path("kernel-caches") / f"warp-cpu-{wp.get_cpu_kernel_cache_key()}.zip"
+            )
 
             if archive.exists():
                 shutil.unpack_archive(archive, wp.config.kernel_cache_dir)
 
             # Run your CPU kernels here, then save the updated cache.
             archive.parent.mkdir(parents=True, exist_ok=True)
-            shutil.make_archive(str(archive.with_suffix("")), "zip", wp.config.kernel_cache_dir)
+            shutil.make_archive(
+                str(archive.with_suffix("")), "zip", wp.config.kernel_cache_dir
+            )
 
         Persist ``kernel-caches`` across runs. This example updates one archive
         per target; append a dependency and source hash for immutable caches.
@@ -11028,7 +11034,9 @@ class RegisteredGLBuffer:
         # copy some data to the GL buffer
         glBindBuffer(GL_ARRAY_BUFFER, gl_buffer_id)
         gl_data = np.arange(1024, dtype=np.float32)
-        glBufferData(GL_ARRAY_BUFFER, gl_data.nbytes, gl_data.ctypes.data, GL_DYNAMIC_DRAW)
+        glBufferData(
+            GL_ARRAY_BUFFER, gl_data.nbytes, gl_data.ctypes.data, GL_DYNAMIC_DRAW
+        )
         glBindBuffer(GL_ARRAY_BUFFER, 0)
 
         # register the GL buffer with CUDA
