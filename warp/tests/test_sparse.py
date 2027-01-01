@@ -525,6 +525,81 @@ def test_bsr_nnz_sync_transfer(test, device):
     test.assertIs(matrix._nnz_sync_transfer, transfer)
 
 
+def test_bsr_axpy_padded_blocks(test, device):
+    """Verify padded bsr_axpy preserves all block entries when inserting columns before existing y blocks."""
+    # 2x3 block matrix with 2x2 blocks where x inserts columns before y's existing columns on both rows
+    x_vals = np.array(
+        [
+            [[1.0, 2.0], [3.0, 4.0]],
+            [[5.0, 6.0], [7.0, 8.0]],
+            [[9.0, 10.0], [11.0, 12.0]],
+        ],
+        dtype=np.float32,
+    )
+    x = bsr_from_triplets(
+        2,
+        3,
+        rows=wp.array([0, 1, 1], dtype=int, device=device),
+        columns=wp.array([0, 0, 2], dtype=int, device=device),
+        values=wp.array(x_vals, dtype=wp.mat22, device=device),
+    )
+
+    y_vals = np.array(
+        [
+            [[10.0, 20.0], [30.0, 40.0]],
+            [[50.0, 60.0], [70.0, 80.0]],
+            [[90.0, 100.0], [110.0, 120.0]],
+        ],
+        dtype=np.float32,
+    )
+    y = bsr_zeros(2, 3, wp.mat22, device=device, row_capacity=3)
+    bsr_set_from_triplets(
+        y,
+        rows=wp.array([0, 1, 1], dtype=int, device=device),
+        columns=wp.array([1, 1, 2], dtype=int, device=device),
+        values=wp.array(y_vals, dtype=wp.mat22, device=device),
+        topology="padded",
+    )
+
+    expected = 2.0 * _bsr_to_dense(x) + 3.0 * _bsr_to_dense(y)
+    bsr_axpy(x, y, alpha=2.0, beta=3.0, topology="padded")
+    _assert_bsr_active_columns(test, y, [[0, 1], [0, 1, 2]])
+    assert_np_equal(_bsr_to_dense(y), expected)
+
+    # Also exercise 6x6 blocks (36 lanes/row > 32-thread CUDA warp) across many rows
+    # to catch cross-warp/cross-block races on y.columns during padded value merging.
+    num_rows = 256
+    block_dim = 6
+    mat66 = wp.types.matrix((block_dim, block_dim), wp.float32)
+    rows = wp.array(np.arange(num_rows, dtype=np.int32), device=device)
+    x_large = bsr_from_triplets(
+        num_rows,
+        3,
+        rows=rows,
+        columns=wp.array(np.zeros(num_rows, dtype=np.int32), device=device),
+        values=wp.array(np.ones((num_rows, block_dim, block_dim), dtype=np.float32), dtype=mat66, device=device),
+    )
+    y_large = bsr_zeros(num_rows, 3, mat66, device=device, row_capacity=3)
+    bsr_set_from_triplets(
+        y_large,
+        rows=rows,
+        columns=wp.array(np.ones(num_rows, dtype=np.int32), device=device),
+        values=wp.array(np.full((num_rows, block_dim, block_dim), 10.0, dtype=np.float32), dtype=mat66, device=device),
+        topology="padded",
+    )
+    bsr_axpy(x_large, y_large, alpha=2.0, beta=3.0, topology="padded")
+
+    vals = y_large.values.numpy()
+    cols = y_large.columns.numpy()
+    offsets = y_large.offsets.numpy()[:-1]
+    counts = y_large.row_counts.numpy()
+    assert_np_equal(counts, np.full(num_rows, 2, dtype=np.int32))
+    assert_np_equal(cols[offsets], np.zeros(num_rows, dtype=np.int32))
+    assert_np_equal(cols[offsets + 1], np.ones(num_rows, dtype=np.int32))
+    assert_np_equal(vals[offsets], np.full((num_rows, block_dim, block_dim), 2.0, dtype=np.float32))
+    assert_np_equal(vals[offsets + 1], np.full((num_rows, block_dim, block_dim), 30.0, dtype=np.float32))
+
+
 def test_bsr_gapped_layout(test, device):
     A = _make_gapped_csr(device)
     expected_A = np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 4.0]])
@@ -2891,6 +2966,7 @@ add_function_test(
 add_function_test(TestSparse, "test_csr_axpy", make_test_bsr_axpy((1, 1), wp.float32), devices=devices)
 add_function_test(TestSparse, "test_bsr_axpy_1_3", make_test_bsr_axpy((1, 3), wp.float32), devices=devices)
 add_function_test(TestSparse, "test_bsr_axpy_3_3", make_test_bsr_axpy((3, 3), wp.float64), devices=devices)
+add_function_test(TestSparse, "test_bsr_axpy_padded_blocks", test_bsr_axpy_padded_blocks, devices=devices)
 
 add_function_test(TestSparse, "test_csr_mm", make_test_bsr_mm((1, 1), wp.float32), devices=devices)
 add_function_test(TestSparse, "test_bsr_mm_1_3", make_test_bsr_mm((1, 3), wp.float32), devices=devices)
