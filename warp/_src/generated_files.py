@@ -14,7 +14,6 @@ Re-exports ``export_builtins`` and ``export_stubs`` from
 
 from __future__ import annotations
 
-import datetime
 import io
 import os
 from collections.abc import Callable
@@ -81,7 +80,8 @@ def generate_version_header(base_path: str, version: str) -> bool:
     version_header_path = os.path.join(base_path, "warp", "native", "version.h")
 
     def render(file: io.TextIOBase) -> None:
-        file.write(_c_copyright_header(datetime.date.today().year))
+        # Use the year version.h was created. The current year would change the file every January.
+        file.write(_c_copyright_header(2025))
         file.write("#ifndef WP_VERSION_H\n")
         file.write("#define WP_VERSION_H\n\n")
         file.write(f'#define WP_VERSION_STRING "{version}"\n\n')

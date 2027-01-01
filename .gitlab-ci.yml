@@ -521,7 +521,7 @@ linux-aarch64 cu12 test orin:
     - uv sync --extra dev --no-install-package psutil
     - !reference [.snippets, section-end-install-deps]
   script:
-    - uv run --with rmm-cu12 -m warp.tests --maxjobs 4 --timeout 6900 --junit-report-xml rspec.xml -s autodetect --failfast
+    - uv run --with rmm-cu12 -m warp.tests --maxjobs 8 --timeout 6900 --junit-report-xml rspec.xml -s autodetect --failfast
   tags:
     - gpu/orin
 
