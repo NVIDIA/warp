@@ -1442,7 +1442,21 @@ capture_allocation_devices = [device for device in get_test_devices_with_graph_c
 
 
 class TestFemGeometry(unittest.TestCase):
-    pass
+    def test_grid_to_tets_orientation(self):
+        """Test that grid_to_tets returns positively oriented tetrahedra."""
+
+        for dims in ((1, 1, 1), (2, 2, 2), (2, 3, 2)):
+            Nx, Ny, Nz = dims
+            tets = grid_to_tets(Nx, Ny, Nz)
+            coords = np.stack(
+                np.meshgrid(np.arange(Nx + 1), np.arange(Ny + 1), np.arange(Nz + 1), indexing="ij"), axis=-1
+            ).reshape(-1, 3)
+            p = coords[tets]
+            volumes = (
+                np.linalg.det(np.stack([p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], p[:, 3] - p[:, 0]], axis=-1)) / 6.0
+            )
+            self.assertTrue(np.all(volumes > 0))
+            self.assertAlmostEqual(float(volumes.sum()), float(Nx * Ny * Nz))
 
 
 add_function_test(TestFemGeometry, "test_grid_2d", test_grid_2d, devices=devices)
