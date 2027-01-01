@@ -1788,6 +1788,70 @@ def test_solver_capture_replay(test, device):
                         )
 
 
+def test_gmres_extreme_scales(test, device):
+    """Verify GMRES solves well-conditioned systems across extreme matrix scales.
+
+    Covers both the scalar least-squares kernel (restart <= 4 or CPU) and the tiled CUDA
+    least-squares kernel (restart > 4 on CUDA):
+    - Small scales below sqrt(eps**2) where unscaled a*a + b*b < eps**2 triggered false breakdown.
+    - Large float32 scale where a*a and b*b are individually finite but a*a + b*b overflows to +inf.
+    - Tiny float32 subnormal pivot Hi[i] where (1 / Hi[i]) overflowed in the tiled back-solve.
+    """
+    rng = np.random.default_rng(77)
+    n = 8
+    A_base = np.eye(n) + 0.1 * rng.standard_normal((n, n))
+    A_base[0, 0] = 1.5
+    A_base[1, 0] = 1.2
+    b_base = rng.standard_normal(n)
+    b_base[0] = 1.0
+    b_base[1] = 0.0
+    base_expected = np.linalg.solve(A_base, b_base)
+
+    # 1. Small scales below sqrt(eps**2) that falsely triggered Arnoldi breakdown
+    for dtype, a_scale, b_scale, tol in (
+        (wp.float64, 1.0e-16, 1.0e-16, 1.0e-10),
+        (wp.float32, 1.0e-8, 1.0e-8, 1.0e-5),
+    ):
+        np_dtype = np.float32 if dtype == wp.float32 else np.float64
+        A = wp.array((a_scale * A_base).astype(np_dtype), dtype=dtype, device=device)
+        b = wp.array((b_scale * b_base).astype(np_dtype), dtype=dtype, device=device)
+        for restart in (3, 8):
+            with test.subTest(case="small_scale", dtype=dtype.__name__, a_scale=a_scale, restart=restart):
+                x = wp.zeros_like(b)
+                _niter, err, atol = gmres(A, b, x, tol=tol, atol=0.0, restart=restart, maxiter=64, use_graph=False)
+                test.assertTrue(np.all(np.isfinite(x.numpy())), f"non-finite solution: {x.numpy()}")
+                test.assertLessEqual(err, atol)
+                np.testing.assert_allclose(x.numpy(), base_expected, rtol=1.0e-4, atol=1.0e-5)
+
+    # 2. Large float32 entries where a*a and b*b are individually < FLT_MAX but a*a + b*b overflows
+    A_large = wp.array((1.5e19 * A_base).astype(np.float32), dtype=wp.float32, device=device)
+    b_large = wp.array(b_base.astype(np.float32), dtype=wp.float32, device=device)
+    large_expected = base_expected / 1.5e19
+    for restart in (4, 8):
+        with test.subTest(case="givens_sum_overflow", restart=restart):
+            x = wp.zeros_like(b_large)
+            _niter, err, atol = gmres(
+                A_large, b_large, x, tol=1.0e-5, atol=0.0, restart=restart, maxiter=32, use_graph=False
+            )
+            test.assertTrue(np.all(np.isfinite(x.numpy())), f"non-finite solution: {x.numpy()}")
+            test.assertLessEqual(err, atol)
+            np.testing.assert_allclose(x.numpy(), large_expected, rtol=1.0e-4, atol=1.0e-22)
+
+    # 3. Tiny float32 subnormal pivot where 1 / Hi[i] overflows to +inf in tiled back-solve
+    A_tiny_pivot = wp.array([[1.0, 0.0], [1.0e-20, 1.0e-40]], dtype=wp.float32, device=device)
+    b_tiny_pivot = wp.array([1.0, 0.0], dtype=wp.float32, device=device)
+    tiny_pivot_expected = np.array([1.0, -1.0e20], dtype=np.float32)
+    for restart in (3, 8):
+        with test.subTest(case="tiled_tiny_pivot", restart=restart):
+            x = wp.zeros_like(b_tiny_pivot)
+            _niter, err, atol = gmres(
+                A_tiny_pivot, b_tiny_pivot, x, tol=1.0e-5, atol=0.0, restart=restart, maxiter=32, use_graph=False
+            )
+            test.assertTrue(np.all(np.isfinite(x.numpy())), f"non-finite solution: {x.numpy()}")
+            test.assertLessEqual(err, atol)
+            np.testing.assert_allclose(x.numpy(), tiny_pivot_expected, rtol=1.0e-5, atol=0.0)
+
+
 class TestLinearSolvers(unittest.TestCase):
     def test_capturable_solvers_stop_on_cpu(self):
         """Check that solvers without host checks stop at convergence on CPU instead of running maxiter."""
@@ -2242,6 +2306,7 @@ add_function_test(
 add_function_test(
     TestLinearSolvers, "test_float16_preconditioned_solvers", test_float16_preconditioned_solvers, devices=devices
 )
+add_function_test(TestLinearSolvers, "test_gmres_extreme_scales", test_gmres_extreme_scales, devices=devices)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
