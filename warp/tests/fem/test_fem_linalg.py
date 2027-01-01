@@ -308,6 +308,62 @@ def test_array_axpy(test, device):
     assert_np_equal(y.grad.numpy(), beta * np.ones(N))
 
 
+def test_array_axpy_autodiff_inplace_and_mixed_grad(test, device):
+    N = 8
+
+    # In-place: y = alpha * x + beta * x = (alpha + beta) * x -> adj_x = (alpha + beta) * adj_y
+    x = wp.full(N, 2.0, device=device, dtype=float, requires_grad=True)
+    tape = wp.Tape()
+    with tape:
+        fem.linalg.array_axpy(x=x, y=x, alpha=2.0, beta=3.0)
+    np.testing.assert_allclose(x.numpy(), np.full(N, 10.0))
+    x.grad.fill_(1.0)
+    tape.backward()
+    np.testing.assert_allclose(x.grad.numpy(), np.full(N, 5.0))
+
+    # In-place with alpha + beta == 0 -> adj_x = 0
+    x_zero = wp.full(N, 2.0, device=device, dtype=float, requires_grad=True)
+    tape_zero = wp.Tape()
+    with tape_zero:
+        fem.linalg.array_axpy(x=x_zero, y=x_zero, alpha=2.5, beta=-2.5)
+    np.testing.assert_allclose(x_zero.numpy(), np.zeros(N))
+    x_zero.grad.fill_(3.0)
+    tape_zero.backward()
+    np.testing.assert_allclose(x_zero.grad.numpy(), np.zeros(N))
+
+    # x requires_grad=True, y requires_grad=False
+    x_grad = wp.full(N, 1.0, device=device, dtype=float, requires_grad=True)
+    y_nograd = wp.full(N, 2.0, device=device, dtype=float, requires_grad=False)
+    tape_x = wp.Tape()
+    with tape_x:
+        fem.linalg.array_axpy(x=x_grad, y=y_nograd, alpha=3.0, beta=4.0)
+    np.testing.assert_allclose(y_nograd.numpy(), np.full(N, 11.0))
+    tape_x.backward()
+    np.testing.assert_allclose(x_grad.grad.numpy(), np.zeros(N))
+    tape_x.zero()
+
+    # x requires_grad=False, y requires_grad=True with beta != 1.0
+    x_nograd = wp.full(N, 1.0, device=device, dtype=float, requires_grad=False)
+    y_grad = wp.full(N, 2.0, device=device, dtype=float, requires_grad=True)
+    tape_y = wp.Tape()
+    with tape_y:
+        fem.linalg.array_axpy(x=x_nograd, y=y_grad, alpha=3.0, beta=4.0)
+    np.testing.assert_allclose(y_grad.numpy(), np.full(N, 11.0))
+    y_grad.grad.fill_(1.5)
+    tape_y.backward()
+    np.testing.assert_allclose(y_grad.grad.numpy(), np.full(N, 6.0))
+
+    # x requires_grad=False, y requires_grad=True with beta == 0.0 -> adj_y = 0
+    y_zero = wp.full(N, 2.0, device=device, dtype=float, requires_grad=True)
+    tape_y0 = wp.Tape()
+    with tape_y0:
+        fem.linalg.array_axpy(x=x_nograd, y=y_zero, alpha=3.0, beta=0.0)
+    np.testing.assert_allclose(y_zero.numpy(), np.full(N, 3.0))
+    y_zero.grad.fill_(2.0)
+    tape_y0.backward()
+    np.testing.assert_allclose(y_zero.grad.numpy(), np.zeros(N))
+
+
 devices = get_test_devices()
 bfloat16_devices = [device for device in devices if device.is_cpu or device.arch >= 80]
 
@@ -338,7 +394,13 @@ add_function_test(
     test_qr_eigenvalues_zero_tolerance_small_scale,
     devices=devices,
 )
-add_function_test(TestFemLinalg, "test_array_axpy", test_array_axpy)
+add_function_test(TestFemLinalg, "test_array_axpy", test_array_axpy, devices=devices)
+add_function_test(
+    TestFemLinalg,
+    "test_array_axpy_autodiff_inplace_and_mixed_grad",
+    test_array_axpy_autodiff_inplace_and_mixed_grad,
+    devices=devices,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, failfast=True)
