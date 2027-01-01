@@ -18,7 +18,6 @@ Usage (pre-commit hook):
 from __future__ import annotations
 
 import argparse
-import datetime
 import re
 import sys
 from pathlib import Path
@@ -51,7 +50,8 @@ def _regenerate_version_header(base_path: Path, version: str) -> bool:
     """
     version_header_path = base_path / "warp" / "native" / "version.h"
 
-    new_content = _c_copyright_header(datetime.date.today().year)
+    # Use the year version.h was created. The current year would change the file every January.
+    new_content = _c_copyright_header(2025)
     new_content += "#ifndef WP_VERSION_H\n"
     new_content += "#define WP_VERSION_H\n\n"
     new_content += f'#define WP_VERSION_STRING "{version}"\n\n'
