@@ -456,6 +456,132 @@ def test_short_circuit_or_grad(test: unittest.TestCase, device):
     np.testing.assert_allclose(tape.gradients[x].numpy(), [1.0, 3.0, 1.0, 1.0])
 
 
+@wp.func
+def write_and_return_bool(x: wp.array[float], y: wp.array[float], i: int, result: bool) -> bool:
+    y[i] = 2.0 * x[i]
+    return result
+
+
+@wp.kernel
+def short_circuit_and_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] > 0.0) and write_and_return_bool(x, y, 0, False)
+
+
+@wp.kernel
+def short_circuit_and_skip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] < 0.0) and write_and_return_bool(x, y, 0, False)
+
+
+@wp.kernel
+def short_circuit_or_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] < 0.0) or write_and_return_bool(x, y, 0, True)
+
+
+@wp.kernel
+def short_circuit_or_skip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] > 0.0) or write_and_return_bool(x, y, 0, True)
+
+
+@wp.kernel
+def short_circuit_and_chain_tail_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] > 0.0) and (x[1] > 0.0) and write_and_return_bool(x, y, 0, False)
+
+
+@wp.kernel
+def short_circuit_and_chain_mid_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] > 0.0) and write_and_return_bool(x, y, 0, False) and write_and_return_bool(x, y, 1, True)
+
+
+@wp.kernel
+def short_circuit_or_chain_tail_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] < 0.0) or (x[1] < 0.0) or write_and_return_bool(x, y, 0, True)
+
+
+@wp.kernel
+def short_circuit_or_chain_mid_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    _ = (x[0] < 0.0) or write_and_return_bool(x, y, 0, True) or write_and_return_bool(x, y, 1, False)
+
+
+@wp.kernel
+def short_circuit_if_and_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    if (x[0] > 0.0) and write_and_return_bool(x, y, 0, False):
+        y[1] = 3.0 * x[1]
+    else:
+        y[1] = 5.0 * x[1]
+
+
+@wp.kernel
+def short_circuit_if_or_flip_kernel(x: wp.array[float], y: wp.array[float]):
+    if (x[0] < 0.0) or write_and_return_bool(x, y, 0, True):
+        y[1] = 3.0 * x[1]
+    else:
+        y[1] = 5.0 * x[1]
+
+
+@wp.kernel
+def short_circuit_for_and_flip_kernel(x: wp.array[float], flags: wp.array[int], y: wp.array[float], n: int):
+    for i in range(n):
+        _ = (flags[i] != 0) and write_and_return_bool(x, y, i, False)
+
+
+@wp.kernel
+def short_circuit_for_or_flip_kernel(x: wp.array[float], flags: wp.array[int], y: wp.array[float], n: int):
+    for i in range(n):
+        _ = (flags[i] != 0) or write_and_return_bool(x, y, i, True)
+
+
+def _run_short_circuit_side_effect_case(kernel, device, expected_y, expected_grad):
+    x = wp.ones(2, dtype=float, device=device, requires_grad=True)
+    y = wp.zeros_like(x, requires_grad=True)
+
+    with wp.Tape() as tape:
+        wp.launch(kernel, dim=1, inputs=[x], outputs=[y], device=device)
+
+    np.testing.assert_allclose(y.numpy(), expected_y)
+    tape.backward(grads={y: wp.ones_like(y)})
+    np.testing.assert_allclose(x.grad.numpy(), expected_grad)
+
+
+def test_short_circuit_side_effect_grad(test: unittest.TestCase, device):
+    """Preserve reverse-mode adjoints when short-circuit operands flip the running bool."""
+    cases = [
+        ("and_flip", short_circuit_and_flip_kernel, [2.0, 0.0], [2.0, 0.0]),
+        ("and_skip", short_circuit_and_skip_kernel, [0.0, 0.0], [0.0, 0.0]),
+        ("or_flip", short_circuit_or_flip_kernel, [2.0, 0.0], [2.0, 0.0]),
+        ("or_skip", short_circuit_or_skip_kernel, [0.0, 0.0], [0.0, 0.0]),
+        ("and_chain_tail_flip", short_circuit_and_chain_tail_flip_kernel, [2.0, 0.0], [2.0, 0.0]),
+        ("and_chain_mid_flip", short_circuit_and_chain_mid_flip_kernel, [2.0, 0.0], [2.0, 0.0]),
+        ("or_chain_tail_flip", short_circuit_or_chain_tail_flip_kernel, [2.0, 0.0], [2.0, 0.0]),
+        ("or_chain_mid_flip", short_circuit_or_chain_mid_flip_kernel, [2.0, 0.0], [2.0, 0.0]),
+        ("if_and_flip", short_circuit_if_and_flip_kernel, [2.0, 5.0], [2.0, 5.0]),
+        ("if_or_flip", short_circuit_if_or_flip_kernel, [2.0, 3.0], [2.0, 3.0]),
+    ]
+    for name, kernel, expected_y, expected_grad in cases:
+        with test.subTest(case=name):
+            _run_short_circuit_side_effect_case(kernel, device, expected_y, expected_grad)
+
+
+def test_short_circuit_dynamic_loop_side_effect_grad(test: unittest.TestCase, device):
+    """Preserve short-circuit operand adjoints across mixed dynamic loop iterations."""
+    n = 4
+    flags = wp.array([1, 0, 1, 0], dtype=int, device=device)
+    cases = [
+        ("for_and_flip", short_circuit_for_and_flip_kernel, [2.0, 0.0, 2.0, 0.0], [2.0, 0.0, 2.0, 0.0]),
+        ("for_or_flip", short_circuit_for_or_flip_kernel, [0.0, 2.0, 0.0, 2.0], [0.0, 2.0, 0.0, 2.0]),
+    ]
+    for name, kernel, expected_y, expected_grad in cases:
+        with test.subTest(case=name):
+            x = wp.ones(n, dtype=float, device=device, requires_grad=True)
+            y = wp.zeros_like(x, requires_grad=True)
+
+            with wp.Tape() as tape:
+                wp.launch(kernel, dim=1, inputs=[x, flags, y, n], device=device)
+
+            np.testing.assert_allclose(y.numpy(), expected_y)
+            tape.backward(grads={y: wp.ones_like(y)})
+            np.testing.assert_allclose(x.grad.numpy(), expected_grad)
+
+
 def _run_ifexp_reference_branch_grad(kernel, flag: bool, device):
     arr_np = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
     term_np = np.full(4, 2.0, dtype=np.float32)
@@ -820,6 +946,15 @@ add_function_test(TestConditional, "test_short_circuit_and", test_short_circuit_
 add_function_test(TestConditional, "test_short_circuit_or", test_short_circuit_or, devices=devices)
 add_function_test(TestConditional, "test_short_circuit_and_grad", test_short_circuit_and_grad, devices=devices)
 add_function_test(TestConditional, "test_short_circuit_or_grad", test_short_circuit_or_grad, devices=devices)
+add_function_test(
+    TestConditional, "test_short_circuit_side_effect_grad", test_short_circuit_side_effect_grad, devices=devices
+)
+add_function_test(
+    TestConditional,
+    "test_short_circuit_dynamic_loop_side_effect_grad",
+    test_short_circuit_dynamic_loop_side_effect_grad,
+    devices=devices,
+)
 add_function_test(
     TestConditional, "test_ifexp_reference_branch_grad", test_ifexp_reference_branch_grad, devices=devices
 )
