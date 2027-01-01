@@ -957,6 +957,57 @@ def _random_triangle_mesh(device, rng, num_tris=2000):
     return m, tris, lowers, uppers
 
 
+@wp.kernel
+def mesh_query_aabb_loop_with_break(
+    mesh_id: wp.uint64,
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    hits: wp.array2d[int],
+):
+    for i in range(lowers.shape[0]):
+        query = wp.mesh_query_aabb(mesh_id, lowers[i], uppers[i])
+        face = int(0)
+        while wp.mesh_query_aabb_next(query, face):
+            # leave even queries unfinished
+            if i % 2 == 0:
+                break
+            hits[i, face] += 1
+
+
+def test_mesh_query_aabb_loop_with_break(test, device):
+    """Check that mesh queries built in a loop find every hit after earlier queries stop early.
+
+    An unfinished query must not leave traversal state behind that affects the queries after it.
+    """
+    rng = np.random.default_rng(123)
+    num_tris = 500
+    num_queries = 32
+    num_threads = 64
+
+    mesh, _tris, tri_lowers, tri_uppers = _random_triangle_mesh(device, rng, num_tris)
+    centers = rng.random((num_queries, 3)) * 8.0
+    half_extents = rng.random((num_queries, 3)) * 3.0
+    query_lowers = (centers - half_extents).astype(np.float32)
+    query_uppers = (centers + half_extents).astype(np.float32)
+
+    hits = wp.zeros((num_queries, num_tris), dtype=int, device=device)
+    wp.launch(
+        mesh_query_aabb_loop_with_break,
+        dim=num_threads,
+        inputs=[
+            mesh.id,
+            wp.array(query_lowers, dtype=wp.vec3, device=device),
+            wp.array(query_uppers, dtype=wp.vec3, device=device),
+            hits,
+        ],
+        device=device,
+    )
+
+    expected = np.all((query_lowers[:, None] <= tri_uppers) & (query_uppers[:, None] >= tri_lowers), axis=2)
+    expected[::2] = False
+    np.testing.assert_array_equal(hits.numpy(), expected * num_threads)
+
+
 def _point_tri_dist2(p, A, B, C):
     """Squared distance from point ``p`` to each triangle (A,B,C), vectorized (Ericson regions)."""
     ab, ac, ap = B - A, C - A, p - A
@@ -1088,6 +1139,12 @@ add_function_test(
     TestMeshQueryAABBMethods,
     "test_mesh_query_aabb_tiled",
     test_mesh_query_aabb_tiled,
+    devices=devices,
+)
+add_function_test(
+    TestMeshQueryAABBMethods,
+    "test_mesh_query_aabb_loop_with_break",
+    test_mesh_query_aabb_loop_with_break,
     devices=devices,
 )
 add_function_test(TestMeshQueryAABBMethods, "test_mesh_query_sphere", test_mesh_query_sphere, devices=devices)

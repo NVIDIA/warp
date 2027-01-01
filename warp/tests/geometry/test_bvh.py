@@ -642,6 +642,60 @@ def compute_num_contact_with_checksums(
     check_sums[tid] = check_sum
 
 
+@wp.kernel
+def bvh_query_aabb_loop_with_break(
+    bvh_id: wp.uint64,
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    hits: wp.array2d[int],
+):
+    for i in range(lowers.shape[0]):
+        query = wp.bvh_query_aabb(bvh_id, lowers[i], uppers[i])
+        index = int(0)
+        while wp.bvh_query_next(query, index):
+            # leave even queries unfinished
+            if i % 2 == 0:
+                break
+            hits[i, index] += 1
+
+
+def test_bvh_query_aabb_loop_with_break(test, device):
+    """Check that BVH queries built in a loop find every hit after earlier queries stop early.
+
+    An unfinished query must not leave traversal state behind that affects the queries after it.
+    """
+    rng = np.random.default_rng(123)
+    num_items = 500
+    num_queries = 32
+    num_threads = 64
+
+    item_lowers, item_uppers = get_random_aabbs(num_items, 0.0, 10.0, 1.0, rng)
+    query_lowers, query_uppers = get_random_aabbs(num_queries, 0.0, 10.0, 6.0, rng)
+    item_lowers, item_uppers = item_lowers.astype(np.float32), item_uppers.astype(np.float32)
+    query_lowers, query_uppers = query_lowers.astype(np.float32), query_uppers.astype(np.float32)
+
+    bvh = wp.Bvh(
+        wp.array(item_lowers, dtype=wp.vec3, device=device),
+        wp.array(item_uppers, dtype=wp.vec3, device=device),
+    )
+    hits = wp.zeros((num_queries, num_items), dtype=int, device=device)
+    wp.launch(
+        bvh_query_aabb_loop_with_break,
+        dim=num_threads,
+        inputs=[
+            bvh.id,
+            wp.array(query_lowers, dtype=wp.vec3, device=device),
+            wp.array(query_uppers, dtype=wp.vec3, device=device),
+            hits,
+        ],
+        device=device,
+    )
+
+    expected = np.all((query_lowers[:, None] <= item_uppers) & (query_uppers[:, None] >= item_lowers), axis=2)
+    expected[::2] = False
+    np.testing.assert_array_equal(hits.numpy(), expected * num_threads)
+
+
 def test_capture_bvh_rebuild(test, device):
     with wp.ScopedDevice(device):
         rng = np.random.default_rng(123)
@@ -1480,6 +1534,7 @@ add_function_test(TestBvh, "test_bvh_ray", test_bvh_query_ray, devices=devices)
 add_function_test(TestBvh, "test_bvh_sphere", test_bvh_query_sphere, devices=devices)
 add_function_test(TestBvh, "test_bvh_capsule", test_bvh_query_capsule, devices=devices)
 add_function_test(TestBvh, "test_bvh_cubql_constructor", test_bvh_cubql_constructor, devices=devices)
+add_function_test(TestBvh, "test_bvh_query_aabb_loop_with_break", test_bvh_query_aabb_loop_with_break, devices=devices)
 add_function_test(TestBvh, "test_bvh_query_runtime_kind", test_bvh_query_runtime_kind, devices=devices)
 add_function_test(TestBvh, "test_bvh_query_erased_func_param", test_bvh_query_erased_func_param, devices=devices)
 add_function_test(
