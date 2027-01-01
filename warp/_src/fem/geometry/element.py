@@ -553,10 +553,10 @@ class Triangle(PrototypeElement):
         z = v.dtype(0.0)
         o = v.dtype(1.0)
         h = v.dtype(0.5)
-        n = wp.max(z, (v[0] + v[1] - o) * h)
-        a = wp.clamp(v[0] - n, z, o)
-        b = wp.clamp(v[1] - n, z, o)
-        return type(v)(a, b, o - (a + b))
+        n = wp.max(z, (v[1] + v[2] - o) * h)
+        a = wp.clamp(v[1] - n, z, o)
+        b = wp.clamp(v[2] - n, z, o)
+        return type(v)(o - (a + b), a, b)
 
     @wp.func
     def coord_delta(ref_delta: wp.vec2):

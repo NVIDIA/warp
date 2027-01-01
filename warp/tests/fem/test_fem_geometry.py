@@ -1228,6 +1228,76 @@ def test_deformed_geometry_2d(test, device):
         test.assertTrue(deformed_geo_auto.supports_cell_lookup(device))
 
 
+@fem.integrand
+def _test_tri_closest_point(
+    s: fem.Sample,
+    domain: fem.Domain,
+    query_points: wp.array[wp.vec2],
+    out_coords: wp.array[Coords],
+    out_dist_sq: wp.array[float],
+):
+    q = query_points[s.qp_index]
+    coords, dist_sq = fem.element_closest_point(domain, 0, q)
+    out_coords[s.qp_index] = coords
+    out_dist_sq[s.qp_index] = dist_sq
+
+
+def test_deformed_triangle_exterior_closest_point(test, device):
+    """Verify DeformedGeometry closest-point projection on a triangle matches Trimesh2D across exterior regions."""
+    with wp.ScopedDevice(device):
+        positions = wp.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=wp.vec2, device=device)
+        tri_vidx = wp.array([[0, 1, 2]], dtype=int, device=device)
+        geo = fem.Trimesh2D(tri_vertex_indices=tri_vidx, positions=positions)
+        geo.build_bvh()
+
+        zero_disp = fem.make_polynomial_space(geo, dtype=wp.vec2, degree=1).make_field()
+        dgeo = zero_disp.make_deformed_geometry(relative=True)
+        dgeo.build_bvh()
+
+        query_points = wp.array(
+            [
+                [0.99, 0.99],  # outside hypotenuse (p1-p2)
+                [0.5, -0.5],  # outside edge p0-p1
+                [-0.5, 0.5],  # outside edge p0-p2
+                [-0.5, -0.5],  # outside vertex p0
+                [1.5, -0.2],  # outside vertex p1
+                [-0.2, 1.5],  # outside vertex p2
+                [0.25, 0.25],  # interior
+            ],
+            dtype=wp.vec2,
+            device=device,
+        )
+        n = query_points.shape[0]
+        d_coords = wp.empty(n, dtype=Coords, device=device)
+        d_dist = wp.empty(n, dtype=float, device=device)
+        r_coords = wp.empty(n, dtype=Coords, device=device)
+        r_dist = wp.empty(n, dtype=float, device=device)
+
+        pic_d = fem.PicQuadrature(fem.Cells(dgeo), positions=wp.zeros(n, dtype=wp.vec2, device=device))
+        fem.interpolate(
+            _test_tri_closest_point,
+            at=pic_d,
+            values={
+                "query_points": query_points,
+                "out_coords": d_coords,
+                "out_dist_sq": d_dist,
+            },
+        )
+        pic_r = fem.PicQuadrature(fem.Cells(geo), positions=wp.zeros(n, dtype=wp.vec2, device=device))
+        fem.interpolate(
+            _test_tri_closest_point,
+            at=pic_r,
+            values={
+                "query_points": query_points,
+                "out_coords": r_coords,
+                "out_dist_sq": r_dist,
+            },
+        )
+
+        assert_np_equal(d_coords.numpy(), r_coords.numpy(), tol=1.0e-4)
+        assert_np_equal(d_dist.numpy(), r_dist.numpy(), tol=1.0e-4)
+
+
 def _simplex_lattice(n, dim):
     if dim == 2:
         # Barycentric coordinates
@@ -1511,6 +1581,12 @@ add_function_test(
 )
 add_function_test(TestFemGeometry, "test_deformed_geometry", test_deformed_geometry, devices=devices)
 add_function_test(TestFemGeometry, "test_deformed_geometry_2d", test_deformed_geometry_2d, devices=devices)
+add_function_test(
+    TestFemGeometry,
+    "test_deformed_triangle_exterior_closest_point",
+    test_deformed_triangle_exterior_closest_point,
+    devices=devices,
+)
 add_function_test(
     TestFemGeometry,
     "test_deformed_geometry_curved_cell_bounds",
