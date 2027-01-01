@@ -82,6 +82,9 @@ def test_closure_precedence(test, device):
     wp.launch(closure_kernel, dim=1, device=device)
 
 
+CAPTURED_SPECIAL_VEC = wp.vec3(math.inf, -math.inf, math.nan)
+CAPTURED_WIDE_VEC = wp.vec2ul(2**64 - 1, 2**63)
+
 CAPTURED_TRANSFORM = wp.transform(wp.vec3(1.0, 2.0, 3.0), wp.quat(0.1, 0.2, 0.3, 0.9))
 CAPTURED_VEC = wp.vec3(1.0, 2.0, 3.0)
 CAPTURED_QUAT = wp.quat(0.1, 0.2, 0.3, 0.9)
@@ -103,6 +106,26 @@ def captured_attribute_kernel(out: wp.array[float], out_vec: wp.array[wp.vec3]):
     out[6] = captured_rotation_x()
     out_vec[0] = wp.vec3(CAPTURED_VEC.y)
     out_vec[1] = CAPTURED_TRANSFORM.p
+
+
+@wp.kernel(module="unique")
+def captured_composite_constant_kernel(out_special: wp.array[wp.vec3], out_wide: wp.array[wp.vec2ul]):
+    out_special[0] = CAPTURED_SPECIAL_VEC
+    out_wide[0] = CAPTURED_WIDE_VEC
+
+
+def test_captured_composite_constants(test, device):
+    """Verify captured vector constants keep non-finite floats and wide integer literals."""
+
+    out_special = wp.zeros(1, dtype=wp.vec3, device=device)
+    out_wide = wp.zeros(1, dtype=wp.vec2ul, device=device)
+    wp.launch(captured_composite_constant_kernel, dim=1, inputs=[out_special, out_wide], device=device)
+
+    special = out_special.numpy()[0]
+    test.assertEqual(special[0], math.inf)
+    test.assertEqual(special[1], -math.inf)
+    test.assertTrue(math.isnan(special[2]))
+    assert_np_equal(out_wide.numpy(), np.array([[2**64 - 1, 2**63]], dtype=np.uint64))
 
 
 def test_captured_value_attribute_access(test, device):
@@ -507,6 +530,9 @@ add_kernel_test(TestConstants, test_bool, dim=1, inputs=[], devices=devices)
 add_kernel_test(TestConstants, test_int, dim=1, inputs=[a], devices=devices)
 add_kernel_test(TestConstants, test_float, dim=1, inputs=[x], devices=devices)
 
+add_function_test(
+    TestConstants, "test_captured_composite_constants", test_captured_composite_constants, devices=devices
+)
 add_function_test(TestConstants, "test_closure_capture", test_closure_capture, devices=devices)
 add_function_test(TestConstants, "test_closure_precedence", test_closure_precedence, devices=devices)
 add_function_test(

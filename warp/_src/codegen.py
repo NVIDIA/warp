@@ -8587,6 +8587,29 @@ cpu_block_entry_body_backward = """\
 """
 
 
+def _scalar_constant_str(raw, value_type):
+    if isinstance(raw, builtins.bool):
+        return "true" if raw else "false"
+    if isinstance(raw, (enum.IntEnum, enum.IntFlag)):
+        raw = int(raw)
+    elif isinstance(raw, builtins.float):
+        if raw == math.inf:
+            return "INFINITY"
+        if raw == -math.inf:
+            return "-INFINITY"
+        if math.isnan(raw):
+            return "NAN"
+    s = str(raw)
+    if isinstance(raw, builtins.int):
+        if value_type is uint64:
+            return s + "ull"
+        elif value_type is int64:
+            return s + "ll"
+        elif value_type is uint32:
+            return s + "u"
+    return s
+
+
 # converts a constant Python value to equivalent C-repr
 def constant_str(value):
     value_type = type(value)
@@ -8617,7 +8640,7 @@ def constant_str(value):
         initlist = []
         for i in range(value._length_):
             x = ctypes.Array.__getitem__(value, i)
-            initlist.append(str(scalar_value(x)).lower())
+            initlist.append(_scalar_constant_str(scalar_value(x), value_type._wp_scalar_type_))
 
         if value._wp_scalar_type_ is bool:
             dtypestr = f"wp::initializer_array<{value._length_},{value._wp_scalar_type_.__name__}>"
@@ -8628,27 +8651,8 @@ def constant_str(value):
         return f"{dtypestr}{{{', '.join(initlist)}}}"
 
     elif value_type in warp._src.types.scalar_types:
-        # Unwrap the raw value and handle special floats before applying
-        # C++ literal suffixes for wide integer types.
-        raw = value.value
-        if isinstance(raw, (enum.IntEnum, enum.IntFlag)):
-            raw = int(raw)
-        elif isinstance(raw, builtins.float):
-            if raw == math.inf:
-                return "INFINITY"
-            if raw == -math.inf:
-                return "-INFINITY"
-            if math.isnan(raw):
-                return "NAN"
-        s = str(raw)
-        if isinstance(raw, builtins.int):
-            if value_type is uint64:
-                return s + "ull"
-            elif value_type is int64:
-                return s + "ll"
-            elif value_type is uint32:
-                return s + "u"
-        return s
+        # Unwrap the raw value and apply the same formatting used for composite components.
+        return _scalar_constant_str(value.value, value_type)
 
     elif warp._src.types.is_native_type(value_type):
         info = value_type._wp_native_type_
