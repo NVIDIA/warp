@@ -349,6 +349,46 @@ def compare_stepped_window_b(x: wp.array2d[float]):
     wp.expect_eq(x[2, 1], 12.0)
 
 
+@wp.kernel
+def chained_slice_read(x: wp.array2d[float]):
+    row = x[1:][0]
+    wp.expect_eq(len(row), 4)
+    wp.expect_eq(row[1], 5.0)
+    wp.expect_eq(x[1:][1][2], 10.0)
+    wp.expect_eq(x[::2][1][0], 8.0)
+    wp.expect_eq(x[1:][1:][0][3], 11.0)
+    wp.expect_eq(x[:, 1:][2][0], 9.0)
+
+
+@wp.kernel
+def chained_slice_write(x: wp.array2d[float], y: wp.array2d[float]):
+    y[1:][0][1] = x[1:][0][1] * 2.0
+    y[1:][1][2] += x[:, 2:][2][0] * 3.0
+
+
+def test_chained_slicing(test, device):
+    np_arr = np.arange(12, dtype=np.float32).reshape(3, 4)
+    x = wp.array(np_arr, device=device, requires_grad=True)
+
+    wp.launch(chained_slice_read, dim=1, inputs=[x], device=device)
+
+    y = wp.zeros_like(x)
+    tape = wp.Tape()
+    with tape:
+        wp.launch(chained_slice_write, dim=1, inputs=[x], outputs=[y], device=device)
+
+    expected = np.zeros_like(np_arr)
+    expected[1:][0][1] = np_arr[1:][0][1] * 2.0
+    expected[1:][1][2] += np_arr[:, 2:][2][0] * 3.0
+    assert_np_equal(y.numpy(), expected)
+
+    tape.backward(grads={y: wp.ones_like(y)})
+    expected_grad = np.zeros_like(np_arr)
+    expected_grad[1, 1] = 2.0
+    expected_grad[2, 2] = 3.0
+    assert_np_equal(x.grad.numpy(), expected_grad)
+
+
 def test_slicing(test, device):
     np_arr = np.array([[[1, 2], [3, 4]], [[5, 6], [7, 8]], [[9, 10], [11, 12]]], dtype=float)
     arr = wp.array(np_arr, dtype=float, shape=np_arr.shape, device=device, requires_grad=True)
@@ -5211,6 +5251,7 @@ add_function_test(TestArray, "test_flatten", test_flatten, devices=devices)
 add_function_test(TestArray, "test_reshape", test_reshape, devices=devices)
 
 add_function_test(TestArray, "test_slicing", test_slicing, devices=devices)
+add_function_test(TestArray, "test_chained_slicing", test_chained_slicing, devices=devices)
 add_function_test(TestArray, "test_transpose", test_transpose, devices=devices)
 add_function_test(TestArray, "test_view", test_view, devices=devices)
 add_function_test(TestArray, "test_clone_adjoint", test_clone_adjoint, devices=devices)

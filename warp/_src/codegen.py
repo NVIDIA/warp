@@ -5699,6 +5699,19 @@ class Adjoint:
 
             target_type = strip_reference(target.type)
             if is_array(target_type):
+                # A slice keeps its dimension, so the brackets that follow it index
+                # the resulting view and cannot be flattened into the same list.
+                k = 0
+                while k < len(indices) - 1:
+                    if any(isinstance(n, ast.Slice) for n in indices[k]):
+                        prefix = [i for ij in indices[: k + 1] for i in ij]
+                        target = adj.emit_indexing(target, prefix, as_target=as_target)
+                        indices = indices[k + 1 :]
+                        k = 0
+                    else:
+                        k += 1
+                target_type = strip_reference(target.type)
+
                 flat_indices = [i for ij in indices for i in ij]
                 if len(flat_indices) > target_type.ndim:
                     target = adj.emit_indexing(target, flat_indices[: target_type.ndim], as_target=as_target)
