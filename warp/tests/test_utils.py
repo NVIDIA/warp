@@ -1397,6 +1397,37 @@ def test_segmented_sort_pairs_error_unsupported_dtype(test, device):
             )
 
 
+def test_row_reductions(test, device):
+    for dtype in (np.float32, np.float64):
+        data = np.arange(512 * 16, dtype=dtype).reshape(512, 16) % 19
+        a = wp.array(data, device=device)
+        b = wp.ones_like(a)
+        out = wp.empty((512, 1), dtype=a.dtype, device=device)
+        expected = data[:, :11].sum(axis=1, keepdims=True)
+        with wp.Tape() as tape:
+            wp.utils.array_sum(a, out=out, axis=-1, value_count=np.int64(11))
+            result = wp.utils.array_inner(a, b, axis=1, count=np.int32(11))
+        test.assertEqual(len(tape.launches), 0)
+        assert_np_equal(out.numpy(), expected)
+        assert_np_equal(result.numpy(), expected)
+        assert_np_equal(wp.utils.array_inner(a, a, axis=1).numpy(), (data * data).sum(axis=1, keepdims=True))
+
+        cancellation = np.ones((256, 128), dtype=dtype)
+        cancellation[:, 0] = 2.0 ** (np.finfo(dtype).nmant + 5)
+        cancellation[:, -1] = -cancellation[:, 0]
+        cancellation[0, 0] = np.inf
+        values = wp.array(cancellation, device=device)
+        expected = np.full((256, 1), 126, dtype=dtype)
+        expected[0, 0] = np.inf
+        np.testing.assert_array_equal(wp.utils.array_sum(values, axis=1).numpy(), expected)
+        np.testing.assert_array_equal(wp.utils.array_inner(values, wp.ones_like(values), axis=1).numpy(), expected)
+
+    # Each FP32 product rounds away the low bit of 4097 squared before accumulation.
+    values = wp.full((256, 3), 4097.0, dtype=wp.float32, device=device)
+    precise = wp.utils.array_inner(values, values, axis=1, accumulator_dtype=wp.float64)
+    np.testing.assert_array_equal(precise.numpy(), np.full((256, 1), 3 * 4097**2, dtype=np.float32))
+
+
 def test_array_sum(test, device):
     """Verify sums returned on the host or written to an output array."""
     for dtype in (wp.float32, wp.float64):
@@ -2212,6 +2243,7 @@ add_function_test(
     test_segmented_sort_pairs_error_unsupported_dtype,
     devices=devices,
 )
+add_function_test(TestUtils, "test_row_reductions", test_row_reductions, devices=devices)
 add_function_test(TestUtils, "test_array_sum", test_array_sum, devices=devices)
 add_function_test(
     TestUtils, "test_array_sum_error_count_exceeds_size", test_array_sum_error_count_exceeds_size, devices=devices

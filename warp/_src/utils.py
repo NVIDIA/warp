@@ -826,6 +826,45 @@ def _array_is_compact(values):
     return True
 
 
+@wp.kernel(enable_backward=False)
+def _reduce_rows(a: wp.array2d[Any], b: wp.array2d[Any], count: int, inner: bool, out: wp.array2d[Any]):
+    row = wp.tid()
+    total = a.dtype(0)
+    correction = a.dtype(0)
+    # Neumaier summation retains small terms when larger terms cancel later in the row.
+    for col in range(count):
+        value = a[row, col]
+        if inner:
+            value = value * b[row, col]
+        combined = total + value
+        if wp.abs(total) >= wp.abs(value):
+            correction += (total - combined) + value
+        else:
+            correction += (value - combined) + total
+        total = combined
+
+    # The compensation itself can become NaN when the running sum is infinite.
+    if wp.isfinite(total):
+        total += correction
+    out[row, 0] = total
+
+
+def _can_batch_rows(a, out, count, b=None):
+    # One thread per short row. Keep native reductions for long rows and graph recording.
+    return (
+        a.ndim == 2
+        and a.shape[0] >= 256
+        and 0 < count <= 1024
+        and a.dtype in (wp.float32, wp.float64)
+        and a.is_contiguous
+        and out.is_contiguous
+        and a.strides[0] <= 2**31 - 1
+        and not a.device.is_capturing
+        and not context._address_ranges_overlap(a, out)
+        and (b is None or (b.is_contiguous and not context._address_ranges_overlap(b, out)))
+    )
+
+
 @warp_function
 def array_sum(
     values: wp.array, out: wp.array | None = None, value_count: int | None = None, axis: int | None = None
@@ -971,6 +1010,17 @@ def array_sum(
 
         if host_return:
             return out.numpy()[0]
+        return out
+
+    if axis == 1 and _can_batch_rows(values, out, value_count):
+        wp.launch(
+            _reduce_rows,
+            dim=out.size,
+            inputs=[values, values, operator.index(value_count), False],
+            outputs=[out],
+            device=values.device,
+            record_tape=False,
+        )
         return out
 
     # a single value per reduction only reads index 0, so its stride doesn't matter
@@ -1192,6 +1242,17 @@ def array_inner(
 
         if host_return:
             return out.numpy()[0]
+        return out
+
+    if axis == 1 and accumulator_dtype in (None, scalar_type) and _can_batch_rows(a, out, count, b):
+        wp.launch(
+            _reduce_rows,
+            dim=out.size,
+            inputs=[a, b, operator.index(count), True],
+            outputs=[out],
+            device=a.device,
+            record_tape=False,
+        )
         return out
 
     # a single value per reduction only reads index 0, so its strides don't matter
