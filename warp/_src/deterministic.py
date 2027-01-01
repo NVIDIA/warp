@@ -2400,6 +2400,7 @@ def _deterministic_launch_class():
             return any(target.array_var_label == arg_label for target in targets)
 
         def set_param_at_index(self, index: int, value: Any, adjoint: bool = False):
+            index = range(len(self.kernel.adj.args))[index]
             super().set_param_at_index(index, value, adjoint)
             if adjoint and index < len(self.adj_args):
                 self.adj_args[index] = value
@@ -2409,6 +2410,7 @@ def _deterministic_launch_class():
         def set_param_at_index_from_ctype(
             self, index: int, value: ctypes.Structure | int | float, adjoint: bool = False
         ):
+            index = range(len(self.kernel.adj.args))[index]
             if self._is_deterministic_target_arg(index):
                 arg_label = self.kernel.adj.args[index].label
                 raise WarpDeterminismError(

@@ -10,6 +10,7 @@ import numpy as np
 import warp as wp
 import warp.tests.deterministic.test_deterministic_counter as counter_module
 import warp.tests.deterministic.test_deterministic_scatter as scatter_module
+from warp._src.deterministic import _deterministic_launch_class
 from warp.tests.deterministic.common import DeterministicTestBase, cuda_devices
 from warp.tests.deterministic.test_deterministic_counter import counter_kernel, indexed_counter_kernel
 from warp.tests.deterministic.test_deterministic_scatter import (
@@ -79,6 +80,24 @@ def test_record_cmd_deterministic_launch(test, device):
     with test.assertRaisesRegex(wp.WarpDeterminismError, "overlaps argument 'dest_indices'"):
         cmd.launch()
     np.testing.assert_array_equal(output_3.numpy(), np.zeros(out_size))
+
+
+def test_record_cmd_deterministic_negative_index(test, device):
+    # The raw-ctypes guard runs on the host, so build the wrapper directly to cover it without a GPU.
+    inputs = [wp.ones(1, device=device), wp.zeros(1, dtype=int, device=device)]
+    output = wp.zeros(1, device=device)
+    plain = wp.launch(scatter_add_kernel, 1, inputs=inputs, outputs=[output], device=device, record_cmd=True)
+    cmd = _deterministic_launch_class()(
+        scatter_add_kernel,
+        device,
+        scatter_add_kernel.adj.det_meta,
+        [*inputs, output],
+        params=list(plain.params),
+        bounds=plain.bounds,
+    )
+
+    with test.assertRaisesRegex(wp.WarpDeterminismError, "raw ctypes"):
+        cmd.set_param_at_index_from_ctype(-1, output.__ctype__())
 
 
 def test_graph_capture_deterministic_launch(test, device):
@@ -463,6 +482,8 @@ for _name in (
     "test_capture_while_deterministic_counter",
 ):
     _add(_name)
+
+_add("test_record_cmd_deterministic_negative_index", devices=[wp.get_device("cpu")])
 
 
 if __name__ == "__main__":

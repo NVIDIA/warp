@@ -252,6 +252,27 @@ def arange(out: wp.array[int]):
     out[tid] = tid
 
 
+def test_launch_cmd_set_param_negative_index(test, device):
+    # negative indices count from the last kernel argument, as for a list
+    cmd = wp.launch(arange, dim=2, inputs=[wp.zeros(2, dtype=int, device=device)], device=device, record_cmd=True)
+
+    out = wp.zeros(2, dtype=int, device=device)
+    cmd.set_param_at_index(-1, out)
+    cmd.launch()
+    assert_np_equal(out.numpy(), np.arange(2))
+
+    out_ctype = wp.zeros(2, dtype=int, device=device)
+    cmd.set_param_at_index_from_ctype(-1, out_ctype.__ctype__())
+    cmd.launch()
+    assert_np_equal(out_ctype.numpy(), np.arange(2))
+
+    for index in (1, -2):
+        with test.assertRaises(IndexError):
+            cmd.set_param_at_index(index, out)
+        with test.assertRaises(IndexError):
+            cmd.set_param_at_index_from_ctype(index, out.__ctype__())
+
+
 def test_launch_cmd_set_dim(test, device):
     n = 10
 
@@ -796,6 +817,12 @@ add_function_test(TestLaunch, "test_launch_4d", test4d, devices=devices)
 add_function_test(TestLaunch, "test_launch_cmd", test_launch_cmd, devices=devices)
 add_function_test(TestLaunch, "test_launch_cmd_set_param", test_launch_cmd_set_param, devices=devices)
 add_function_test(TestLaunch, "test_launch_cmd_set_ctype", test_launch_cmd_set_ctype, devices=devices)
+add_function_test(
+    TestLaunch,
+    "test_launch_cmd_set_param_negative_index",
+    test_launch_cmd_set_param_negative_index,
+    devices=devices,
+)
 add_function_test(TestLaunch, "test_launch_cmd_set_dim", test_launch_cmd_set_dim, devices=devices)
 add_function_test(TestLaunch, "test_launch_cmd_empty", test_launch_cmd_empty, devices=devices)
 add_function_test(TestLaunch, "test_launch_cmd_adjoint", test_launch_cmd_adjoint, devices=devices)
