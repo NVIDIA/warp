@@ -972,6 +972,47 @@ def test_set_mesh_points(test, device):
             test.assertTrue(((query_results_min_dist1.numpy() - query_results_min_dist2.numpy()) < 1e-5).all())
 
 
+@wp.kernel
+def sample_mesh_query_sign_normal_sign(
+    mesh: wp.uint64,
+    query_points: wp.array[wp.vec3],
+    query_signs: wp.array[float],
+):
+    tid = wp.tid()
+    query = wp.mesh_query_point_sign_normal(mesh, query_points[tid], 1.0e6)
+    wp.expect_eq(query.result, True)
+    query_signs[tid] = query.sign
+
+
+def test_mesh_query_point_sign_normal_thin_triangle(test, device):
+    """Check signs near a vertex whose normalized edge dot product rounds above one."""
+    # Pyramid with its apex at the origin. The first two base points are close together, so one side is very thin.
+    points = np.array(
+        ((0.0, 0.0, 0.0), (2.0, 5.0, 7.0), (2.0, 5.000244140625, 7.0), (-4.0, 3.0, 7.0), (1.0, -5.0, 7.0)),
+        dtype=np.float32,
+    )
+    # All triangles face outward.
+    indices = np.array(((0, 2, 1), (0, 3, 2), (0, 4, 3), (0, 1, 4), (1, 2, 3), (1, 3, 4)), dtype=np.int32)
+    # Each rolled copy makes the thin corner a different vertex of its triangle.
+    for shift in range(3):
+        with test.subTest(shift=shift):
+            mesh = wp.Mesh(
+                points=wp.array(points, dtype=wp.vec3, device=device),
+                indices=wp.array(np.roll(indices, shift, axis=1).flatten(), dtype=int, device=device),
+            )
+            # The origin is the closest feature for every query, and all queries are outside.
+            query_points = wp.array(((-0.1, -0.2, -0.3), (-1.0, -1.0, -1.0)), dtype=wp.vec3, device=device)
+            signs = wp.zeros(2, dtype=float, device=device)
+            wp.launch(
+                sample_mesh_query_sign_normal_sign,
+                dim=2,
+                inputs=[mesh.id, query_points],
+                outputs=[signs],
+                device=device,
+            )
+            assert_np_equal(signs.numpy(), np.ones(2, dtype=np.float32))
+
+
 devices = get_test_devices()
 
 
@@ -1003,6 +1044,12 @@ add_function_test(TestMeshQueryPoint, "test_mesh_query_point", test_mesh_query_p
 add_function_test(TestMeshQueryPoint, "test_mesh_query_furthest_point", test_mesh_query_furthest_point, devices=devices)
 add_function_test(TestMeshQueryPoint, "test_adj_mesh_query_point", test_adj_mesh_query_point, devices=devices)
 add_function_test(TestMeshQueryPoint, "test_set_mesh_points", test_set_mesh_points, devices=devices)
+add_function_test(
+    TestMeshQueryPoint,
+    "test_mesh_query_point_sign_normal_thin_triangle",
+    test_mesh_query_point_sign_normal_thin_triangle,
+    devices=devices,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
