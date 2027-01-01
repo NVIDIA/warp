@@ -9,7 +9,7 @@
       :kernel: true
       :python: true
       :differentiable: true
-      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L248-L319
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L250-L330
 
    Return closest-point coordinates, squared distance and features for a segment and triangle.
    
@@ -67,15 +67,24 @@
    >>> import warp as wp
    >>> import warp.geometry
    >>> p0, p1 = wp.vec3(1.0, -1.0, -1.0), wp.vec3(1.0, -1.0, 3.0)
-   >>> v0, v1, v2 = wp.vec3(0.0, 0.0, 0.0), wp.vec3(2.0, 0.0, 0.0), wp.vec3(0.0, 2.0, 0.0)
-   >>> t, bary, distance_squared, seg_feature, tri_feature = wp.geometry.closest_point_seg_tri(p0, p1, v0, v1, v2)
+   >>> v0, v1, v2 = (
+   ...     wp.vec3(0.0, 0.0, 0.0),
+   ...     wp.vec3(2.0, 0.0, 0.0),
+   ...     wp.vec3(0.0, 2.0, 0.0),
+   ... )
+   >>> t, bary, distance_squared, seg_feature, tri_feature = (
+   ...     wp.geometry.closest_point_seg_tri(p0, p1, v0, v1, v2)
+   ... )
    >>> t, bary, distance_squared
    (0.25, vec2f([0.5, 0.0]), 1.0)
    >>> p0 + t * (p1 - p0)  # closest point on the segment
    vec3f([1.0, -1.0, 0.0])
-   >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on the triangle
+   >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on triangle
    vec3f([1.0, 0.0, 0.0])
-   >>> wp.geometry.SegmentFeature(seg_feature), wp.geometry.TriangleFeature(tri_feature)
+   >>> (
+   ...     wp.geometry.SegmentFeature(seg_feature),
+   ...     wp.geometry.TriangleFeature(tri_feature),
+   ... )
    (<SegmentFeature.EDGE: 2>, <TriangleFeature.EDGE_01: 3>)
    
 
@@ -86,6 +95,6 @@
       :kernel: true
       :python: true
       :differentiable: true
-      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L322-L326
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L333-L337
 
    Double-precision overload of :func:`warp.geometry.closest_point_seg_tri`.

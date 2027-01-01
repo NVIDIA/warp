@@ -525,7 +525,7 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">max_iterations</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/coloring.py#L96-L202"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.utils.graph_coloring_balance" title="Link to this definition">#</a></dt>
+<span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/coloring.py#L96-L204"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.utils.graph_coloring_balance" title="Link to this definition">#</a></dt>
 <dd><p>Balance the sizes of color groups in a graph coloring.</p>
 <p>This function adjusts the color assignments to make the color groups more
 balanced in size, which improves load balancing when processing nodes in
@@ -566,7 +566,9 @@ limit is reached.</p>
 <span class="n">edges</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
 <span class="n">colors</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">warp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
 
-<span class="n">color_count</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">graph_coloring_assign</span><span class="p">(</span><span class="n">edges</span><span class="p">,</span> <span class="n">colors</span><span class="p">,</span> <span class="n">warp</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">GraphColoringAlgorithm</span><span class="o">.</span><span class="n">MCS</span><span class="p">)</span>
+<span class="n">color_count</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">graph_coloring_assign</span><span class="p">(</span>
+    <span class="n">edges</span><span class="p">,</span> <span class="n">colors</span><span class="p">,</span> <span class="n">warp</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">GraphColoringAlgorithm</span><span class="o">.</span><span class="n">MCS</span>
+<span class="p">)</span>
 <span class="n">ratio</span> <span class="o">=</span> <span class="n">warp</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">graph_coloring_balance</span><span class="p">(</span><span class="n">edges</span><span class="p">,</span> <span class="n">colors</span><span class="p">,</span> <span class="n">color_count</span><span class="p">,</span> <span class="mf">1.1</span><span class="p">)</span>
 </pre></div>
 </div>

@@ -514,7 +514,7 @@
 <h1>warp.get_cpu_kernel_cache_key<a class="headerlink" href="#warp-get-cpu-kernel-cache-key" title="Link to this heading">#</a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="warp.get_cpu_kernel_cache_key">
-<span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">get_cpu_kernel_cache_key</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">cpu_compiler_flags</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/context.py#L10087-L10144"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.get_cpu_kernel_cache_key" title="Link to this definition">#</a></dt>
+<span class="sig-prename descclassname"><span class="pre">warp.</span></span><span class="sig-name descname"><span class="pre">get_cpu_kernel_cache_key</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">cpu_compiler_flags</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/warp/_src/context.py#L10089-L10150"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.get_cpu_kernel_cache_key" title="Link to this definition">#</a></dt>
 <dd><p>Return a key identifying the CPU compilation target for naming external kernel caches.</p>
 <p>The key combines the Warp version, operating system, and CPU architecture
 with the target hash from Warp’s CPU object filenames.
@@ -556,14 +556,18 @@ such as <code class="docutils literal notranslate"><span class="pre">&quot;1.19.
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
 
-<span class="n">archive</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">"kernel-caches"</span><span class="p">)</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"warp-cpu-</span><span class="si">{</span><span class="n">wp</span><span class="o">.</span><span class="n">get_cpu_kernel_cache_key</span><span class="p">()</span><span class="si">}</span><span class="s2">.zip"</span>
+<span class="n">archive</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">Path</span><span class="p">(</span><span class="s2">"kernel-caches"</span><span class="p">)</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"warp-cpu-</span><span class="si">{</span><span class="n">wp</span><span class="o">.</span><span class="n">get_cpu_kernel_cache_key</span><span class="p">()</span><span class="si">}</span><span class="s2">.zip"</span>
+<span class="p">)</span>
 
 <span class="k">if</span> <span class="n">archive</span><span class="o">.</span><span class="n">exists</span><span class="p">():</span>
     <span class="n">shutil</span><span class="o">.</span><span class="n">unpack_archive</span><span class="p">(</span><span class="n">archive</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">kernel_cache_dir</span><span class="p">)</span>
 
 <span class="c1"># Run your CPU kernels here, then save the updated cache.</span>
 <span class="n">archive</span><span class="o">.</span><span class="n">parent</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">parents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="n">shutil</span><span class="o">.</span><span class="n">make_archive</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">archive</span><span class="o">.</span><span class="n">with_suffix</span><span class="p">(</span><span class="s2">""</span><span class="p">)),</span> <span class="s2">"zip"</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">kernel_cache_dir</span><span class="p">)</span>
+<span class="n">shutil</span><span class="o">.</span><span class="n">make_archive</span><span class="p">(</span>
+    <span class="nb">str</span><span class="p">(</span><span class="n">archive</span><span class="o">.</span><span class="n">with_suffix</span><span class="p">(</span><span class="s2">""</span><span class="p">)),</span> <span class="s2">"zip"</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">kernel_cache_dir</span>
+<span class="p">)</span>
 </pre></div>
 </div>
 <p>Persist <code class="docutils literal notranslate"><span class="pre">kernel-caches</span></code> across runs. This example updates one archive

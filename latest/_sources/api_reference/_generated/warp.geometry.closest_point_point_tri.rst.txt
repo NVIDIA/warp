@@ -9,7 +9,7 @@
       :kernel: true
       :python: true
       :differentiable: true
-      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L455-L526
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L466-L543
 
    Return the closest point on a closed triangle and the triangle feature that holds it.
    
@@ -59,11 +59,17 @@
    >>> import warp as wp
    >>> import warp.geometry
    >>> p = wp.vec3(0.5, 1.0, 2.0)
-   >>> v0, v1, v2 = wp.vec3(0.0, 0.0, 0.0), wp.vec3(2.0, 0.0, 0.0), wp.vec3(0.0, 2.0, 0.0)
-   >>> bary, distance_squared, feature = wp.geometry.closest_point_point_tri(p, v0, v1, v2)
+   >>> v0, v1, v2 = (
+   ...     wp.vec3(0.0, 0.0, 0.0),
+   ...     wp.vec3(2.0, 0.0, 0.0),
+   ...     wp.vec3(0.0, 2.0, 0.0),
+   ... )
+   >>> bary, distance_squared, feature = wp.geometry.closest_point_point_tri(
+   ...     p, v0, v1, v2
+   ... )
    >>> bary, distance_squared
    (vec2f([0.25, 0.5]), 4.0)
-   >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on the triangle
+   >>> v0 + (bary[0] * (v1 - v0) + bary[1] * (v2 - v0))  # closest point on triangle
    vec3f([0.5, 1.0, 0.0])
    >>> wp.geometry.TriangleFeature(feature)
    <TriangleFeature.FACE: 6>
@@ -76,6 +82,6 @@
       :kernel: true
       :python: true
       :differentiable: true
-      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L529-L543
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/closest.py#L546-L560
 
    Double-precision overload of :func:`warp.geometry.closest_point_point_tri`.
