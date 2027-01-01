@@ -684,6 +684,26 @@ def test_annotations_kernel():
     wp.expect_eq(mat_scalar_annotation_func(mf64), wp.float64(10))
 
 
+mat1x11f = wp.types.matrix((1, 11), wp.float32)
+mat11x1f = wp.types.matrix((11, 1), wp.float32)
+
+
+@wp.func
+def generic_matrix_len(m: Any):
+    return len(m)
+
+
+@wp.kernel
+def test_generic_matrix_shape_dispatch_kernel():
+    """Verify generic functions dispatch distinct overloads for matrix shapes whose digits concatenate equally."""
+    m1 = mat1x11f()
+    m2 = mat11x1f()
+    wp.expect_eq(generic_matrix_len(m1), 1)
+    wp.expect_eq(generic_matrix_len(m2), 11)
+    # A third call with the first shape forces re-instantiation when the second shape overwrote the first overload.
+    wp.expect_eq(generic_matrix_len(m1), 1)
+
+
 class TestGenerics(unittest.TestCase):
     pass
 
@@ -782,6 +802,13 @@ add_kernel_test(
 add_function_test(TestGenerics, "test_type_operator_misspell", test_type_operator_misspell, devices=devices)
 add_function_test(TestGenerics, "test_type_attribute_error", test_type_attribute_error, devices=devices)
 add_kernel_test(TestGenerics, name="test_annotations_kernel", kernel=test_annotations_kernel, dim=1, devices=devices)
+add_kernel_test(
+    TestGenerics,
+    name="test_generic_matrix_shape_dispatch_kernel",
+    kernel=test_generic_matrix_shape_dispatch_kernel,
+    dim=1,
+    devices=devices,
+)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
