@@ -411,6 +411,173 @@ def _intersect_seg_tri_projected(p0: Any, p1: Any, v0: Any, v1: Any, v2: Any, n:
     return not ((s0 > zero and s1 > zero and s2 > zero) or (s0 < zero and s1 < zero and s2 < zero))
 
 
+# Round every product on its own. On CUDA, x * y may otherwise be contracted
+# into the following addition, which rounds the same edge differently in two
+# triangles.
+@wp.func_native("""
+#if defined(__CUDA_ARCH__)
+return __fmul_rn(a, b);
+#else
+return a * b;
+#endif
+""")
+def _mul_rn(a: wp.float32, b: wp.float32) -> wp.float32:
+    return a * b
+
+
+@wp.func_native("""
+#if defined(__CUDA_ARCH__)
+return __dmul_rn(a, b);
+#else
+return a * b;
+#endif
+""")
+def _mul_rn(a: wp.float64, b: wp.float64) -> wp.float64:
+    return a * b
+
+
+# a * b - c * d with Kahan's algorithm: the rounding error of c * d is
+# recovered with a fused multiply-add, so the result is accurate even under
+# cancellation and exactly zero when the two products are equal.
+@wp.func_native("""
+float w = c * d;
+return fmaf(a, b, -w) + fmaf(-c, d, w);
+""")
+def _fused_diff(a: wp.float32, b: wp.float32, c: wp.float32, d: wp.float32) -> wp.float32:
+    return a * b - c * d
+
+
+@wp.func_native("""
+double w = c * d;
+return fma(a, b, -w) + fma(-c, d, w);
+""")
+def _fused_diff(a: wp.float64, b: wp.float64, c: wp.float64, d: wp.float64) -> wp.float64:
+    return a * b - c * d
+
+
+@wp.func_native("""
+union { float f; unsigned int u; } c;
+c.f = x;
+int e = (c.u >> 23) & 0xff;
+e = e < 1 ? 1 : (e > 253 ? 253 : e);
+c.u = (unsigned int)(254 - e) << 23;
+return c.f;
+""")
+def _inv_pow2(x: wp.float32) -> wp.float32:
+    # A power of two close to 1 / |x|, so that scaling by it is exact.
+    e = wp.clamp(int(wp.floor(wp.log2(wp.abs(x)))), -126, 126)
+    return wp.pow(2.0, wp.float32(-e))
+
+
+@wp.func_native("""
+union { double f; unsigned long long u; } c;
+c.f = x;
+int e = (int)((c.u >> 52) & 0x7ff);
+e = e < 1 ? 1 : (e > 2045 ? 2045 : e);
+c.u = (unsigned long long)(2046 - e) << 52;
+return c.f;
+""")
+def _inv_pow2(x: wp.float64) -> wp.float64:
+    e = wp.clamp(int(wp.floor(wp.log2(wp.abs(x)))), -1022, 1022)
+    return wp.pow(wp.float64(2.0), wp.float64(-e))
+
+
+@wp.func_native("return fmaf(a, b, c);")
+def _fma(a: wp.float32, b: wp.float32, c: wp.float32) -> wp.float32:
+    return a * b + c
+
+
+@wp.func_native("return fma(a, b, c);")
+def _fma(a: wp.float64, b: wp.float64, c: wp.float64) -> wp.float64:
+    return a * b + c
+
+
+@wp.func(inline=True)
+def _edge_function(ax: Any, ay: Any, bx: Any, by: Any):
+    # Swapping the two vertices negates the result exactly, so reversing an
+    # edge flips its sign without changing its magnitude.
+    p = _mul_rn(ax, by)
+    q = _mul_rn(ay, bx)
+    if p == q:
+        # Compare the rounding errors of the two products instead.
+        p = _fma(ax, by, -p)
+        q = _fma(ay, bx, -q)
+    return p - q
+
+
+@wp.func_native("return 1.1920929e-07f;")
+def _epsilon(x: wp.float32) -> wp.float32:
+    return wp.float32(1.1920929e-07)
+
+
+@wp.func_native("return 2.220446049250313e-16;")
+def _epsilon(x: wp.float64) -> wp.float64:
+    return wp.float64(2.220446049250313e-16)
+
+
+@wp.func(inline=True)
+def _offset(x: Any, p: Any):
+    # x - p and its rounding error (Knuth's TwoSum).
+    s = x - p
+    z = s - x
+    return s, (x - (s - z)) - (p + z)
+
+
+@wp.func(inline=True)
+def _project(v: Any, p0: Any, i: int, j: int, k: int, dk: Any, di: Any, dj: Any):
+    # Shear the vertex offset along the segment. Only the segment and this
+    # vertex enter the result. Also return a bound on the magnitude of the
+    # terms, which scales the rounding error of the edge functions.
+    si = _component(v, i) - _component(p0, i)
+    sj = _component(v, j) - _component(p0, j)
+    sk = _component(v, k) - _component(p0, k)
+    x = _fused_diff(dk, si, di, sk)
+    y = _fused_diff(dk, sj, dj, sk)
+    size = wp.abs(dk) * (wp.abs(si) + wp.abs(sj)) + (wp.abs(di) + wp.abs(dj)) * wp.abs(sk)
+    return x, y, size
+
+
+@wp.func(inline=True)
+def _project_exact(v: Any, p0: Any, i: int, j: int, k: int, dk: Any, di: Any, dj: Any):
+    # As _project, but with the rounding errors of the offset added back, so
+    # that the result does not depend on how the offset was rounded.
+    si, ei = _offset(_component(v, i), _component(p0, i))
+    sj, ej = _offset(_component(v, j), _component(p0, j))
+    sk, ek = _offset(_component(v, k), _component(p0, k))
+    x = _fused_diff(dk, si, di, sk) + (_mul_rn(dk, ei) - _mul_rn(di, ek))
+    y = _fused_diff(dk, sj, dj, sk) + (_mul_rn(dk, ej) - _mul_rn(dj, ek))
+    return x, y
+
+
+@wp.func(inline=True)
+def _edge_sign(
+    va: Any,
+    xa: Any,
+    ya: Any,
+    sa: Any,
+    vb: Any,
+    xb: Any,
+    yb: Any,
+    sb: Any,
+    p0: Any,
+    i: int,
+    j: int,
+    k: int,
+    dk: Any,
+    di: Any,
+    dj: Any,
+):
+    u = _edge_function(xa, ya, xb, yb)
+    # Values near the rounding error are recomputed from exact offsets. The
+    # test depends only on the edge, so both triangles of a shared edge take
+    # the same path and still get exactly opposite values.
+    if wp.abs(u) <= type(u)(16.0) * _epsilon(u) * sa * sb:
+        xa, ya = _project_exact(va, p0, i, j, k, dk, di, dj)
+        xb, yb = _project_exact(vb, p0, i, j, k, dk, di, dj)
+        u = _edge_function(xa, ya, xb, yb)
+    return u
+
+
 @wp.func(inline=True)
 def _intersect_seg_tri(p0: Any, p1: Any, v0: Any, v1: Any, v2: Any, tol: Any):
     zero = type(p0[0])(0.0)
@@ -426,19 +593,45 @@ def _intersect_seg_tri(p0: Any, p1: Any, v0: Any, v1: Any, v2: Any, tol: Any):
     if (d0 > zero) == (d1 > zero):
         return False
 
-    # Moller-Trumbore barycentric numerators. Opposite plane sides already
-    # establish 0 < t < 1, so neither t nor a reciprocal is needed. Compare
-    # against the determinant directly and normalize its sign for both windings.
-    direction = p0 - p1
-    det = wp.dot(direction, n)
-    e = wp.cross(direction, p0 - v0)
-    v = wp.dot(e2, e)
-    w = -wp.dot(e1, e)
-    if det < zero:
-        det = -det
-        v = -v
-        w = -w
-    return det > zero and v >= zero and w >= zero and v + w <= det
+    # Opposite plane sides already establish 0 < t < 1. As in Woop et al.'s
+    # watertight ray test, project the vertices along the segment onto the
+    # plane of its two minor axes and test the origin against the projected
+    # edges. A projected vertex depends only on the segment and that vertex,
+    # so triangles sharing an edge evaluate exactly opposite edge functions.
+    direction = p1 - p0
+    m = wp.abs(direction)
+    k = int(2)
+    i = int(0)
+    j = int(1)
+    if m[0] > m[1]:
+        if m[0] > m[2]:
+            k = 0
+            i = 1
+            j = 2
+    elif m[1] > m[2]:
+        k = 1
+        i = 2
+        j = 0
+    # Scaling the direction by a power of two is exact and keeps the projected
+    # coordinates at the scale of the vertex offsets. Multiplying instead of
+    # dividing by the major component keeps representable contacts exact.
+    scale = _inv_pow2(m[k])
+    dk = _component(direction, k) * scale
+    di = _component(direction, i) * scale
+    dj = _component(direction, j) * scale
+    if di == zero and dj == zero:
+        # An axis-aligned segment needs no shear; keep the offsets unrounded.
+        dk = type(dk)(1.0)
+    ax, ay, sa = _project(v0, p0, i, j, k, dk, di, dj)
+    bx, by, sb = _project(v1, p0, i, j, k, dk, di, dj)
+    cx, cy, sc = _project(v2, p0, i, j, k, dk, di, dj)
+    u = _edge_sign(v1, bx, by, sb, v2, cx, cy, sc, p0, i, j, k, dk, di, dj)
+    v = _edge_sign(v2, cx, cy, sc, v0, ax, ay, sa, p0, i, j, k, dk, di, dj)
+    w = _edge_sign(v0, ax, ay, sa, v1, bx, by, sb, p0, i, j, k, dk, di, dj)
+    # The two cases are both true only when all edge functions vanish.
+    ccw = u >= zero and v >= zero and w >= zero
+    cw = u <= zero and v <= zero and w <= zero
+    return ccw != cw
 
 
 @wp.func(inline=True)
