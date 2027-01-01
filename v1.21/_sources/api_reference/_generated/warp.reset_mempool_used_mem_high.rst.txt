@@ -1,0 +1,6 @@
+﻿warp.reset\_mempool\_used\_mem\_high
+====================================
+
+.. currentmodule:: warp
+
+.. autofunction:: reset_mempool_used_mem_high

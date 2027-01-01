@@ -514,7 +514,7 @@
 <h1>warp.fem.SpaceTopology<a class="headerlink" href="#warp-fem-spacetopology" title="Link to this heading">#</a></h1>
 <dl class="py class">
 <dt class="sig sig-object py" id="warp.fem.SpaceTopology">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.fem.</span></span><span class="sig-name descname"><span class="pre">SpaceTopology</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">geometry</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_nodes_per_element</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L13-L255"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">warp.fem.</span></span><span class="sig-name descname"><span class="pre">SpaceTopology</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">geometry</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_nodes_per_element</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L13-L257"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology" title="Link to this definition">#</a></dt>
 <dd><p>Interface class for defining the topology of a function space.</p>
 <p>The topology only considers the indices of the nodes in each element, and as such,
 the connectivity pattern of the function space.
@@ -747,7 +747,7 @@ provide this guarantee, even if their current connectivity is discontinuous.</p>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.fem.SpaceTopology.element_node_indices">
-<span class="sig-name descname"><span class="pre">element_node_indices</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">out</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L124-L168"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.element_node_indices" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">element_node_indices</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">out</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L124-L170"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.element_node_indices" title="Link to this definition">#</a></dt>
 <dd><p>Return a temporary array containing the global index for each node of each element.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -761,7 +761,7 @@ provide this guarantee, even if their current connectivity is discontinuous.</p>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.fem.SpaceTopology.trace">
-<span class="sig-name descname"><span class="pre">trace</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L172-L175"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.trace" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">trace</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L174-L177"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.trace" title="Link to this definition">#</a></dt>
 <dd><p>Trace of the function space over lower-dimensional elements of the geometry</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
@@ -772,13 +772,13 @@ provide this guarantee, even if their current connectivity is discontinuous.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="warp.fem.SpaceTopology.is_trace">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">is_trace</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><span class="pre">bool</span></a></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L177-L180"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.is_trace" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">is_trace</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference internal" href="warp.bool.html#warp.bool" title="warp.bool"><span class="pre">bool</span></a></span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L179-L182"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.is_trace" title="Link to this definition">#</a></dt>
 <dd><p>Whether this topology is defined on the trace of the geometry</p>
 </dd></dl>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.fem.SpaceTopology.full_space_topology">
-<span class="sig-name descname"><span class="pre">full_space_topology</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L182-L184"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.full_space_topology" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">full_space_topology</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L184-L186"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.full_space_topology" title="Link to this definition">#</a></dt>
 <dd><p>Return the full space topology from which this topology is derived.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
@@ -789,7 +789,7 @@ provide this guarantee, even if their current connectivity is discontinuous.</p>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.fem.SpaceTopology.is_derived_from">
-<span class="sig-name descname"><span class="pre">is_derived_from</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">other</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L190-L196"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.is_derived_from" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">is_derived_from</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">other</span></span></em><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L192-L198"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.is_derived_from" title="Link to this definition">#</a></dt>
 <dd><p>Check whether two topologies are equal, or <code class="docutils literal notranslate"><span class="pre">self</span></code> is the trace of <code class="docutils literal notranslate"><span class="pre">other</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -803,7 +803,7 @@ provide this guarantee, even if their current connectivity is discontinuous.</p>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="warp.fem.SpaceTopology.make_generic_side_neighbor_node_counts">
-<span class="sig-name descname"><span class="pre">make_generic_side_neighbor_node_counts</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L236-L255"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.make_generic_side_neighbor_node_counts" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">make_generic_side_neighbor_node_counts</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference external" href="https://github.com/NVIDIA/warp/blob/release-1.21/warp/_src/fem/space/topology.py#L238-L257"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#warp.fem.SpaceTopology.make_generic_side_neighbor_node_counts" title="Link to this definition">#</a></dt>
 <dd><p>Variant of side neighbor node counts that can be used for topologies with varying node counts per element.
 Derived classes that override <cite>element_node_count()</cite> can leverage this for convenience.</p>
 </dd></dl>
@@ -965,7 +965,7 @@ Derived classes that override <cite>element_node_count()</cite> can leverage thi
 
   <p class="copyright">
     
-      Copyright © 2022-2026 NVIDIA Corporation.
+      Copyright © 2022-2027 NVIDIA Corporation.
       <br/>
     
   </p>
