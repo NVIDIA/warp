@@ -1324,6 +1324,41 @@ def test_slerp_grad(test, device, dtype, register_kernels=False):
     if register_kernels:
         return
 
+    # The composition through axis-angle is singular at identity. Check the
+    # smooth interpolation directly, also for the other sign of the endpoint.
+    q0 = wp.array([[0, 0, 0, 1]] * 4, dtype=quat_type, device=device, requires_grad=True)
+    q1 = wp.array([[0, 0, 0, 1]] * 3 + [[0, 0, 0, -1]], dtype=quat_type, device=device, requires_grad=True)
+    t = wp.array([0.0, 0.5, 1.0, 0.5], dtype=wptype, device=device, requires_grad=True)
+    loss = wp.zeros(1, dtype=wptype, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(slerp_kernel, dim=4, inputs=(q0, q1, t, loss, 0), device=device)
+    tape.backward(loss=loss)
+    np.testing.assert_array_equal(q0.grad.numpy()[:, 0], [1.0, 0.5, 0.0, 0.5])
+    np.testing.assert_array_equal(q1.grad.numpy()[:, 0], [0.0, 0.5, 1.0, -0.5])
+    np.testing.assert_array_equal(t.grad.numpy(), np.zeros(4))
+
+    # A rotation that mixes all components, compared with the closed form. With
+    # P = I - q0 * q0^T and q1 = s * q0, the Jacobians are I - t * P and s * t * P.
+    # The products of these components are exact in every precision.
+    q = np.array([0.5, -0.5, 0.5, 0.5])
+    t_np = np.array([0.0, 0.25, 0.5, 1.0])
+    projection = np.eye(4) - np.outer(q, q)
+    for sign in (1.0, -1.0):
+        q0 = wp.array(np.tile(q, (4, 1)), dtype=quat_type, device=device, requires_grad=True)
+        q1 = wp.array(np.tile(sign * q, (4, 1)), dtype=quat_type, device=device, requires_grad=True)
+        t = wp.array(t_np, dtype=wptype, device=device, requires_grad=True)
+        for index in range(4):
+            loss = wp.zeros(1, dtype=wptype, device=device, requires_grad=True)
+            with wp.Tape() as tape:
+                wp.launch(slerp_kernel, dim=4, inputs=(q0, q1, t, loss, index), device=device)
+            tape.backward(loss=loss)
+            expected_q0 = np.eye(4)[index] - np.outer(t_np, projection[index])
+            expected_q1 = sign * np.outer(t_np, projection[index])
+            np.testing.assert_allclose(q0.grad.numpy(), expected_q0, atol=1.0e-3)
+            np.testing.assert_allclose(q1.grad.numpy(), expected_q1, atol=1.0e-3)
+            np.testing.assert_allclose(t.grad.numpy(), np.zeros(4), atol=1.0e-3)
+            tape.zero()
+
     rng = np.random.default_rng(123)
     N = 50
 

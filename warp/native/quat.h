@@ -1316,6 +1316,18 @@ inline CUDA_CALLABLE void adj_quat_slerp(
     Type angle;
     quat_t<Type> q0_inv = quat_inverse(q0);
     quat_t<Type> q_inc = mul(q0_inv, q1);
+    if (q_inc.x == Type(0) && q_inc.y == Type(0) && q_inc.z == Type(0) && q_inc.w != Type(0)) {
+        // The axis is undefined for coincident rotations, but the interpolated
+        // increment has a smooth limit: (t * q_inc.xyz / q_inc.w, 1) to first order.
+        quat_t<Type> adj_qt;
+        adj_mul(q0, quat_t<Type>(Type(0), Type(0), Type(0), Type(1)), adj_q0, adj_qt, adj_ret);
+        Type scale = t / q_inc.w;
+        quat_t<Type> adj_inc(scale * adj_qt.x, scale * adj_qt.y, scale * adj_qt.z, Type(0));
+        quat_t<Type> adj_q0_inv;
+        adj_mul(q0_inv, q1, adj_q0_inv, adj_q1, adj_inc);
+        adj_quat_inverse(q0, adj_q0, adj_q0_inv);
+        return;
+    }
     quat_to_axis_angle(q_inc, axis, angle);
     quat_t<Type> qt = quat_from_axis_angle(axis, angle * t);
     angle = angle * 0.5;
