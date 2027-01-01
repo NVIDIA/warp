@@ -1015,6 +1015,7 @@ class IsoSurfaceNets(IsoSurfaceBase):
         Raises:
           ValueError: If the shape of ``field`` does not match the configured
             grid dimensions of the instance.
+          RuntimeError: If the field's device is capturing a CPU or CUDA graph.
         """
         self._check_field_shape(field)
 
@@ -1073,10 +1074,13 @@ class IsoSurfaceNets(IsoSurfaceBase):
             ValueError: If ``field`` is not a 3D array, has fewer than two
                 nodes on any axis, or if ``topology`` is not a valid face type.
             TypeError: If the ``field`` data type is not ``wp.float32``.
+            RuntimeError: If the field's device is capturing a CPU or CUDA graph.
         """
         # Do some validation
         validate_field(field)
         _validate_topology(topology)
+        if field.device.is_capturing:
+            raise RuntimeError("IsoSurfaceNets.extract() is not supported during graph capture")
 
         # Apply default policies for bounds and compute the grid spacing
         lower, grid_delta = resolve_domain_bounds(field.shape, lower, upper)

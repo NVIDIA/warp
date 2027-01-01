@@ -667,6 +667,7 @@ class IsoSurfaceMarchingCubes(IsoSurfaceBase):
         Raises:
           ValueError: If the shape of ``field`` does not match the configured
             grid dimensions of the instance.
+          RuntimeError: If the field's device is capturing a CPU or CUDA graph.
         """
         self._check_field_shape(field)
 
@@ -725,9 +726,12 @@ class IsoSurfaceMarchingCubes(IsoSurfaceBase):
             ValueError: If ``field`` is not a 3D array, or has fewer than
                 two nodes on any axis.
             TypeError: If the ``field`` data type is not ``wp.float32``.
+            RuntimeError: If the field's device is capturing a CPU or CUDA graph.
         """
         # Do some validation
         validate_field(field)
+        if field.device.is_capturing:
+            raise RuntimeError("IsoSurfaceMarchingCubes.extract() is not supported during graph capture")
 
         # Apply default policies for bounds and compute the grid spacing
         lower, grid_delta = resolve_domain_bounds(field.shape, lower, upper)

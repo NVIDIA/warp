@@ -986,6 +986,11 @@ def lipschitz_octree(
         ``[origin + cell_width * (i, j, k), origin + cell_width * (i + 1, j + 1, k + 1)]``),
         and ``cell_width`` is their common side length. ``cells`` is empty if
         the level set is not bracketed.
+
+    Raises:
+        ValueError: If ``max_depth`` or ``lipschitz_bound`` is negative, or
+            ``root_width`` is not positive.
+        RuntimeError: If the execution device is capturing a CPU or CUDA graph.
     """
     if max_depth < 0:
         raise ValueError(f"max_depth must be non-negative, got {max_depth}.")
@@ -995,6 +1000,8 @@ def lipschitz_octree(
         raise ValueError(f"lipschitz_bound must be non-negative, got {lipschitz_bound}.")
 
     device = wp.get_device(device)
+    if device.is_capturing:
+        raise RuntimeError("lipschitz_octree() is not supported during graph capture")
     origin = wp.vec3(origin)
     root_width = float(root_width)
     cell_width = root_width / float(1 << max_depth)
@@ -1087,11 +1094,14 @@ def sparse_marching_cubes_from_cells(
         ValueError: If ``cell_width`` is not positive, the shapes of ``cells`` and
             ``corner_values`` are inconsistent, or the subscript range is too
             large to pack into 64-bit corner codes.
+        RuntimeError: If the execution device is capturing a CPU or CUDA graph.
     """
     device = wp.get_device(device)
 
     if cell_width <= 0.0:
         raise ValueError(f"cell_width must be positive, got {cell_width}.")
+    if device.is_capturing:
+        raise RuntimeError("sparse_marching_cubes_from_cells() is not supported during graph capture")
 
     cells_wp = _as_cell_subscripts(cells, device)
     n_cells = cells_wp.shape[0]
@@ -1231,6 +1241,7 @@ def sparse_marching_cubes(
         TypeError: If ``field`` is not callable (including a bare
             single-point ``@wp.func``, which must be wrapped in a batched
             kernel first).
+        RuntimeError: If the execution device is capturing a CPU or CUDA graph.
     """
     if nx < 2 or ny < 2 or nz < 2:
         raise ValueError(f"nx, ny, nz must each be at least 2, got ({nx}, {ny}, {nz}).")
@@ -1238,6 +1249,8 @@ def sparse_marching_cubes(
         raise ValueError(f"lipschitz_bound must be non-negative, got {lipschitz_bound}.")
 
     device = wp.get_device(device)
+    if device.is_capturing:
+        raise RuntimeError("sparse_marching_cubes() is not supported during graph capture")
     lower_corner, grid_delta = resolve_domain_bounds((nx, ny, nz), lower, upper)
 
     ncells_x, ncells_y, ncells_z = nx - 1, ny - 1, nz - 1

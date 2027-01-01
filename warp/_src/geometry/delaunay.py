@@ -9,9 +9,8 @@ its single-pair counterpart :func:`find_triangle_neighbor_edge_index`, and the
 the motion envelope of animated rigid meshes; the predicates :func:`in_circle`
 and :func:`signed_area` are reusable but stay internal until their naming
 settles.
-Everything runs on the Warp device (CPU or CUDA); the Delaunay convergence loop is
-driven on-device with :func:`warp.capture_while`, so the routines are CUDA-graph
-capturable.
+Delaunay edge flipping drives its convergence loop on-device with
+:func:`warp.capture_while` and supports CUDA graph capture.
 
 Algorithm-specific kernels that are not meant for reuse are grouped in private
 classes: :class:`_EdgeFlipper` holds the parts of the parallel flip loop that are
@@ -887,10 +886,15 @@ def swept_volume_bounds(
 
     Returns:
         A tuple ``(lower, upper)`` of :class:`warp.vec3` world coordinates.
+
+    Raises:
+        RuntimeError: If the execution device is capturing a CPU or CUDA graph.
     """
     if len(meshes) == 0:
         raise ValueError("'meshes' must contain at least one mesh.")
     device = wp.get_device(device) if device is not None else meshes[0].device
+    if device.is_capturing:
+        raise RuntimeError("swept_volume_bounds() is not supported during graph capture")
     transforms = _swept_volume_transforms(transforms, device)
     _check_transforms(meshes, transforms)
     return _swept_volume_bounds(meshes, transforms, padding, device)
@@ -1070,11 +1074,16 @@ def swept_volume_field(
         ``wp.array3d[wp.float32]`` of signed distances, and ``lower`` and
         ``upper`` are the :class:`warp.vec3` world coordinates that grid nodes
         ``(0, 0, 0)`` and ``(nx-1, ny-1, nz-1)`` map to.
+
+    Raises:
+        RuntimeError: If the execution device is capturing a CPU or CUDA graph.
     """
     if len(meshes) == 0:
         raise ValueError("'meshes' must contain at least one mesh.")
 
     device = wp.get_device(device) if device is not None else meshes[0].device
+    if device.is_capturing:
+        raise RuntimeError("swept_volume_field() is not supported during graph capture")
 
     # The kernel launches on a single device, so every mesh must already live there.
     for i, mesh in enumerate(meshes):
@@ -1182,6 +1191,9 @@ def swept_volume_mesh(
         ``wp.array[wp.vec3]`` in world coordinates and ``indices`` is a
         flat ``wp.array[wp.int32]`` with three entries per triangle.
 
+    Raises:
+        RuntimeError: If the execution device is capturing a CPU or CUDA graph.
+
     Examples:
         Sweep a tetrahedron one unit along x. The swept solid spans
         ``(0, 0, 0)`` to ``(2, 1, 1)``, and extracting at the conservative
@@ -1222,6 +1234,8 @@ def swept_volume_mesh(
     if len(meshes) == 0:
         raise ValueError("'meshes' must contain at least one mesh.")
     device = wp.get_device(device) if device is not None else meshes[0].device
+    if device.is_capturing:
+        raise RuntimeError("swept_volume_mesh() is not supported during graph capture")
     transforms = _swept_volume_transforms(transforms, device)
     _check_transforms(meshes, transforms)
 
