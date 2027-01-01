@@ -2080,6 +2080,174 @@ def test_transform_decompose(test, device, dtype, register_kernels=False):
     wp.launch(kernel, dim=1, device=device)
 
 
+def test_transform_decompose_reflection(test, device, dtype, register_kernels=False):
+    wptype = wp.dtype_from_numpy(np.dtype(dtype))
+    mat44 = wp.types.matrix((4, 4), wptype)
+    vec3 = wp.types.vector(3, wptype)
+    quat = wp.types.quaternion(wptype)
+
+    tol = {
+        np.float16: 5.0e-2,
+        np.float32: 1.0e-5,
+        np.float64: 1.0e-12,
+    }[dtype]
+
+    def transform_decompose_reflection_kernel():
+        wp_tol = wptype(tol)
+        zero = wptype(0.0)
+        one = wptype(1.0)
+
+        # Pure reflection along X axis: diag(-1, 1, 1)
+        # fmt: off
+        m_mirror = mat44(
+            wptype(-1.0), zero, zero, zero,
+            zero, one, zero, zero,
+            zero, zero, one, zero,
+            zero, zero, zero, one,
+        )
+        # fmt: on
+        p, q, s = wp.transform_decompose(m_mirror)
+        wp.expect_near(p, vec3(zero, zero, zero), tolerance=wp_tol)
+        wp.expect_near(q, quat(zero, zero, zero, one), tolerance=wp_tol)
+        wp.expect_near(s, vec3(wptype(-1.0), one, one), tolerance=wp_tol)
+        wp.expect_near(wp.transform_compose(p, q, s), m_mirror, tolerance=wp_tol)
+
+        # Reflection on X with general rotation, non-uniform scale, and translation
+        p_in = vec3(wptype(1.0), wptype(2.0), wptype(3.0))
+        q_in = quat(wptype(-0.4), wptype(0.2), wptype(-0.4), wptype(0.8))
+        s_neg_x = vec3(wptype(-4.0), wptype(5.0), wptype(6.0))
+        m_neg_x = wp.transform_compose(p_in, q_in, s_neg_x)
+        p, q, s = wp.transform_decompose(m_neg_x)
+        wp.expect_near(p, p_in, tolerance=wp_tol)
+        wp.expect_near(q, q_in, tolerance=wp_tol)
+        wp.expect_near(s, s_neg_x, tolerance=wp_tol)
+        wp.expect_near(wp.transform_compose(p, q, s), m_neg_x, tolerance=wp_tol)
+
+        # Reflection on Y: reflection is absorbed into s[0] with proper rotation
+        m_neg_y = wp.transform_compose(p_in, q_in, vec3(wptype(4.0), wptype(-5.0), wptype(6.0)))
+        p, q, s = wp.transform_decompose(m_neg_y)
+        wp.expect_near(p, p_in, tolerance=wp_tol)
+        wp.expect_near(wp.transform_compose(p, q, s), m_neg_y, tolerance=wp_tol)
+        wp.expect_near(wp.determinant(wp.quat_to_matrix(q)), one, tolerance=wp_tol)
+        wp.expect_near(wp.length(q), one, tolerance=wp_tol)
+        wp.expect_eq(s[0] < zero, True)
+        wp.expect_eq(s[1] > zero, True)
+        wp.expect_eq(s[2] > zero, True)
+
+        # Reflection on Z
+        m_neg_z = wp.transform_compose(p_in, q_in, vec3(wptype(4.0), wptype(5.0), wptype(-6.0)))
+        p, q, s = wp.transform_decompose(m_neg_z)
+        wp.expect_near(p, p_in, tolerance=wp_tol)
+        wp.expect_near(wp.transform_compose(p, q, s), m_neg_z, tolerance=wp_tol)
+        wp.expect_near(wp.determinant(wp.quat_to_matrix(q)), one, tolerance=wp_tol)
+        wp.expect_near(wp.length(q), one, tolerance=wp_tol)
+        wp.expect_eq(s[0] < zero, True)
+        wp.expect_eq(s[1] > zero, True)
+        wp.expect_eq(s[2] > zero, True)
+
+        # Reflection on all three axes (odd number of negative scales -> det < 0)
+        m_neg_xyz = wp.transform_compose(p_in, q_in, vec3(wptype(-4.0), wptype(-5.0), wptype(-6.0)))
+        p, q, s = wp.transform_decompose(m_neg_xyz)
+        wp.expect_near(p, p_in, tolerance=wp_tol)
+        wp.expect_near(wp.transform_compose(p, q, s), m_neg_xyz, tolerance=wp_tol)
+        wp.expect_near(wp.determinant(wp.quat_to_matrix(q)), one, tolerance=wp_tol)
+        wp.expect_near(wp.length(q), one, tolerance=wp_tol)
+        wp.expect_eq(s[0] < zero, True)
+        wp.expect_eq(s[1] > zero, True)
+        wp.expect_eq(s[2] > zero, True)
+
+        # Two negative scales (even number -> proper rotation, det > 0)
+        m_neg_xy = wp.transform_compose(p_in, q_in, vec3(wptype(-4.0), wptype(-5.0), wptype(6.0)))
+        p, q, s = wp.transform_decompose(m_neg_xy)
+        wp.expect_near(p, p_in, tolerance=wp_tol)
+        wp.expect_near(wp.transform_compose(p, q, s), m_neg_xy, tolerance=wp_tol)
+        wp.expect_near(wp.determinant(wp.quat_to_matrix(q)), one, tolerance=wp_tol)
+        wp.expect_near(wp.length(q), one, tolerance=wp_tol)
+        wp.expect_eq(s[0] > zero, True)
+        wp.expect_eq(s[1] > zero, True)
+        wp.expect_eq(s[2] > zero, True)
+
+    kernel = getkernel(transform_decompose_reflection_kernel, suffix=dtype.__name__)
+
+    if register_kernels:
+        return
+
+    wp.launch(kernel, dim=1, device=device)
+
+    # Also verify Python host-callable execution for reflected transforms
+    p_host = vec3(wptype(1.0), wptype(2.0), wptype(3.0))
+    q_host = quat(wptype(-0.4), wptype(0.2), wptype(-0.4), wptype(0.8))
+    for s_vals in [(-4.0, 5.0, 6.0), (4.0, -5.0, 6.0), (-4.0, -5.0, -6.0)]:
+        m_host = wp.transform_compose(p_host, q_host, vec3(wptype(s_vals[0]), wptype(s_vals[1]), wptype(s_vals[2])))
+        p_out, q_out, s_out = wp.transform_decompose(m_host)
+        m_recomposed = wp.transform_compose(p_out, q_out, s_out)
+        assert_np_equal(np.array(m_recomposed, dtype=np.float64), np.array(m_host, dtype=np.float64), tol=tol)
+        test.assertAlmostEqual(float(wp.determinant(wp.quat_to_matrix(q_out))), 1.0, delta=tol)
+        test.assertLess(float(s_out[0]), 0.0)
+
+
+def test_transform_decompose_backward(test, device, dtype, register_kernels=False):
+    wptype = wp.dtype_from_numpy(np.dtype(dtype))
+    mat44 = wp.types.matrix((4, 4), wptype)
+    vec3 = wp.types.vector(3, wptype)
+    quat = wp.types.quaternion(wptype)
+
+    def transform_decompose_loss_kernel(
+        m_in: wp.array[mat44],
+        w_p: wp.array[vec3],
+        w_q: wp.array[quat],
+        w_s: wp.array[vec3],
+        loss: wp.array[wptype],
+    ):
+        p, q, s = wp.transform_decompose(m_in[0])
+        loss[0] = wp.dot(p, w_p[0]) + wp.dot(q, w_q[0]) + wp.dot(s, w_s[0])
+
+    kernel = getkernel(transform_decompose_loss_kernel, suffix=dtype.__name__)
+
+    if register_kernels:
+        return
+
+    eps = 1e-3 if dtype == np.float32 else 1e-6
+    tol = 2e-3 if dtype == np.float32 else 1e-7
+
+    w_p = wp.array([vec3(wptype(0.7), wptype(-1.1), wptype(0.3))], dtype=vec3, device=device)
+    w_q = wp.array([quat(wptype(0.5), wptype(-0.8), wptype(1.2), wptype(-0.4))], dtype=quat, device=device)
+    w_s = wp.array([vec3(wptype(1.3), wptype(-0.6), wptype(0.9))], dtype=vec3, device=device)
+
+    p_ref = vec3(wptype(1.0), wptype(2.0), wptype(3.0))
+    q_ref = quat(wptype(-0.4), wptype(0.2), wptype(-0.4), wptype(0.8))
+
+    for s_vals in [(4.0, 5.0, 6.0), (-4.0, 5.0, 6.0), (4.0, -5.0, 6.0), (-4.0, -5.0, -6.0)]:
+        s_ref = vec3(wptype(s_vals[0]), wptype(s_vals[1]), wptype(s_vals[2]))
+        m_np = np.array(wp.transform_compose(p_ref, q_ref, s_ref), dtype=dtype).reshape(4, 4)
+
+        m_arr = wp.array([m_np], dtype=mat44, device=device, requires_grad=True)
+        loss_arr = wp.zeros(1, dtype=wptype, device=device, requires_grad=True)
+
+        tape = wp.Tape()
+        with tape:
+            wp.launch(kernel, dim=1, inputs=[m_arr, w_p, w_q, w_s], outputs=[loss_arr], device=device)
+        tape.backward(loss=loss_arr)
+        ad_grad = tape.gradients[m_arr].numpy()[0]
+
+        fd_grad = np.zeros((4, 4), dtype=np.float64)
+        for r in range(4):
+            for c in range(4):
+                m_plus = m_np.copy()
+                m_minus = m_np.copy()
+                m_plus[r, c] += eps
+                m_minus[r, c] -= eps
+                a_p = wp.array([m_plus], dtype=mat44, device=device)
+                a_m = wp.array([m_minus], dtype=mat44, device=device)
+                l_p = wp.zeros(1, dtype=wptype, device=device)
+                l_m = wp.zeros(1, dtype=wptype, device=device)
+                wp.launch(kernel, dim=1, inputs=[a_p, w_p, w_q, w_s], outputs=[l_p], device=device)
+                wp.launch(kernel, dim=1, inputs=[a_m, w_p, w_q, w_s], outputs=[l_m], device=device)
+                fd_grad[r, c] = (float(l_p.numpy()[0]) - float(l_m.numpy()[0])) / (2.0 * eps)
+
+        assert_np_equal(ad_grad, fd_grad, tol=tol)
+
+
 def test_transform_getter_setter(test, device):
     t = wp.transform()
 
@@ -3284,6 +3452,21 @@ for dtype in np_float_types:
         devices=devices,
         dtype=dtype,
     )
+    add_function_test_register_kernel(
+        TestSpatial,
+        f"test_transform_decompose_reflection_{dtype.__name__}",
+        test_transform_decompose_reflection,
+        devices=devices,
+        dtype=dtype,
+    )
+    if dtype != np.float16:
+        add_function_test_register_kernel(
+            TestSpatial,
+            f"test_transform_decompose_backward_{dtype.__name__}",
+            test_transform_decompose_backward,
+            devices=devices,
+            dtype=dtype,
+        )
 add_function_test(
     TestSpatial, "test_transform_getter_setter", test_transform_getter_setter, devices=wp.get_device("cpu")
 )
