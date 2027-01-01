@@ -207,6 +207,12 @@ def reconstruct_qr_eigenvalues_zero_tolerance(matrices: wp.array[Any], reconstru
     reconstructions[i] = wp.transpose(eigenvectors) * wp.diag(eigenvalues) * eigenvectors
 
 
+# Declare every overload up front. Otherwise, each launch with a new type adds an overload to this module, which rebuilds
+# all of its kernels.
+for _dtype in (mat55f, mat88f, mat99d, wp.mat33h):
+    wp.overload(reconstruct_qr_eigenvalues_zero_tolerance, [wp.array[_dtype], wp.array[_dtype]])
+
+
 def _zero_tolerance_reconstruction_errors(matrices, matrix_type, device):
     matrices_device = wp.array(matrices, dtype=matrix_type, device=device)
     reconstructions = wp.empty_like(matrices_device)

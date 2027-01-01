@@ -330,6 +330,10 @@ def erf_kernel(x: wp.array[Any], out: wp.array[Any]):
         out[i] = wp.erfcinv(x[i])
 
 
+for _dtype in (wp.float16, wp.float32, wp.float64):
+    wp.overload(erf_kernel, [wp.array[_dtype], wp.array[_dtype]])
+
+
 def test_erf_math(test, device):
     for type, tol in ((wp.float16, 1e-3), (wp.float32, 1e-6), (wp.float64, 1e-6)):
         x = wp.full(4, value=0.123, dtype=type, requires_grad=True, device=device)
@@ -501,6 +505,9 @@ def test_vec_norm_kernel(vs: wp.array[Any], out: wp.array2d[float]):
     out[tid, 1] = wp.norm_l2(vs[tid])
     out[tid, 2] = wp.norm_huber(vs[tid])
     out[tid, 3] = wp.norm_pseudo_huber(vs[tid])
+
+
+wp.overload(test_vec_norm_kernel, [wp.array[wp.vec3], wp.array2d[float]])
 
 
 def test_vec_norm(test, device):
