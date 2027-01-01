@@ -605,7 +605,14 @@ def count_down_kernel(remaining: wp.array[wp.int32]):
 
 
 def test_nocapture_threads(test, device):
-    """Each thread's `capture_while` and `capture_if` read that thread's own condition."""
+    """Verify that ``capture_while()`` and ``capture_if()`` use the calling Python thread's condition.
+
+    Outside a graph capture, both functions copy a condition on a CUDA device to a host buffer shared by all Python
+    threads, then branch on the value in Python.
+
+    Two Python threads call both functions at the same time with different conditions. A thread that reads the other's
+    condition runs ``while_body`` the wrong number of times or takes the wrong branch of ``capture_if()``.
+    """
 
     def once(iterations, flag):
         remaining = wp.array([iterations], dtype=wp.int32, device=device)
