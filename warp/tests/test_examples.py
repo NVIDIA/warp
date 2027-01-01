@@ -131,6 +131,12 @@ def add_example_test(
         if "WARP_CACHE_PATH" in os.environ:
             env_vars["WARP_CACHE_PATH"] = os.environ["WARP_CACHE_PATH"]
 
+        if torch_required:
+            # PyTorch sizes its CPU thread pool from the host's cores. When the
+            # tests may use fewer CPUs than that, as in a container with a CPU
+            # limit, the extra threads starve the other test processes.
+            env_vars["OMP_NUM_THREADS"] = "1"
+
         if warp.tests.unittest_utils.coverage_enabled:
             # Generate a random coverage data file name - file is deleted along with containing directory
             with tempfile.NamedTemporaryFile(
