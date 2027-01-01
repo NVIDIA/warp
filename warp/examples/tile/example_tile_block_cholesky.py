@@ -6,10 +6,13 @@
 #
 # Shows how to write a kernel computing a blocked Cholesky factorization
 # of a symmetric positive definite matrix using Warp Tile APIs.
+# Several equation systems can be solved at once by assigning one
+# thread block to each system.
 #
 ###########################################################################
 
 import sys
+from collections.abc import Sequence
 from functools import cache
 
 import numpy as np
@@ -20,23 +23,22 @@ wp.set_module_options({"enable_backward": False})
 
 
 @cache
-def create_blocked_cholesky_kernel(block_size: int):
-    @wp.kernel
-    def blocked_cholesky_kernel(
+def create_blocked_cholesky_func(block_size: int):
+    @wp.func
+    def blocked_cholesky_func(
         A: wp.array2d[float],
         L: wp.array2d[float],
-        active_matrix_size_arr: wp.array[int],
+        active_matrix_size: int,
+        tid_block: int,
     ):
         """Compute the Cholesky factorization of a symmetric positive definite matrix ``A`` in blocks.
 
         It returns a lower-triangular matrix ``L`` such that ``A = L L^T``.
 
         ``A`` is assumed to support block reading.
+        ``tid_block`` is the index of the calling thread within its thread block.
         """
-        _tid, tid_block = wp.tid()
         num_threads_per_block = wp.block_dim()
-
-        active_matrix_size = active_matrix_size_arr[0]
 
         # Round up active_matrix_size to next multiple of block_size
         n = ((active_matrix_size + block_size - 1) // block_size) * block_size
@@ -104,25 +106,62 @@ def create_blocked_cholesky_kernel(block_size: int):
 
                 wp.tile_store(L, sol_tile, offset=(i, k))
 
+    return blocked_cholesky_func
+
+
+@cache
+def create_blocked_cholesky_kernel(block_size: int):
+    blocked_cholesky_func = create_blocked_cholesky_func(block_size)
+
+    @wp.kernel
+    def blocked_cholesky_kernel(
+        A: wp.array2d[float],
+        L: wp.array2d[float],
+        active_matrix_size_arr: wp.array[int],
+    ):
+        """Compute the Cholesky factorization ``A = L L^T`` of a single matrix."""
+        _tid, tid_block = wp.tid()
+
+        blocked_cholesky_func(A, L, active_matrix_size_arr[0], tid_block)
+
     return blocked_cholesky_kernel
 
 
 @cache
-def create_blocked_cholesky_solve_kernel(block_size: int):
+def create_batched_blocked_cholesky_kernel(block_size: int):
+    blocked_cholesky_func = create_blocked_cholesky_func(block_size)
+
     @wp.kernel
-    def blocked_cholesky_solve_kernel(
+    def batched_blocked_cholesky_kernel(
+        A: wp.array3d[float],
+        L: wp.array3d[float],
+        active_matrix_size_arr: wp.array[int],
+    ):
+        """Compute the Cholesky factorizations ``A[i] = L[i] L[i]^T`` of a batch of matrices.
+
+        Each thread block factorizes one matrix.
+        """
+        batch_index, tid_block = wp.tid()
+
+        blocked_cholesky_func(A[batch_index], L[batch_index], active_matrix_size_arr[batch_index], tid_block)
+
+    return batched_blocked_cholesky_kernel
+
+
+@cache
+def create_blocked_cholesky_solve_func(block_size: int):
+    @wp.func
+    def blocked_cholesky_solve_func(
         L: wp.array2d[float],
         b: wp.array2d[float],
         x: wp.array2d[float],
         y: wp.array2d[float],
-        active_matrix_size_arr: wp.array[int],
+        active_matrix_size: int,
     ):
         """Solve ``A x = b`` given the Cholesky factor ``L (A = L L^T)`` using blocked forward and backward substitution.
 
         ``b`` must be a 2-D column vector.
         """
-
-        active_matrix_size = active_matrix_size_arr[0]
 
         # Round up active_matrix_size to next multiple of block_size
         n = ((active_matrix_size + block_size - 1) // block_size) * block_size
@@ -155,89 +194,201 @@ def create_blocked_cholesky_solve_kernel(block_size: int):
             wp.tile_upper_solve_inplace(wp.tile_transpose(L_tile), rhs_tile)
             wp.tile_store(x, rhs_tile, offset=(i_start, 0))
 
+    return blocked_cholesky_solve_func
+
+
+@cache
+def create_blocked_cholesky_solve_kernel(block_size: int):
+    blocked_cholesky_solve_func = create_blocked_cholesky_solve_func(block_size)
+
+    @wp.kernel
+    def blocked_cholesky_solve_kernel(
+        L: wp.array2d[float],
+        b: wp.array2d[float],
+        x: wp.array2d[float],
+        y: wp.array2d[float],
+        active_matrix_size_arr: wp.array[int],
+    ):
+        """Solve ``A x = b`` for a single right-hand side given the Cholesky factor ``L``."""
+        blocked_cholesky_solve_func(L, b, x, y, active_matrix_size_arr[0])
+
     return blocked_cholesky_solve_kernel
 
 
-# TODO: Add batching support to solve multiple equation systems at once (one per thread block)
-class BlockCholeskySolver:
-    """A class for solving linear systems using the Cholesky factorization."""
+@cache
+def create_batched_blocked_cholesky_solve_kernel(block_size: int):
+    blocked_cholesky_solve_func = create_blocked_cholesky_solve_func(block_size)
 
-    def __init__(self, max_num_equations: int, block_size=16, device="cuda"):
+    @wp.kernel
+    def batched_blocked_cholesky_solve_kernel(
+        L: wp.array3d[float],
+        b: wp.array3d[float],
+        x: wp.array3d[float],
+        y: wp.array3d[float],
+        active_matrix_size_arr: wp.array[int],
+    ):
+        """Solve ``A[i] x[i] = b[i]`` for a batch of systems given the Cholesky factors ``L[i]``.
+
+        Each thread block solves one system.
+        """
+        batch_index, _tid_block = wp.tid()
+
+        blocked_cholesky_solve_func(
+            L[batch_index], b[batch_index], x[batch_index], y[batch_index], active_matrix_size_arr[batch_index]
+        )
+
+    return batched_blocked_cholesky_solve_kernel
+
+
+class BlockCholeskySolver:
+    """A class for solving linear systems using the Cholesky factorization.
+
+    Args:
+        max_num_equations: Largest number of equations of a system.
+        block_size: Size of the square blocks in which the matrices are processed.
+        device: Device on which the workspace is allocated and the kernels are launched.
+        batch_size: Number of independent equation systems that are factorized and solved
+            at once, one per thread block. If ``None``, a single system is solved and all
+            arrays are passed without a batch dimension. Otherwise, all arrays have a
+            leading dimension of this size.
+    """
+
+    def __init__(self, max_num_equations: int, block_size=16, device="cuda", batch_size: int | None = None):
+        if batch_size is not None and batch_size < 1:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+
         # Round up max_num_equations to next multiple of block_size
         max_num_equations = ((max_num_equations + block_size - 1) // block_size) * block_size
 
         self.max_num_equations = max_num_equations
         self.device = device
+        self.batch_size = batch_size
 
         self.num_threads_per_block_factorize = 128
         self.num_threads_per_block_solve = 64
         self.active_matrix_size_int = -1
 
         self.block_size = block_size
-        self.cholesky_kernel = create_blocked_cholesky_kernel(block_size)
-        self.solve_kernel = create_blocked_cholesky_solve_kernel(block_size)
+        if batch_size is None:
+            self.num_systems = 1
+            batch_shape = ()
+            self.cholesky_kernel = create_blocked_cholesky_kernel(block_size)
+            self.solve_kernel = create_blocked_cholesky_solve_kernel(block_size)
+        else:
+            self.num_systems = batch_size
+            batch_shape = (batch_size,)
+            self.cholesky_kernel = create_batched_blocked_cholesky_kernel(block_size)
+            self.solve_kernel = create_batched_blocked_cholesky_solve_kernel(block_size)
 
         # Allocate workspace arrays for factorization and solve
-        self.L = wp.zeros(shape=(self.max_num_equations, self.max_num_equations), dtype=float, device=self.device)
-        self.y = wp.zeros(shape=(self.max_num_equations, 1), dtype=float, device=self.device)  # temp memory
+        self.L = wp.zeros(
+            shape=(*batch_shape, self.max_num_equations, self.max_num_equations), dtype=float, device=self.device
+        )
+        # temp memory
+        self.y = wp.zeros(shape=(*batch_shape, self.max_num_equations, 1), dtype=float, device=self.device)
         self.active_matrix_size = wp.zeros(
-            shape=(1,), dtype=int, device=self.device
-        )  # array to hold active matrix size
+            shape=(self.num_systems,), dtype=int, device=self.device
+        )  # array to hold the active matrix size of each system
         self.active_matrix_size_external = None
 
-    def factorize(self, A: wp.array2d[float], num_active_equations: int):
+    def _check_batch_shape(self, arr: wp.array, name: str):
+        """Verify that ``arr`` has the batch dimension expected by the kernels."""
+        if self.batch_size is None:
+            if arr.ndim != 2:
+                raise ValueError(f"Matrix {name} must be 2-D, got shape {arr.shape}")
+        elif arr.ndim != 3 or arr.shape[0] != self.batch_size:
+            raise ValueError(
+                f"Matrix {name} must be 3-D with a leading dimension of {self.batch_size}, got shape {arr.shape}"
+            )
+
+    def factorize(self, A: wp.array2d[float] | wp.array3d[float], num_active_equations: int | Sequence[int]):
         """Compute the Cholesky factorization of a symmetric positive definite matrix ``A`` in blocks.
 
         It returns a lower-triangular matrix ``L`` such that ``A = L L^T``.
+
+        Args:
+            A: Matrix with shape ``(n, n)``, or matrices with shape ``(batch_size, n, n)`` when batching.
+            num_active_equations: Number of equations of the system. When batching, either a single
+                value used for all systems or one value per system.
         """
 
-        if num_active_equations < 0:
+        if np.ndim(num_active_equations) == 0:
+            active_sizes = [int(num_active_equations)] * self.num_systems
+        else:
+            active_sizes = [int(size) for size in num_active_equations]
+            if len(active_sizes) != self.num_systems:
+                raise ValueError(
+                    f"num_active_equations must have one entry per system ({self.num_systems}), got {len(active_sizes)}"
+                )
+
+        if min(active_sizes) < 0:
             raise ValueError(f"num_active_equations must be non-negative, got {num_active_equations}")
-        if num_active_equations > self.max_num_equations:
+        if max(active_sizes) > self.max_num_equations:
             raise ValueError(
                 f"num_active_equations must not exceed {self.max_num_equations}, got {num_active_equations}"
             )
 
-        padded_n = ((num_active_equations + self.block_size - 1) // self.block_size) * self.block_size
+        # The largest system determines the required array sizes
+        padded_n = ((max(active_sizes) + self.block_size - 1) // self.block_size) * self.block_size
 
-        # Verify input dimensions
-        if A.shape[0] != A.shape[1]:
+        # Verify input dimensions before the active sizes are changed
+        self._check_batch_shape(A, "A")
+        if A.shape[-2] != A.shape[-1]:
             raise ValueError(f"Matrix A must be square, got shape {A.shape}")
-        if A.shape[0] < padded_n:
+        if A.shape[-1] < padded_n:
             raise ValueError(
                 f"Matrix A must be at least ({padded_n}, {padded_n}) to accommodate padding, got shape {A.shape}"
             )
 
         self.active_matrix_size.zero_()
-        wp.copy(self.active_matrix_size, wp.array([num_active_equations], dtype=int, device=self.device))
+        wp.copy(self.active_matrix_size, wp.array(active_sizes, dtype=int, device=self.device))
 
         self.factorize_dynamic(A, self.active_matrix_size)
 
         self.active_matrix_size_external = None
-        self.active_matrix_size_int = num_active_equations
+        self.active_matrix_size_int = max(active_sizes)
 
-    def factorize_dynamic(self, A: wp.array2d[float], num_active_equations: wp.array[int]):
+    def factorize_dynamic(self, A: wp.array2d[float] | wp.array3d[float], num_active_equations: wp.array[int]):
         """Compute the Cholesky factorization of a symmetric positive definite matrix ``A`` in blocks.
 
         It returns a lower-triangular matrix ``L`` such that ``A = L L^T``.
+
+        Args:
+            A: Matrix with shape ``(n, n)``, or matrices with shape ``(batch_size, n, n)`` when batching.
+            num_active_equations: Number of equations of each system, one entry per system.
         """
+
+        self._check_batch_shape(A, "A")
+        if num_active_equations.shape[0] < self.num_systems:
+            raise ValueError(
+                f"num_active_equations must have at least one entry per system ({self.num_systems}), "
+                f"got shape {num_active_equations.shape}"
+            )
 
         self.active_matrix_size_external = num_active_equations
         self.active_matrix_size_int = -1
 
+        # One thread block per equation system
         wp.launch_tiled(
             self.cholesky_kernel,
-            dim=1,
+            dim=self.num_systems,
             inputs=[A, self.L, num_active_equations],
             block_dim=self.num_threads_per_block_factorize,
             device=self.device,
         )
 
-    def solve(self, rhs: wp.array2d[float], result: wp.array2d[float]):
+    def solve(self, rhs: wp.array2d[float] | wp.array3d[float], result: wp.array2d[float] | wp.array3d[float]):
         """Solve ``A x = b`` given the Cholesky factor ``L (A = L L^T)`` using blocked forward and backward substitution.
 
-        ``b`` must be a 2-D column vector.
+        ``b`` must be a column vector, or a batch of column vectors when batching.
+
+        Args:
+            rhs: Right-hand side ``b`` with shape ``(n, 1)``, or ``(batch_size, n, 1)`` when batching.
+            result: Solution ``x`` with the same shape as ``rhs``.
         """
+
+        self._check_batch_shape(rhs, "b")
+        self._check_batch_shape(result, "result")
 
         # Do safety checks but they can only be done if the matrix size is known on the host
         if self.active_matrix_size_int > 0:
@@ -245,16 +396,16 @@ class BlockCholeskySolver:
             padded_n = ((n + self.block_size - 1) // self.block_size) * self.block_size
 
             # Verify input dimensions
-            if rhs.shape[1] != 1:
+            if rhs.shape[-1] != 1:
                 raise ValueError(f"Matrix b must be a column vector with one column, got shape {rhs.shape}")
-            if rhs.shape[0] < padded_n:
+            if rhs.shape[-2] < padded_n:
                 raise ValueError(
                     f"Matrix b must be at least ({padded_n}, 1) to accommodate padding, got shape {rhs.shape}"
                 )
 
-            if result.shape[1] != 1:
+            if result.shape[-1] != 1:
                 raise ValueError(f"Matrix result must be a column vector with one column, got shape {result.shape}")
-            if result.shape[0] < padded_n:
+            if result.shape[-2] < padded_n:
                 raise ValueError(
                     f"Matrix result must be at least ({padded_n}, 1) to accommodate padding, got shape {result.shape}"
                 )
@@ -267,7 +418,7 @@ class BlockCholeskySolver:
         # Then solve the system using blocked_cholesky_solve kernel
         wp.launch_tiled(
             self.solve_kernel,
-            dim=1,
+            dim=self.num_systems,
             inputs=[self.L, rhs, result, self.y, matrix_size],
             block_dim=self.num_threads_per_block_solve,
             device=self.device,
@@ -409,6 +560,54 @@ def test_cholesky_solver(n, warp_solver: BlockCholeskySolver, headless: bool = F
         print(f"Difference between CPU and GPU solutions: {diff_norm:.3e}")
 
 
+def test_batched_cholesky_solver(
+    sizes: Sequence[int], block_size: int = 16, headless: bool = False, device: str = "cuda"
+):
+    """Factorize and solve one equation system per entry of ``sizes`` at once."""
+    rng = np.random.default_rng(0)
+    batch_size = len(sizes)
+    padded_n = ((max(sizes) + block_size - 1) // block_size) * block_size
+
+    # All systems are stored in arrays of the same shape.
+    # A system only occupies the leading part of its slice, the rest is ignored by the solver.
+    A_batch = np.zeros((batch_size, padded_n, padded_n))
+    b_batch = np.zeros((batch_size, padded_n, 1))
+    for i, n in enumerate(sizes):
+        A_full = rng.standard_normal((n, n))
+        A_batch[i, :n, :n] = A_full @ A_full.T + n * np.eye(n)  # ensure SPD
+        b_batch[i, :n, 0] = rng.standard_normal(n)
+
+    # Initialize Warp arrays
+    A_wp = wp.array(A_batch, dtype=float, device=device)
+    b_wp = wp.array(b_batch, dtype=float, device=device)
+    x_wp = wp.zeros_like(b_wp)
+
+    # Create and use the batched Cholesky solver, one launch factorizes or solves all systems
+    warp_solver = BlockCholeskySolver(max(sizes), block_size=block_size, device=device, batch_size=batch_size)
+    warp_solver.factorize(A_wp, sizes)
+    warp_solver.solve(b_wp, x_wp)
+    wp.synchronize()
+
+    # Get result back to CPU and verify
+    x_warp = x_wp.numpy()
+    L_warp = warp_solver.L.numpy()
+
+    for i, n in enumerate(sizes):
+        A_full = A_batch[i, :n, :n]
+        b = b_batch[i, :n, 0]
+        x = np.linalg.solve(A_full, b)
+
+        err_warp = np.linalg.norm(A_full - L_warp[i, :n, :n] @ L_warp[i, :n, :n].T)
+        res_norm_warp = np.linalg.norm(b - A_full @ x_warp[i, :n, 0])
+        diff_norm = np.linalg.norm(x - x_warp[i, :n, 0])
+
+        if not headless:
+            print(f"\nSystem {i} of the batch with size n = {n}:")
+            print(f"Warp Cholesky factorization error: {err_warp:.3e}")
+            print(f"Warp solution residual norm: {res_norm_warp:.3e}")
+            print(f"Difference between CPU and GPU solutions: {diff_norm:.3e}")
+
+
 @wp.kernel
 def assign_int_kernel(arr: wp.array[int], value: int):
     """Assign an integer value into the first element of an array."""
@@ -514,3 +713,9 @@ if __name__ == "__main__":
                 print(f"\nTesting system size n = {n}")
 
             test_cholesky_solver(n, warp_solver, args.headless, args.device)
+
+        # Solve systems of all sizes again, this time at once
+        if not args.headless:
+            print(f"\nTesting a batch of {len(sizes)} systems with sizes n = {sizes}")
+
+        test_batched_cholesky_solver(sizes, 16, args.headless, args.device)
