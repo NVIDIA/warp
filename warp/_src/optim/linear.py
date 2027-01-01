@@ -2442,8 +2442,6 @@ class GMRES(LinearSolverState):
         if self._check_every > 0:
             self._check_every = max(restart, self._check_every)
 
-        self._pivot_tolerance = _get_dtype_epsilon(scalar_dtype) ** 2
-
         self._r = wp.empty_like(b)
         self._w = wp.empty_like(self._r)
 
@@ -2490,7 +2488,7 @@ class GMRES(LinearSolverState):
             dim=(batch_count, tile_size),
             block_dim=tile_size if tile_size > 1 else None,
             device=device,
-            inputs=[restart, self._pivot_tolerance, self._beta, self._H, self._y],
+            inputs=[restart, self._beta, self._H, self._y],
             record_cmd=True,
         )
 
@@ -3260,7 +3258,6 @@ def _bicgstab_kernel_3(
 @wp.kernel(enable_backward=False)
 def _gmres_solve_least_squares(
     k: int,
-    pivot_tolerance: float,
     beta: wp.array[Any],
     H: wp.array3d[Any],
     y: wp.array2d[Any],
@@ -3271,6 +3268,7 @@ def _gmres_solve_least_squares(
     bid, _lane = wp.tid()
 
     rhs = beta[bid]
+    zero = H.dtype(0.0)
 
     # Apply 2x2 rotations to H so as to remove lower diagonal,
     # and apply similar rotations to right-hand-side
@@ -3279,19 +3277,21 @@ def _gmres_solve_least_squares(
         Ha = H[bid, i]
         Hb = H[bid, i + 1]
 
-        # Givens rotation [[c s], [-s c]]
+        # Givens rotation [[c s], [-s c]] scaled to avoid overflow/underflow in a*a + b*b
         a = Ha[i]
         b = Hb[i]
-        abn_sq = a * a + b * b
 
-        if abn_sq < type(abn_sq)(pivot_tolerance):
+        if a == zero and b == zero:
             # Arnoldi iteration finished early
             max_k = i
             break
 
-        abn = wp.sqrt(abn_sq)
-        c = a / abn
-        s = b / abn
+        scale = wp.max(wp.abs(a), wp.abs(b))
+        a_scaled = a / scale
+        b_scaled = b / scale
+        abn_scaled = wp.sqrt(a_scaled * a_scaled + b_scaled * b_scaled)
+        c = a_scaled / abn_scaled
+        s = b_scaled / abn_scaled
 
         # Rotate H
         for j in range(i, k):
@@ -3322,7 +3322,6 @@ def make_gmres_solve_least_squares_kernel_tiled(K: int):
     @wp.kernel(module="unique", enable_backward=False)
     def gmres_solve_least_squares_tiled(
         k: int,
-        pivot_tolerance: float,
         beta: wp.array[Any],
         H: wp.array3d[Any],
         y: wp.array2d[Any],
@@ -3338,7 +3337,6 @@ def make_gmres_solve_least_squares_kernel_tiled(K: int):
         rhs = beta[bid]
 
         zero = H.dtype(0.0)
-        one = H.dtype(1.0)
         yi = zero
 
         Ha = wp.tile_load(H[bid, 0], shape=(K))
@@ -3349,19 +3347,21 @@ def make_gmres_solve_least_squares_kernel_tiled(K: int):
         for i in range(k):
             Hb = wp.tile_load(H[bid, i + 1], shape=(K))
 
-            # Givens rotation [[c s], [-s c]]
+            # Givens rotation [[c s], [-s c]] scaled to avoid overflow/underflow in a*a + b*b
             a = Ha[i]
             b = Hb[i]
-            abn_sq = a * a + b * b
 
-            if abn_sq < type(abn_sq)(pivot_tolerance):
+            if a == zero and b == zero:
                 # Arnoldi iteration finished early
                 max_k = i
                 break
 
-            abn = wp.sqrt(abn_sq)
-            c = a / abn
-            s = b / abn
+            scale = wp.max(wp.abs(a), wp.abs(b))
+            a_scaled = a / scale
+            b_scaled = b / scale
+            abn_scaled = wp.sqrt(a_scaled * a_scaled + b_scaled * b_scaled)
+            c = a_scaled / abn_scaled
+            s = b_scaled / abn_scaled
 
             # Rotate H
             a = wp.untile(Ha)
@@ -3393,7 +3393,7 @@ def make_gmres_solve_least_squares_kernel_tiled(K: int):
             else:
                 yl = zero
 
-            yit = wp.tile_sum(wp.tile(yl)) * (one / Hi[i])
+            yit = wp.tile_sum(wp.tile(yl)) / Hi[i]
             yit[0]  # no-op, movs yit to shared
             wp.tile_assign(y_tile, yit, offset=(i,))
 
