@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import numpy as np
@@ -596,6 +597,35 @@ def test_while_nocapture(test, device):
                 expected = np.array([256.0, 512.0, 768.0, 1024.0], dtype=np.float32)
 
             np.testing.assert_array_equal(array.numpy(), expected)
+
+
+@wp.kernel
+def count_down_kernel(remaining: wp.array[wp.int32]):
+    remaining[0] = wp.max(remaining[0] - 1, 0)
+
+
+def test_nocapture_threads(test, device):
+    """Each thread's `capture_while` and `capture_if` read that thread's own condition."""
+
+    def once(iterations, flag):
+        remaining = wp.array([iterations], dtype=wp.int32, device=device)
+        condition = wp.array([flag], dtype=wp.int32, device=device)
+        rounds, branches = [], []
+
+        def body():
+            rounds.append(None)
+            wp.launch(count_down_kernel, dim=1, inputs=[remaining], device=device)
+
+        wp.capture_while(remaining, body)
+        wp.capture_if(condition, lambda: branches.append(True), lambda: branches.append(False))
+        return len(rounds), *branches
+
+    def repeat(iterations, flag):
+        return {once(iterations, flag) for _ in range(200)}
+
+    test.assertEqual(repeat(3, 1), {(3, True)})  # on one thread, which also loads the kernel
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        test.assertEqual(list(pool.map(repeat, (20, 3), (1, 0))), [{(20, True)}, {(3, False)}])
 
 
 def test_while_with_subgraph(test, device):
@@ -2272,6 +2302,7 @@ add_function_test(
 add_function_test(TestConditionalCaptures, "test_else_nocapture", test_else_nocapture, devices=devices)
 add_function_test(TestConditionalCaptures, "test_else_with_subgraph", test_else_with_subgraph, devices=cuda_devices)
 add_function_test(TestConditionalCaptures, "test_while_nocapture", test_while_nocapture, devices=devices)
+add_function_test(TestConditionalCaptures, "test_nocapture_threads", test_nocapture_threads, devices=cuda_devices)
 add_function_test(TestConditionalCaptures, "test_while_with_subgraph", test_while_with_subgraph, devices=cuda_devices)
 add_function_test(TestConditionalCaptures, "test_complex_nocapture", test_complex_nocapture, devices=devices)
 add_function_test(

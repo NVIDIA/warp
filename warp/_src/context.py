@@ -14961,8 +14961,9 @@ def capture_resume(
         graph._apic_recording_suspended = False
 
 
-# reusable pinned readback buffer for conditions
+# reusable pinned readback buffer for conditions; waiting for its copy releases the GIL, so a lock guards it
 condition_host = None
+condition_host_lock = threading.Lock()
 
 
 def _apic_record_child_graph(graph: Graph):
@@ -15133,11 +15134,12 @@ def capture_if(
         if device.is_cuda:
             # use a pinned buffer for condition readback to host
             global condition_host
-            if condition_host is None:
-                condition_host = warp.empty(1, dtype=int, device="cpu", pinned=True)
-            warp.copy(condition_host, condition, stream=stream)
-            warp.synchronize_stream(stream)
-            condition_value = bool(ctypes.cast(condition_host.ptr, ctypes.POINTER(ctypes.c_int32)).contents)
+            with condition_host_lock:
+                if condition_host is None:
+                    condition_host = warp.empty(1, dtype=int, device="cpu", pinned=True)
+                warp.copy(condition_host, condition, stream=stream)
+                warp.synchronize_stream(stream)
+                condition_value = bool(ctypes.cast(condition_host.ptr, ctypes.POINTER(ctypes.c_int32)).contents)
         else:
             condition_value = bool(ctypes.cast(condition.ptr, ctypes.POINTER(ctypes.c_int32)).contents)
 
@@ -15365,11 +15367,12 @@ def capture_while(condition: warp.array[int], while_body: Callable | Graph, stre
             if device.is_cuda:
                 # use a pinned buffer for condition readback to host
                 global condition_host
-                if condition_host is None:
-                    condition_host = warp.empty(1, dtype=int, device="cpu", pinned=True)
-                warp.copy(condition_host, condition, stream=stream)
-                warp.synchronize_stream(stream)
-                condition_value = bool(ctypes.cast(condition_host.ptr, ctypes.POINTER(ctypes.c_int32)).contents)
+                with condition_host_lock:
+                    if condition_host is None:
+                        condition_host = warp.empty(1, dtype=int, device="cpu", pinned=True)
+                    warp.copy(condition_host, condition, stream=stream)
+                    warp.synchronize_stream(stream)
+                    condition_value = bool(ctypes.cast(condition_host.ptr, ctypes.POINTER(ctypes.c_int32)).contents)
             else:
                 condition_value = bool(ctypes.cast(condition.ptr, ctypes.POINTER(ctypes.c_int32)).contents)
 
