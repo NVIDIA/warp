@@ -2402,6 +2402,12 @@ class ScopedCapture:
         capture_mode: The :class:`~warp.CaptureMode` to use when opening
             the capture. Defaults to :attr:`CaptureMode.THREAD_LOCAL`.
             See :func:`capture_begin` for details.
+        deterministic_sort_prefix: If ``True``, deterministic atomic updates in
+            this capture sort only a buffer prefix sized from the records each
+            replay emits. The graph then cannot be a :class:`Graph` branch of
+            :func:`capture_if` or :func:`capture_while`. Default is ``False``.
+            Raises :class:`ValueError` with ``external=True`` on CUDA devices.
+            See :func:`capture_begin` for details.
 
     Attributes:
         graph: The captured graph, available after context exit.
@@ -2428,6 +2434,7 @@ class ScopedCapture:
         external=False,
         apic: bool = False,
         capture_mode: CaptureMode = CaptureMode.THREAD_LOCAL,
+        deterministic_sort_prefix: bool = False,
     ):
         self.device = device
         self.stream = stream
@@ -2435,6 +2442,7 @@ class ScopedCapture:
         self.external = external
         self.apic = apic
         self.capture_mode = capture_mode
+        self.deterministic_sort_prefix = deterministic_sort_prefix
         self.active = False
         self.graph = None
 
@@ -2447,6 +2455,7 @@ class ScopedCapture:
                 external=self.external,
                 apic=self.apic,
                 capture_mode=self.capture_mode,
+                deterministic_sort_prefix=self.deterministic_sort_prefix,
             )
             self.active = True
             return self

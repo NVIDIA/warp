@@ -386,8 +386,6 @@ def test_array_scan_temp_storage_capture_while(test, device):
 class _CudaDriverGraph:
     """Captures a CUDA graph through the driver API, as a framework other than Warp would."""
 
-    CU_STREAM_CAPTURE_MODE_THREAD_LOCAL = 1
-
     def __init__(self, test, stream):
         try:
             self.cuda = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
@@ -411,11 +409,9 @@ class _CudaDriverGraph:
         self.graph = ctypes.c_void_p()
         self.graph_exec = ctypes.c_void_p()
 
-    def capture(self, func):
+    def capture(self, func, capture_mode=wp.CaptureMode.THREAD_LOCAL):
         """Run ``func`` inside a driver-level capture and instantiate the resulting graph."""
-        self.test.assertEqual(
-            self.cuda.cuStreamBeginCapture_v2(self.stream, self.CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), 0
-        )
+        self.test.assertEqual(self.cuda.cuStreamBeginCapture_v2(self.stream, int(capture_mode)), 0)
         try:
             func()
         finally:
