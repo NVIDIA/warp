@@ -1672,6 +1672,14 @@ def test_array_cast(test, device):
     assert_np_equal(result.numpy(), np.array(((1, 2), (3, 4)), dtype=int))
 
 
+def test_array_cast_zero_count(test, device):
+    values = wp.array((1, 2, 3), dtype=wp.int32, device=device)
+    for dtype in (wp.int32, wp.float32):
+        result = wp.full(3, -1, dtype=dtype, device=device)
+        wp.utils.array_cast(values, result, count=0)
+        assert_np_equal(result.numpy(), np.full(3, -1))
+
+
 def test_array_cast_multidim(test, device):
     for shape in ((3, 4), (2, 3, 2), (2, 1, 3, 2)):
         expected = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
@@ -1697,6 +1705,14 @@ def test_array_cast_error_shape_mismatch(test, device):
         r"Array shapes do not match \(\(2, 3\) vs \(3, 2\)\)$",
     ):
         wp.utils.array_cast(values, result)
+
+    empty_values = wp.zeros((0, 2), dtype=wp.float32, device=device)
+    empty_result = wp.zeros((0, 3), dtype=wp.float64, device=device)
+    with test.assertRaisesRegex(
+        RuntimeError,
+        r"Array shapes do not match \(\(0, 2\) vs \(0, 3\)\)$",
+    ):
+        wp.utils.array_cast(empty_values, empty_result)
 
 
 def test_array_cast_error_count_exceeds_size(test, device):
@@ -2259,6 +2275,7 @@ add_function_test(
     TestUtils, "test_array_inner_error_unsupported_dtype", test_array_inner_error_unsupported_dtype, devices=devices
 )
 add_function_test(TestUtils, "test_array_cast", test_array_cast, devices=devices)
+add_function_test(TestUtils, "test_array_cast_zero_count", test_array_cast_zero_count, devices=devices)
 add_function_test(TestUtils, "test_array_cast_multidim", test_array_cast_multidim, devices=devices)
 add_function_test(
     TestUtils, "test_array_cast_error_shape_mismatch", test_array_cast_error_shape_mismatch, devices=devices
