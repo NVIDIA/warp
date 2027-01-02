@@ -82,6 +82,8 @@ Always use `unittest`, not pytest.
 
 Follow Google-style docstrings. Give each new public API a short doctest example that shows typical use, and run it with `build_docs.py --doctest`. Doctests run with minimal dependencies, so for APIs that need JAX, PyTorch, or other optional packages, use a `.. code-block:: python` example instead.
 
+- In doctests, use `>>>` for short calls where the returned value is the point. Use `.. testcode::` with `.. testoutput::` for longer examples or ones that define a kernel.
+- Wrap code examples in docstrings, `builtins.py`, `.rst`, and Markdown at 80 columns, measured from the example's left edge, so they don't scroll in the HTML docs. Ruff only wraps some docstring examples, so check the rest yourself. Leave verbatim output unwrapped.
 - Document `__init__` parameters in the class docstring, not the `__init__` method
 - Don't repeat default values from signatures—Sphinx autodoc shows them automatically
 - Use double backticks for code elements and parameter cross-references (RST syntax): ``` ``data`` ```, ``` ``.nvdb`` ```—not italics (`*data*`)
