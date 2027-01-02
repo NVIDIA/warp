@@ -363,6 +363,44 @@ def test_array_axpy_autodiff_inplace_and_mixed_grad(test, device):
     tape_y0.backward()
     np.testing.assert_allclose(y_zero.grad.numpy(), np.zeros(N))
 
+    # Full-slice view aliasing: y = x[:] shares gradient buffer with x
+    x_view = wp.full(N, 2.0, device=device, dtype=float, requires_grad=True)
+    y_view = x_view[:]
+    tape_view = wp.Tape()
+    with tape_view:
+        fem.linalg.array_axpy(x=x_view, y=y_view, alpha=2.0, beta=3.0)
+    np.testing.assert_allclose(x_view.numpy(), np.full(N, 10.0))
+    x_view.grad.fill_(1.0)
+    tape_view.backward()
+    np.testing.assert_allclose(x_view.grad.numpy(), np.full(N, 5.0))
+
+    # Cancelling coefficients at float32 precision boundary (2**24 + 1 vs -2**24)
+    x_cancel = wp.full(N, 1.0, device=device, dtype=wp.float32, requires_grad=True)
+    tape_cancel = wp.Tape()
+    with tape_cancel:
+        fem.linalg.array_axpy(x=x_cancel, y=x_cancel, alpha=16777217.0, beta=-16777216.0)
+    np.testing.assert_allclose(x_cancel.numpy(), np.zeros(N))
+    x_cancel.grad.fill_(1.0)
+    tape_cancel.backward()
+    np.testing.assert_allclose(x_cancel.grad.numpy(), np.zeros(N))
+
+    # Late-attached y.grad via Tape.backward(grads=...) must be cleared by Tape.zero()
+    x_late = wp.full(N, 1.0, device=device, dtype=float, requires_grad=True)
+    y_late = wp.full(N, 2.0, device=device, dtype=float, requires_grad=False)
+    tape_late = wp.Tape()
+    with tape_late:
+        fem.linalg.array_axpy(x=x_late, y=y_late, alpha=3.0, beta=4.0)
+    seed = wp.full(N, 1.0, device=device, dtype=float, requires_grad=False)
+    tape_late.backward(grads={y_late: seed})
+    np.testing.assert_allclose(x_late.grad.numpy(), np.full(N, 3.0))
+    np.testing.assert_allclose(y_late.grad.numpy(), np.full(N, 4.0))
+    tape_late.zero()
+    np.testing.assert_allclose(x_late.grad.numpy(), np.zeros(N))
+    np.testing.assert_allclose(y_late.grad.numpy(), np.zeros(N))
+    tape_late.backward()
+    np.testing.assert_allclose(x_late.grad.numpy(), np.zeros(N))
+    np.testing.assert_allclose(y_late.grad.numpy(), np.zeros(N))
+
 
 devices = get_test_devices()
 bfloat16_devices = [device for device in devices if device.is_cpu or device.arch >= 80]
