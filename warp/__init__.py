@@ -40,6 +40,7 @@ _register_module_source("warp.geometry.intersect", "warp._src.geometry.intersect
 _register_module_source("warp.geometry.closest", "warp._src.geometry.closest")
 _register_module_source("warp.geometry.marching_cubes", "warp._src.geometry.marching_cubes")
 _register_module_source("warp.geometry.sparse_marching_cubes", "warp._src.geometry.sparse_marching_cubes")
+_register_module_source("warp.geometry.sampling", "warp._src.geometry.sampling")
 _register_module_source("warp.geometry.surface_nets", "warp._src.geometry.surface_nets")
 _register_module_source("warp.math", "warp._src.math")
 _register_module_source("warp.sparse", "warp._src.sparse")

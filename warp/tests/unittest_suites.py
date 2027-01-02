@@ -139,6 +139,8 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.geometry.test_closest import TestClosest
     from warp.tests.geometry.test_delaunay import TestDelaunay
     from warp.tests.geometry.test_geometry_obb import TestGeometryOBB
+    from warp.tests.geometry.test_geometry_poisson import TestGeometryPoisson
+    from warp.tests.geometry.test_geometry_sampling import TestGeometrySampling
     from warp.tests.geometry.test_hash_grid import TestHashGrid
     from warp.tests.geometry.test_intersect_aabb import TestIntersectAABB
     from warp.tests.geometry.test_intersect_tri import TestIntersectTri
@@ -445,6 +447,8 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestFunctionDispatchRecording,
         TestFutureAnnotations,
         TestGenerics,
+        TestGeometryPoisson,
+        TestGeometrySampling,
         TestGrad,
         TestGradCustoms,
         TestGradDebug,

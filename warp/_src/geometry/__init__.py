@@ -43,3 +43,27 @@ from warp._src.geometry.oriented_bounding_box import (
 from warp._src.geometry.oriented_bounding_box import (
     super_fibonacci as super_fibonacci,
 )
+from warp._src.geometry.sampling import (
+    MeshSample as MeshSample,
+)
+from warp._src.geometry.sampling import (
+    MeshSamplerPoissonDisk as MeshSamplerPoissonDisk,
+)
+from warp._src.geometry.sampling import (
+    MeshSamplerUniform as MeshSamplerUniform,
+)
+from warp._src.geometry.sampling import (
+    MeshSamplerUniformArg as MeshSamplerUniformArg,
+)
+from warp._src.geometry.sampling import (
+    draw_sample as draw_sample,
+)
+from warp._src.geometry.sampling import (
+    embed_sample as embed_sample,
+)
+from warp._src.geometry.sampling import (
+    mesh_sample_poisson_disk as mesh_sample_poisson_disk,
+)
+from warp._src.geometry.sampling import (
+    mesh_sample_uniform as mesh_sample_uniform,
+)

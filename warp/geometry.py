@@ -4,8 +4,8 @@
 """Geometry processing operations.
 
 This module provides functions to process 2D and 3D geometry and their
-associated topological data structures (e.g., meshes), and GPU-accelerated
-isosurface extraction.
+associated topological data structures (e.g., meshes), GPU-accelerated
+isosurface extraction, and surface sampling.
 
 Dense-grid isosurface backends take a 3-D ``wp.float32`` field sampled at grid
 nodes and share the :class:`IsoSurfaceBase` interface, so they can be swapped
@@ -21,6 +21,10 @@ The Python API includes array-level functions, such as :func:`swept_volume_mesh`
 that launch kernels over a whole mesh or grid. The kernel API includes Warp
 functions, such as :func:`swept_volume_sdf`, that evaluate a single point and may
 be called from your own :func:`warp.kernel` definitions and other Warp functions.
+
+Surface sampling draws points on triangle meshes, either uniformly by area
+(:func:`mesh_sample_uniform`, :class:`MeshSamplerUniform`) or as Poisson-disk
+blue-noise sets (:func:`mesh_sample_poisson_disk`, :class:`MeshSamplerPoissonDisk`).
 
 Usage:
     This module must be explicitly imported::
@@ -54,6 +58,13 @@ from warp._src.geometry import swept_volume_mesh as swept_volume_mesh
 # from warp._src.geometry import signed_area as signed_area
 from warp._src.geometry import tri_tri_adjacency as tri_tri_adjacency
 
+from warp._src.geometry import MeshSample as MeshSample
+from warp._src.geometry import MeshSamplerPoissonDisk as MeshSamplerPoissonDisk
+from warp._src.geometry import MeshSamplerUniform as MeshSamplerUniform
+from warp._src.geometry import MeshSamplerUniformArg as MeshSamplerUniformArg
+from warp._src.geometry import mesh_sample_poisson_disk as mesh_sample_poisson_disk
+from warp._src.geometry import mesh_sample_uniform as mesh_sample_uniform
+
 # category: Kernel API
 
 from warp._src.geometry.closest import SegmentFeature as SegmentFeature
@@ -77,3 +88,5 @@ from warp._src.geometry.pseudonormal import pseudonormal_sign as pseudonormal_si
 from warp._src.geometry.pseudonormal import (
     mesh_query_point_sign_normal_with_topology as mesh_query_point_sign_normal_with_topology,
 )
+from warp._src.geometry import draw_sample as draw_sample
+from warp._src.geometry import embed_sample as embed_sample
