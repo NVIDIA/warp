@@ -379,6 +379,10 @@ def _limited_native_pool(test, device, max_bytes):
 class StreamCapture:
     def __init__(self, stream_name):
         self.stream_name = stream_name  # 'stdout' or 'stderr'
+        # Warp's native libraries on Windows have their own C runtime, which keeps writing to the stderr handle that was
+        # open when they loaded. Redirecting stderr closes that handle, and Windows can reuse it for the temporary file
+        # of a later stdout capture. Native errors would then appear in that capture's output.
+        self.redirect_fd = not (sys.platform == "win32" and stream_name == "stderr")
         self.saved = None
         self.target = None
         self.tempfile = None
@@ -392,7 +396,8 @@ class StreamCapture:
 
         # Get the stream object (sys.stdout or sys.stderr)
         self.saved = getattr(sys, self.stream_name)
-        self.target = os.dup(self.saved.fileno())
+        if self.redirect_fd:
+            self.target = os.dup(self.saved.fileno())
 
         # Create temporary capture stream
         self.tempfile = io.TextIOWrapper(
@@ -404,7 +409,8 @@ class StreamCapture:
         )
 
         # Redirect the stream
-        os.dup2(self.tempfile.fileno(), self.saved.fileno())
+        if self.redirect_fd:
+            os.dup2(self.tempfile.fileno(), self.saved.fileno())
         setattr(sys, self.stream_name, self.tempfile)
 
     def end(self):
@@ -418,8 +424,9 @@ class StreamCapture:
             LIBC.fflush(None)
 
         # Restore the original stream
-        os.dup2(self.target, self.saved.fileno())
-        os.close(self.target)
+        if self.redirect_fd:
+            os.dup2(self.target, self.saved.fileno())
+            os.close(self.target)
 
         # Read the captured output
         self.tempfile.seek(0)
@@ -434,6 +441,15 @@ class StreamCapture:
 
 # Subclasses for specific streams
 class StdErrCapture(StreamCapture):
+    """Capture text written to ``stderr`` for a test to check.
+
+    On Windows, this captures only text written through Python's ``sys.stderr``.
+    It misses errors printed by Warp's C++ libraries, such as CUDA errors and Clang diagnostics.
+
+    A check that no such error was printed always passes on Windows, so only the Linux runs cover it.
+    A test that expects such an error must skip Windows.
+    """
+
     def __init__(self):
         super().__init__("stderr")
 

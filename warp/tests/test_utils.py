@@ -2075,7 +2075,6 @@ add_function_test(
     "test_radix_sort_pairs_foreign_capture",
     test_radix_sort_pairs_foreign_capture,
     devices=get_selected_cuda_test_devices(),
-    check_output=False,  # Warp warns on stderr about the untracked scratch.
 )
 add_function_test(
     TestUtils,

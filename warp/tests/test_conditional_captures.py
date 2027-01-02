@@ -9,7 +9,6 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 
 import numpy as np
 
@@ -1201,9 +1200,7 @@ def test_failed_body_allocation_lifetime(test, device: DeviceLike):
                             with wp.ScopedCapture(
                                 force_module_load=False, capture_mode=wp.CaptureMode.THREAD_LOCAL
                             ) as capture:
-                                # Expected native stderr can reach CheckOutput's stdout capture on Windows.
-                                with suppress_native_error_output() if failure == "large_fill" else nullcontext():
-                                    wp.capture_if(condition, on_true=body)
+                                wp.capture_if(condition, on_true=body)
                                 if failure == "capture_end":
                                     # Invalidate only the parent; keep its conditional body valid during teardown.
                                     with suppress_native_error_output():

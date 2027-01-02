@@ -8055,28 +8055,23 @@ add_function_test(
     test_apic_native_save_reports_hashgrid_serialization_unsupported,
     devices=[d for d in devices if d.is_cpu],
 )
-# The APIC loader writes the next three rejections directly to stderr, which CheckOutput
-# can capture as stdout on Windows.
 add_function_test(
     TestApic,
     "test_capture_load_rejects_empty_conditional_branches_with_operations",
     test_capture_load_rejects_empty_conditional_branches_with_operations,
     devices=[d for d in devices if d.is_cpu],
-    check_output=False,
 )
 add_function_test(
     TestApic,
     "test_capture_load_rejects_memtile_span_overflow",
     test_capture_load_rejects_memtile_span_overflow,
     devices=[d for d in devices if d.is_cpu],
-    check_output=False,
 )
 add_function_test(
     TestApic,
     "test_capture_load_rejects_zero_memtile_srcsize",
     test_capture_load_rejects_zero_memtile_srcsize,
     devices=[d for d in devices if d.is_cpu],
-    check_output=False,
 )
 add_function_test(
     TestApic,
@@ -8199,14 +8194,11 @@ add_function_test(
     test_capture_save_binary_only_cuda_module,
     devices=[d for d in devices_with_cuda_graph_module_load if d.is_cuda],
 )
-# The CUDA module loader writes the rejected PTX diagnostics directly to stderr, which
-# CheckOutput can capture as stdout on Windows.
 add_function_test(
     TestApic,
     "test_capture_save_binary_only_after_source_fallback",
     test_capture_save_binary_only_after_source_fallback,
     devices=[d for d in devices_with_cuda_graph_module_load if d.is_cuda],
-    check_output=False,
 )
 add_function_test(
     TestApic,
