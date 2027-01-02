@@ -3408,7 +3408,7 @@ class Adjoint:
         directly or through a plain copy, select ``adj_mod_masked`` when that
         array is the only possible destination for the divisor gradient. Append
         a runtime check for an explicit adjoint buffer or an attached array
-        gradient. Record the parameter so the CPU dispatcher can specialize
+        gradient. Record the parameter so CPU and CUDA kernels can specialize
         launches without divisor gradients.
 
         Keep the original call when a computed divisor, a mutable copy, or an
@@ -3802,7 +3802,7 @@ class Adjoint:
                     adj.custom_adjoint_count += 1
                 if not func_is_builtin:
                     adj.blocks[-1].reverse_calls.add((func, True))
-                    # The CPU dispatcher needs the caller's array for each guard in the callee.
+                    # Kernel dispatch needs the caller's array for each guard in the callee.
                     for param in func.adj.guarded_grad_arrays:
                         arg = bound_args.get(param.label)
                         if isinstance(arg, Var) and arg.is_parameter:
@@ -8325,7 +8325,7 @@ cuda_kernel_template_backward = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{backward_name}(
     {reverse_args})
 {{
-{backward_smem_spilling_str}{line_directive}    {backward_tile_storage_str}
+{backward_smem_spilling_str}{backward_grad_guard}{line_directive}    {backward_tile_storage_str}
 
 {line_directive}    const size_t _idx = static_cast<size_t>(blockIdx.z * gridDim.y + blockIdx.y) * static_cast<size_t>(gridDim.x * blockDim.x) + static_cast<size_t>(blockIdx.x * blockDim.x + threadIdx.x);
 {line_directive}    if (_idx >= dim.size) return;
@@ -8360,7 +8360,7 @@ cuda_kernel_template_backward_grid_stride = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{backward_name}(
     {reverse_args})
 {{
-{backward_smem_spilling_str}{line_directive}    {backward_tile_storage_str}
+{backward_smem_spilling_str}{backward_grad_guard}{line_directive}    {backward_tile_storage_str}
 
 {line_directive}    for (size_t _idx = static_cast<size_t>(blockDim.x) * static_cast<size_t>(blockIdx.x) + static_cast<size_t>(threadIdx.x);
 {line_directive}         _idx < dim.size;
@@ -8372,6 +8372,18 @@ cuda_kernel_template_backward_grid_stride = """
 {reverse_body}{line_directive}    }}
 {line_directive}}}
 
+"""
+
+# The call sites intentionally share one body. Inlining it on the no-gradient
+# path lets CUDA discard unused replay loads before potentially aliasing writes.
+# Keep the checks inside the body, since custom adjoints can redirect gradients.
+cuda_guarded_backward_template = """        auto wp_backward = [&]() {{
+{body}        }};
+        if (wp_no_guarded_grads) {{
+            wp_backward();
+            {exit_statement}
+        }}
+        wp_backward();
 """
 
 cuda_external_constant_params_kernel_template_forward = """
@@ -9604,9 +9616,25 @@ def codegen_kernel(kernel, device, options):
                     reverse_args.append(arg.ctype() + " adj_" + arg.label)
             reverse_args.extend(adj.deterministic.kernel_args())
 
-        reverse_body = ""
-        reverse_body += adj.deterministic.kernel_locals(device)
-        reverse_body += codegen_func_reverse(adj, func_type="kernel", device=device, grid_stride=kernel.grid_stride)
+        # A lambda returns to the caller, which handles the grid-stride loop.
+        split_backward = device == "cuda" and builtins.bool(adj.guarded_grad_arrays)
+        reverse_body = adj.deterministic.kernel_locals(device)
+        reverse_body += codegen_func_reverse(
+            adj, func_type="kernel", device=device, grid_stride=kernel.grid_stride and not split_backward
+        )
+        backward_grad_guard = ""
+        if split_backward:
+            # Capture the launch state before the loop so all threads take the same path,
+            # even if a custom adjoint later redirects a gradient.
+            missing = " && ".join(
+                f"!{arg.emit_adj()}.data && !{arg.emit()}.grad" for arg in adj.args if arg in adj.guarded_grad_arrays
+            )
+            backward_grad_guard = f"    const bool wp_no_guarded_grads = {missing};\n"
+            reverse_body = cuda_guarded_backward_template.format(
+                body=textwrap.indent(reverse_body, "    ", lambda line: not line.startswith("#line")),
+                exit_statement="continue;" if kernel.grid_stride else "return;",
+            )
+
         backward_smem_spilling_str = ""
         if (
             device == "cuda"
@@ -9623,6 +9651,7 @@ def codegen_kernel(kernel, device, options):
             {
                 "reverse_args": indent(reverse_args),
                 "reverse_body": reverse_body,
+                "backward_grad_guard": backward_grad_guard,
                 "backward_smem_spilling_str": backward_smem_spilling_str,
                 "backward_tile_storage_str": backward_tile_storage_str,
                 "backward_tile_reset_str": backward_tile_reset_str,

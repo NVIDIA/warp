@@ -345,6 +345,44 @@ def test_mod_gradient_destinations(test, device, dtype):
     test.assertEqual(shared.grad.list(), [0.0] * 4)
 
 
+@wp.kernel(module="unique", grid_stride=True)
+def remainder_product(a: wp.array[float], b: wp.array[float], c: wp.array[float], out: wp.array[float]):
+    i = wp.tid()
+    out[i] = (a[i] % b[i]) * array_mod(a, c, i)
+
+
+def test_mod_replay_without_divisor_gradients(test, device):
+    """The product adjoint needs both remainders even when neither divisor has a gradient."""
+    n = 1025
+    a = wp.full(n, 7.5, device=device, requires_grad=True)
+    b = wp.full(n, 2.0, device=device)
+    c = wp.full(n, 4.0, device=device)
+    out = wp.zeros_like(a)
+    # Limit the grid to exercise multiple iterations per CUDA thread.
+    with wp.Tape() as tape:
+        wp.launch(remainder_product, dim=n, inputs=[a, b, c], outputs=[out], max_blocks=1, device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+    np.testing.assert_array_equal(a.grad.numpy(), 5.0)
+
+
+def test_mod_aliased_output_gradient(test, device):
+    """Clearing the output gradient must preserve the operands loaded during replay."""
+    a = wp.array([7.5, -5.5], dtype=float, device=device)
+    b = wp.array([2.0, 1.5], dtype=float, device=device, requires_grad=True)
+    out = wp.zeros_like(a)
+    out.grad = a
+    wp.launch(
+        remainder_from_array,
+        dim=2,
+        inputs=[a, b, out],
+        adj_inputs=[None, b.grad, out.grad],
+        adjoint=True,
+        device=device,
+    )
+    test.assertEqual(a.list(), [0.0, 0.0])
+    test.assertEqual(b.grad.list(), [-22.5, -16.5])
+
+
 @wp.func
 def redirect_mod_gradient(b: wp.array[float], scratch: wp.array[float]):
     pass
@@ -363,15 +401,23 @@ def mod_redirected_divisor(b: wp.array[float], scratch: wp.array[float], out: wp
     out[i] = 7.0 % y
 
 
+@wp.kernel(module="unique", grid_stride=False)
+def mod_redirect_after_remainder(b: wp.array[float], scratch: wp.array[float], out: wp.array[float]):
+    i = wp.tid()
+    out[i] = 7.0 % b[i]
+    redirect_mod_gradient(b, scratch)
+
+
 def test_mod_redirected_gradient(test, device):
     """Verify that a custom adjoint can redirect the remainder's divisor gradient to another array."""
     b = wp.array([2.0, -2.0], dtype=float, device=device)
-    scratch = wp.zeros_like(b)
-    out = wp.zeros_like(b, requires_grad=True)
-    with wp.Tape() as tape:
-        wp.launch(mod_redirected_divisor, dim=2, inputs=[b, scratch], outputs=[out], device=device)
-    tape.backward(grads={out: wp.ones_like(out)})
-    test.assertEqual(scratch.list(), [-3.0, 3.0])
+    for kernel in (mod_redirected_divisor, mod_redirect_after_remainder):
+        scratch = wp.zeros_like(b)
+        out = wp.zeros_like(b, requires_grad=True)
+        with wp.Tape() as tape:
+            wp.launch(kernel, dim=2, inputs=[b, scratch], outputs=[out], device=device)
+        tape.backward(grads={out: wp.ones_like(out)})
+        test.assertEqual(scratch.list(), [-3.0, 3.0])
 
 
 @wp.func
@@ -438,12 +484,27 @@ devices = get_test_devices()
 
 
 class TestMod(unittest.TestCase):
-    pass
+    def test_cuda_mod_gradient_dispatch(self):
+        """Check both divisor gradient destinations before the CUDA grid-stride loop."""
+
+        module = remainder_product.module
+        options = module.resolve_options(wp.config)
+        options["deterministic"] = wp.DeterministicMode.NOT_GUARANTEED
+        source, *_ = module._run_codegen(options, is_cpu=False)
+        backward = source.split("_cuda_kernel_backward(", 1)[1]
+        setup, loop = backward.split("for (size_t _idx", 1)
+        self.assertIn("!adj_b.data && !var_b.grad && !adj_c.data && !var_c.grad", setup)
+        self.assertNotIn("!adj_a.data", setup)
+        self.assertIn("if (wp_no_guarded_grads)", loop)
 
 
 for dtype in (*_SIGNED_INT_TYPES, *_UNSIGNED_INT_TYPES, *_FLOAT_TYPES):
     add_function_test(TestMod, f"test_mod_forward_{dtype.__name__}", test_mod_forward, devices=devices, dtype=dtype)
 
+add_function_test(TestMod, "test_mod_aliased_output_gradient", test_mod_aliased_output_gradient, devices=devices)
+add_function_test(
+    TestMod, "test_mod_replay_without_divisor_gradients", test_mod_replay_without_divisor_gradients, devices=devices
+)
 add_function_test(TestMod, "test_mod_redirected_gradient", test_mod_redirected_gradient, devices=devices)
 add_function_test(TestMod, "test_mod_scalar_adjoint", test_mod_scalar_adjoint, devices=devices)
 add_function_test(TestMod, "test_mod_mutable_divisors", test_mod_mutable_divisors, devices=devices)
