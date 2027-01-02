@@ -261,6 +261,9 @@ template <typename Tile, typename Op = OpAdd<typename Tile::Type>> inline auto t
         // fibers that participate and skip all other slots below.
         // Every live fiber clears all flags so initialization remains valid
         // when lane 0, or a sparse set of lanes, has already returned.
+        // Wait for every fiber to finish reading any shared tile that previously
+        // occupied this bump-allocated arena region before clearing the flags.
+        WP_TILE_SYNC();
         for (int i = 0; i < WP_TILE_BLOCK_DIM; ++i)
             active[i] = false;
         WP_TILE_SYNC();
@@ -314,6 +317,9 @@ template <typename Tile, typename Op = OpAdd<typename Tile::Type>> inline auto t
         bool* active = (bool*)tile_shared_storage_t::alloc(int(sizeof(bool) * WP_TILE_BLOCK_DIM));
         const int tid = WP_TILE_THREAD_IDX;
 
+        // Wait for every fiber to finish reading any shared tile that previously
+        // occupied this bump-allocated arena region before clearing the flags.
+        WP_TILE_SYNC();
         for (int i = 0; i < WP_TILE_BLOCK_DIM; ++i)
             active[i] = false;
         WP_TILE_SYNC();
