@@ -420,6 +420,27 @@ def test_mod_redirected_gradient(test, device):
         test.assertEqual(scratch.list(), [-3.0, 3.0])
 
 
+@wp.kernel(module="unique")
+def mod_redirect_in_loop(b: wp.array[float], scratch: wp.array[float], out: wp.array[float]):
+    # Tuple unpacking keeps a reference to b[0] across iterations.
+    y, v = b[0], 7.0
+    for i in range(out.shape[0]):
+        out[i] = v % y
+        if i == 0:
+            redirect_mod_gradient(b, scratch)
+
+
+def test_mod_redirect_in_loop(test, device):
+    """A redirect on the last reverse iteration must include earlier contributions."""
+    b = wp.array([2.0], dtype=float, device=device)
+    scratch = wp.zeros_like(b)
+    out = wp.zeros(2, dtype=float, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(mod_redirect_in_loop, dim=1, inputs=[b, scratch], outputs=[out], device=device)
+    tape.backward(grads={out: wp.ones_like(out)})
+    test.assertEqual(scratch.list(), [-6.0])
+
+
 @wp.func
 def read_mod_gradient(y: float, x: float):
     pass
@@ -506,6 +527,7 @@ add_function_test(
     TestMod, "test_mod_replay_without_divisor_gradients", test_mod_replay_without_divisor_gradients, devices=devices
 )
 add_function_test(TestMod, "test_mod_redirected_gradient", test_mod_redirected_gradient, devices=devices)
+add_function_test(TestMod, "test_mod_redirect_in_loop", test_mod_redirect_in_loop, devices=devices)
 add_function_test(TestMod, "test_mod_scalar_adjoint", test_mod_scalar_adjoint, devices=devices)
 add_function_test(TestMod, "test_mod_mutable_divisors", test_mod_mutable_divisors, devices=devices)
 add_function_test(TestMod, "test_mod_gradients_fast_math", test_mod_gradients_fast_math, devices=devices)

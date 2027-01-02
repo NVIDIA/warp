@@ -383,10 +383,13 @@ for _dtype in (wp.float32, wp.float64):
     wp.overload(tile_map_builtin_original_output_func, [wp.array2d[_dtype], wp.array2d[_dtype], wp.array2d[_dtype]])
 
 
+TILE_MOD_DIM = 32
+
+
 @wp.kernel(module="unique")
 def tile_map_mod_func(a: wp.array[Any], b: wp.array[Any], out: wp.array[Any]):
-    x = wp.tile_load(a, shape=4)
-    y = wp.tile_load(b, shape=4)
+    x = wp.tile_load(a, shape=TILE_MOD_DIM)
+    y = wp.tile_load(b, shape=TILE_MOD_DIM)
     wp.tile_store(out, wp.tile_map(wp.mod, x, y))
 
 
@@ -396,15 +399,17 @@ for _dtype in (wp.float32, wp.float64):
 
 def test_tile_map_mod(test, device, dtype):
     """Verify that mapping ``wp.mod`` over tiles computes the expected remainders and both operand gradients."""
-    a = wp.array([5.5, 7.5, -5.5, 0.5], dtype=dtype, device=device, requires_grad=True)
-    b = wp.array([1.5, 2.0, 1.5, 2.0], dtype=dtype, device=device, requires_grad=True)
-    out = wp.zeros(4, dtype=dtype, device=device, requires_grad=True)
+    # Fill every lane so tile_map never evaluates mod(0, 0) on padding.
+    repeats = TILE_MOD_DIM // 4
+    a = wp.array([5.5, 7.5, -5.5, 0.5] * repeats, dtype=dtype, device=device, requires_grad=True)
+    b = wp.array([1.5, 2.0, 1.5, 2.0] * repeats, dtype=dtype, device=device, requires_grad=True)
+    out = wp.zeros_like(a)
     with wp.Tape() as tape:
-        wp.launch_tiled(tile_map_mod_func, dim=1, inputs=[a, b], outputs=[out], block_dim=32, device=device)
+        wp.launch_tiled(tile_map_mod_func, dim=1, inputs=[a, b], outputs=[out], block_dim=TILE_MOD_DIM, device=device)
     tape.backward(grads={out: wp.ones_like(out)})
-    np.testing.assert_allclose(out.numpy(), [1.0, 1.5, -1.0, 0.5], rtol=0, atol=0)
-    np.testing.assert_allclose(a.grad.numpy(), np.ones(4), rtol=0, atol=0)
-    np.testing.assert_allclose(b.grad.numpy(), [-3.0, -3.0, 3.0, 0.0], rtol=0, atol=0)
+    np.testing.assert_allclose(out.numpy(), [1.0, 1.5, -1.0, 0.5] * repeats, rtol=0, atol=0)
+    np.testing.assert_allclose(a.grad.numpy(), np.ones(TILE_MOD_DIM), rtol=0, atol=0)
+    np.testing.assert_allclose(b.grad.numpy(), [-3.0, -3.0, 3.0, 0.0] * repeats, rtol=0, atol=0)
 
 
 def test_tile_map_builtin_original_output(test, device):

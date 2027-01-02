@@ -3424,8 +3424,9 @@ class Adjoint:
             not isinstance(divisor, Var)
             or divisor.element_source is None
             or not type_is_float(strip_reference(divisor.type))
-            # A later assignment in a dynamic loop can change the next iteration's divisor.
-            or (adj.loop_symbols and not is_reference(divisor.type))
+            # Only references local to this iteration are safe to mask. A loop-carried
+            # divisor can be reassigned or have its gradient redirected on another iteration.
+            or (adj.loop_blocks and (not is_reference(divisor.type) or divisor not in adj.blocks[-1].vars))
         ):
             return name, arg_str
 
