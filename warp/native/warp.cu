@@ -26,7 +26,6 @@
 
 #include <algorithm>
 #include <array>
-#include <iterator>
 #include <list>
 #include <map>
 #include <mutex>
@@ -759,19 +758,6 @@ static inline const char* get_cuda_kernel_name(void* kernel)
         return "unknown_kernel";
 }
 
-template <typename HaystackIter, typename NeedleIter>
-static bool
-contains_any(HaystackIter haystack_begin, HaystackIter haystack_end, NeedleIter needle_begin, NeedleIter needle_end)
-{
-    for (auto it = needle_begin; it != needle_end; ++it) {
-        if (std::find(haystack_begin, haystack_end, *it) != haystack_end) {
-            return true;
-        }
-    }
-    return false;
-}
-
-
 void* wp_alloc_pinned(size_t s, const char* tag)
 {
     void* ptr = NULL;
@@ -1069,88 +1055,28 @@ void wp_free_device_async(void* context, void* ptr, void** dbg_node_ret)
 
             cudaGraphNode_t free_node = NULL;
 
+            // Wait for all work downstream of the allocation, including work on streams
+            // outside Warp's control during external capture.
+            std::vector<cudaGraphNode_t> free_dependencies;
+            if (!get_graph_free_dependencies(graph, alloc_info.node, free_dependencies)) {
+                fprintf(stderr, "Warp warning: %s: failed to get allocation-dependent nodes\n", __FUNCTION__);
+                g_graph_allocs.erase(alloc_iter);
+                return;
+            }
+
+            if (!check_cuda(
+                    cudaGraphAddMemFreeNode(&free_node, graph, free_dependencies.data(), free_dependencies.size(), ptr)
+                )) {
+                fprintf(stderr, "Warp warning: %s: failed to add a memory free node\n", __FUNCTION__);
+                g_graph_allocs.erase(alloc_iter);
+                return;
+            }
+
+            // Allow later work on affected streams to reuse the memory. Without the
+            // allocation node we cannot tell which streams are affected.
             if (alloc_info.node) {
-                // Find all leaf nodes that depend on the alloc node.
-                std::vector<cudaGraphNode_t> alloc_leaf_nodes;
-                if (!get_dependent_leaf_nodes(alloc_info.node, alloc_leaf_nodes)) {
-                    fprintf(stderr, "Warp warning: %s: failed to get allocation-dependent nodes\n", __FUNCTION__);
-                    g_graph_allocs.erase(alloc_iter);
-                    return;
-                }
-
-                // Add a mem free node. All graph leaf nodes that are descendants of the alloc node
-                // will be used as dependencies to ensure that all prior work completes before deallocating.
-                // This works with both Warp-initiated and external captures and avoids the need to explicitly
-                // track all streams used during the capture.
-                if (!check_cuda(cudaGraphAddMemFreeNode(
-                        &free_node, graph, alloc_leaf_nodes.data(), alloc_leaf_nodes.size(), ptr
-                    ))) {
-                    fprintf(stderr, "Warp warning: %s: failed to add a memory free node\n", __FUNCTION__);
-                    g_graph_allocs.erase(alloc_iter);
-                    return;
-                }
-
-                // Update the capture dependencies for affected child streams, if the streams are still alive.
-                // Adding the MemFreeNode as a dependency allows the memory to be reused later,
-                // leading to smaller graph memory footprints.
-                // This creates an implicit synchronization point between all streams that
-                // potentially depend on the allocation, but other streams are unaffected.
-                // Implementation notes:
-                // - Brute force search through all streams known to Warp, since we don't track
-                //   which streams are part of a capture. FIXME?
-                // - If a stream's frontier includes alloc-dependent nodes:
-                //   - The free node already depends on these nodes
-                //     (get_dependent_leaf_nodes() + cudaGraphAddMemFreeNode() above).
-                //   - We replace all alloc-dependent deps with the new free node. Other deps remain unchanged.
-                for (const auto& kv : g_streams) {
-                    cudaStream_t other_stream = kv.first;
-                    CUstreamCaptureStatus other_capture_status = CU_STREAM_CAPTURE_STATUS_NONE;
-                    uint64_t other_capture_id = 0;
-                    const cudaGraphNode_t* other_capture_deps = NULL;
-                    size_t other_dep_count = 0;
-                    if (check_cu(cuStreamGetCaptureInfo_f(
-                            other_stream, &other_capture_status, &other_capture_id, NULL, &other_capture_deps,
-                            &other_dep_count
-                        ))) {
-                        // check if the other stream is part of the same capture
-                        if (other_capture_status == CU_STREAM_CAPTURE_STATUS_ACTIVE && other_capture_id == capture_id) {
-                            // check if the stream's frontier includes alloc-dependent nodes
-                            if (contains_any(
-                                    other_capture_deps, other_capture_deps + other_dep_count, alloc_leaf_nodes.begin(),
-                                    alloc_leaf_nodes.end()
-                                )) {
-                                // Update the stream's capture deps. We replace all alloc-dependent deps with the new
-                                // free node. Other deps remain unchanged.
-                                std::vector<cudaGraphNode_t> new_deps { free_node };
-                                for (size_t i = 0; i < other_dep_count; i++) {
-                                    cudaGraphNode_t dep = other_capture_deps[i];
-                                    if (std::find(alloc_leaf_nodes.begin(), alloc_leaf_nodes.end(), dep)
-                                        == alloc_leaf_nodes.end()) {
-                                        new_deps.push_back(dep);
-                                    }
-                                }
-                                check_cu(cuStreamUpdateCaptureDependencies_f(
-                                    other_stream, new_deps.data(), new_deps.size(), CU_STREAM_SET_CAPTURE_DEPENDENCIES
-                                ));
-                            }
-                        }
-                    }
-                }
-            } else {
-                // Fallback if the allocation node was not found in wp_alloc_device_async().
-                // Use all current leaf nodes as dependencies to ensure that all prior work completes before
-                // deallocating. This produces correct graphs, but may introduce unnecessary stream serialization with
-                // multi-stream captures.
-                std::vector<cudaGraphNode_t> leaf_nodes;
-                if (get_graph_leaf_nodes(graph, leaf_nodes)) {
-                    if (check_cuda(
-                            cudaGraphAddMemFreeNode(&free_node, graph, leaf_nodes.data(), leaf_nodes.size(), ptr)
-                        )) {
-                        check_cu(cuStreamUpdateCaptureDependencies_f(
-                            capture->stream, &free_node, 1, CU_STREAM_SET_CAPTURE_DEPENDENCIES
-                        ));
-                    }
-                }
+                for (const auto& kv : g_streams)
+                    replace_capture_dependencies(kv.first, capture_id, free_dependencies, free_node);
             }
 
             // return the free node for testing/debugging
@@ -3913,30 +3839,9 @@ bool wp_cuda_graph_end_capture(void* context, void* stream, void** graph_ret)
         return false;
     }
 
-    // ensure that all forked streams are joined to the main capture stream by manually
-    // adding outstanding capture dependencies gathered from the graph leaf nodes
-    std::vector<cudaGraphNode_t> stream_dependencies;
-    std::vector<cudaGraphNode_t> leaf_nodes;
-    if (get_capture_dependencies(cuda_stream, stream_dependencies) && get_graph_leaf_nodes(graph, leaf_nodes)) {
-        // compute set difference to get unjoined dependencies
-        std::vector<cudaGraphNode_t> unjoined_dependencies;
-        std::sort(stream_dependencies.begin(), stream_dependencies.end());
-        std::sort(leaf_nodes.begin(), leaf_nodes.end());
-        std::set_difference(
-            leaf_nodes.begin(), leaf_nodes.end(), stream_dependencies.begin(), stream_dependencies.end(),
-            std::back_inserter(unjoined_dependencies)
-        );
-        if (!unjoined_dependencies.empty()) {
-            check_cu(cuStreamUpdateCaptureDependencies_f(
-                cuda_stream, unjoined_dependencies.data(), unjoined_dependencies.size(),
-                CU_STREAM_ADD_CAPTURE_DEPENDENCIES
-            ));
-            // ensure graph is still valid
-            if (get_capture_graph(cuda_stream) != graph) {
-                clean_up();
-                return false;
-            }
-        }
+    if (!join_capture_streams(cuda_stream, graph, external) || get_capture_graph(cuda_stream) != graph) {
+        clean_up();
+        return false;
     }
 
     // check if this graph has unfreed allocations, which require special handling

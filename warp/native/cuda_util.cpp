@@ -15,6 +15,8 @@
 #include <dlfcn.h>
 #endif
 
+#include <algorithm>
+#include <iterator>
 #include <queue>
 #include <unordered_set>
 #include <vector>
@@ -50,6 +52,27 @@ typedef CUresult(CUDAAPI* PFN_cuGraphicsGLRegisterImage_v3000)(
 // cuda_profiler_api redist component, not the cuda_cudart component used by the builder images.
 typedef CUresult(CUDAAPI* PFN_cuProfilerStart_v4000)(void);
 typedef CUresult(CUDAAPI* PFN_cuProfilerStop_v4000)(void);
+
+#if CUDA_VERSION < 12030
+// An external capture can use graph edge data even when Warp was built with older headers.
+// These CUDA 12.3 driver declarations let us select the queries by driver version.
+typedef struct CUgraphEdgeData_st {
+    unsigned char from_port;
+    unsigned char to_port;
+    unsigned char type;
+    unsigned char reserved[5];
+} CUgraphEdgeData;
+constexpr unsigned char CU_GRAPH_DEPENDENCY_TYPE_DEFAULT = 0;
+typedef CUresult(CUDAAPI* PFN_cuStreamGetCaptureInfo_v12030)(
+    CUstream, CUstreamCaptureStatus*, cuuint64_t*, CUgraph*, const CUgraphNode**, const CUgraphEdgeData**, size_t*
+);
+typedef CUresult(CUDAAPI* PFN_cuStreamUpdateCaptureDependencies_v12030)(
+    CUstream, CUgraphNode*, const CUgraphEdgeData*, size_t, unsigned int
+);
+typedef CUresult(CUDAAPI* PFN_cuGraphNodeGetDependentNodes_v12030)(
+    CUgraphNode, CUgraphNode*, CUgraphEdgeData*, size_t*
+);
+#endif
 
 
 // function pointers to driver API entry points
@@ -102,8 +125,10 @@ static PFN_cuEventQuery_v2000 pfn_cuEventQuery;
 static PFN_cuEventRecord_v2000 pfn_cuEventRecord;
 static PFN_cuEventRecordWithFlags_v11010 pfn_cuEventRecordWithFlags;
 static PFN_cuEventSynchronize_v2000 pfn_cuEventSynchronize;
+static PFN_cuStreamGetCaptureInfo_v12030 pfn_cuStreamGetCaptureInfoWithData;
+static PFN_cuStreamUpdateCaptureDependencies_v12030 pfn_cuStreamUpdateCaptureDependenciesWithData;
+static PFN_cuGraphNodeGetDependentNodes_v12030 pfn_cuGraphNodeGetDependentNodesWithData;
 #if CUDA_VERSION >= 12030
-// function used to add conditional graph nodes, not available in older CUDA versions
 static PFN_cuGraphAddNode_v12030 pfn_cuGraphAddNode;
 #endif
 static PFN_cuGraphNodeGetDependentNodes_v10000 pfn_cuGraphNodeGetDependentNodes;
@@ -278,10 +303,18 @@ bool init_cuda_driver()
     get_driver_entry_point("cuEventRecord", 2000, &(void*&)pfn_cuEventRecord);
     get_driver_entry_point("cuEventRecordWithFlags", 11010, &(void*&)pfn_cuEventRecordWithFlags);
     get_driver_entry_point("cuEventSynchronize", 2000, &(void*&)pfn_cuEventSynchronize);
+    if (driver_version >= 12030) {
+        get_driver_entry_point("cuStreamGetCaptureInfo", 12030, &(void*&)pfn_cuStreamGetCaptureInfoWithData);
+        get_driver_entry_point(
+            "cuStreamUpdateCaptureDependencies", 12030, &(void*&)pfn_cuStreamUpdateCaptureDependenciesWithData
+        );
+        get_driver_entry_point(
+            "cuGraphNodeGetDependentNodes", 12030, &(void*&)pfn_cuGraphNodeGetDependentNodesWithData
+        );
 #if CUDA_VERSION >= 12030
-    if (driver_version >= 12030)
         get_driver_entry_point("cuGraphAddNode", 12030, &(void*&)pfn_cuGraphAddNode);
 #endif
+    }
     get_driver_entry_point("cuGraphNodeGetDependentNodes", 10000, &(void*&)pfn_cuGraphNodeGetDependentNodes);
     get_driver_entry_point("cuGraphNodeGetType", 10000, &(void*&)pfn_cuGraphNodeGetType);
     get_driver_entry_point("cuModuleLoadDataEx", 2010, &(void*&)pfn_cuModuleLoadDataEx);
@@ -384,7 +417,98 @@ bool get_capture_dependencies(CUstream stream, std::vector<CUgraphNode>& depende
     return false;
 }
 
-bool get_graph_leaf_nodes(cudaGraph_t graph, std::vector<cudaGraphNode_t>& leaf_nodes_ret)
+static bool is_graph_completion_edge(const CUgraphEdgeData& edge)
+{
+    return edge.type == CU_GRAPH_DEPENDENCY_TYPE_DEFAULT && edge.from_port == 0 && edge.to_port == 0;
+}
+
+// CUDA owns these arrays until the next call that operates on the stream.
+struct CaptureDependencies {
+    uint64_t id;
+    const CUgraphNode* nodes;
+    size_t count;
+    const CUgraphEdgeData* edges = nullptr;
+
+    bool query(CUstream stream)
+    {
+        CUstreamCaptureStatus status;
+        CUresult result;
+        if (pfn_cuStreamGetCaptureInfoWithData && pfn_cuStreamUpdateCaptureDependenciesWithData)
+            result = pfn_cuStreamGetCaptureInfoWithData(stream, &status, &id, nullptr, &nodes, &edges, &count);
+        else
+            result = cuStreamGetCaptureInfo_f(stream, &status, &id, nullptr, &nodes, &count);
+        return check_cu(result) && status == CU_STREAM_CAPTURE_STATUS_ACTIVE;
+    }
+
+    bool has_non_default_edges() const { return edges && !std::all_of(edges, edges + count, is_graph_completion_edge); }
+};
+
+void replace_capture_dependencies(
+    CUstream stream, uint64_t capture_id, const std::vector<CUgraphNode>& replaced, CUgraphNode replacement
+)
+{
+    // Preserve the entire frontier for pending early launches, even if this reduces memory reuse.
+    // A path through the free can delay the next kernel even when the early-launch edge is intact.
+    CaptureDependencies deps;
+    if (!deps.query(stream) || deps.id != capture_id || deps.count == 0 || deps.has_non_default_edges())
+        return;
+
+    const auto is_replaced
+        = [&replaced](CUgraphNode node) { return std::find(replaced.begin(), replaced.end(), node) != replaced.end(); };
+    if (std::none_of(deps.nodes, deps.nodes + deps.count, is_replaced))
+        return;
+
+    std::vector<CUgraphNode> new_nodes { replacement };
+    std::remove_copy_if(deps.nodes, deps.nodes + deps.count, std::back_inserter(new_nodes), is_replaced);
+    check_cu(cuStreamUpdateCaptureDependencies_f(
+        stream, new_nodes.data(), new_nodes.size(), CU_STREAM_SET_CAPTURE_DEPENDENCIES
+    ));
+}
+
+bool join_capture_streams(CUstream stream, CUgraph graph, bool external)
+{
+    std::vector<CUgraphNode> leaves;
+    CaptureDependencies deps;
+    if (!get_graph_leaf_nodes(graph, leaves) || !deps.query(stream))
+        return false;
+
+    std::unordered_set<CUgraphNode> joined;
+    for (size_t i = 0; i < deps.count; ++i)
+        joined.insert(deps.nodes[i]);
+    auto unjoined_end
+        = std::remove_if(leaves.begin(), leaves.end(), [&](CUgraphNode node) { return joined.count(node); });
+    if (unjoined_end == leaves.begin())
+        return true;
+
+    // An external owner may continue recording. Save the exact frontier before the
+    // join invalidates CUDA's arrays, including an intentionally empty frontier.
+    std::vector<CUgraphNode> saved_nodes;
+    std::vector<CUgraphEdgeData> saved_edges;
+    if (external && deps.count) {
+        saved_nodes.assign(deps.nodes, deps.nodes + deps.count);
+        if (deps.edges)
+            saved_edges.assign(deps.edges, deps.edges + deps.count);
+    }
+
+    if (!check_cu(cuStreamUpdateCaptureDependencies_f(
+            stream, leaves.data(), unjoined_end - leaves.begin(), CU_STREAM_ADD_CAPTURE_DEPENDENCIES
+        )))
+        return false;
+
+    // CUDA exempts dependencies explicitly removed with SET from its unjoined-stream check.
+    if (external) {
+        if (!saved_edges.empty())
+            return check_cu(pfn_cuStreamUpdateCaptureDependenciesWithData(
+                stream, saved_nodes.data(), saved_edges.data(), saved_nodes.size(), CU_STREAM_SET_CAPTURE_DEPENDENCIES
+            ));
+        return check_cu(cuStreamUpdateCaptureDependencies_f(
+            stream, saved_nodes.data(), saved_nodes.size(), CU_STREAM_SET_CAPTURE_DEPENDENCIES
+        ));
+    }
+    return true;
+}
+
+static bool get_graph_nodes(cudaGraph_t graph, std::vector<cudaGraphNode_t>& nodes)
 {
     if (!graph)
         return false;
@@ -393,8 +517,14 @@ bool get_graph_leaf_nodes(cudaGraph_t graph, std::vector<cudaGraphNode_t>& leaf_
     if (!check_cuda(cudaGraphGetNodes(graph, NULL, &node_count)))
         return false;
 
-    std::vector<cudaGraphNode_t> nodes(node_count);
-    if (!check_cuda(cudaGraphGetNodes(graph, nodes.data(), &node_count)))
+    nodes.resize(node_count);
+    return check_cuda(cudaGraphGetNodes(graph, nodes.data(), &node_count));
+}
+
+bool get_graph_leaf_nodes(cudaGraph_t graph, std::vector<cudaGraphNode_t>& leaf_nodes_ret)
+{
+    std::vector<cudaGraphNode_t> nodes;
+    if (!get_graph_nodes(graph, nodes))
         return false;
 
     leaf_nodes_ret.clear();
@@ -412,52 +542,91 @@ bool get_graph_leaf_nodes(cudaGraph_t graph, std::vector<cudaGraphNode_t>& leaf_
     return true;
 }
 
-// get all leaf nodes that depend on the given ancestor node
-bool get_dependent_leaf_nodes(cudaGraphNode_t ancestor, std::vector<cudaGraphNode_t>& leaf_nodes_ret)
-{
-    if (!ancestor)
+// Reuse the query buffers across nodes in a graph traversal.
+struct GraphDependents {
+    std::vector<cudaGraphNode_t> nodes;
+    std::vector<CUgraphEdgeData> edges;
+
+    bool query(cudaGraphNode_t node)
+    {
+        size_t count = 0;
+        if (!check_cu(cuGraphNodeGetDependentNodes_f(node, NULL, &count)))
+            return false;
+
+        nodes.resize(count);
+        if (count == 0)
+            return true;
+
+        // CUDA rejects queries that would discard non-default edge data.
+        if (pfn_cuGraphNodeGetDependentNodesWithData) {
+            edges.resize(count);
+            return check_cu(pfn_cuGraphNodeGetDependentNodesWithData(node, nodes.data(), edges.data(), &count));
+        }
+        return check_cu(cuGraphNodeGetDependentNodes_f(node, nodes.data(), &count));
+    }
+
+    bool is_completion_edge(size_t index) const
+    {
+        return !pfn_cuGraphNodeGetDependentNodesWithData || is_graph_completion_edge(edges[index]);
+    }
+
+    bool has_completion_edge() const
+    {
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (is_completion_edge(i))
+                return true;
+        }
         return false;
+    }
+};
 
-    std::queue<cudaGraphNode_t> frontier { { ancestor } };
-    std::unordered_set<cudaGraphNode_t> visited { ancestor };
-    std::vector<cudaGraphNode_t> deps;
+bool get_graph_free_dependencies(
+    cudaGraph_t graph, cudaGraphNode_t alloc_node, std::vector<cudaGraphNode_t>& dependencies_ret
+)
+{
+    // Without the allocation node, any recorded node could be a user. Waiting for
+    // graph leaves alone would miss kernels whose successors can launch early.
+    if (!alloc_node)
+        return get_graph_nodes(graph, dependencies_ret);
 
-    leaf_nodes_ret.clear();
+    std::queue<cudaGraphNode_t> frontier { { alloc_node } };
+    std::unordered_set<cudaGraphNode_t> visited { alloc_node };
+    GraphDependents deps;
+
+    dependencies_ret.clear();
 
     while (!frontier.empty()) {
         cudaGraphNode_t node = frontier.front();
         frontier.pop();
 
-        size_t dep_count = 0;
-        if (!check_cu(cuGraphNodeGetDependentNodes_f(node, NULL, &dep_count)))
+        if (!deps.query(node))
             return false;
 
-        if (dep_count == 0) {
-            leaf_nodes_ret.push_back(node);
-        } else {
-            deps.resize(dep_count);
-            if (!check_cu(cuGraphNodeGetDependentNodes_f(node, deps.data(), &dep_count)))
-                return false;
-            for (cudaGraphNode_t dep : deps) {
-                if (visited.insert(dep).second) {
-                    frontier.push(dep);
-                }
-            }
+        // A programmatic dependency can launch a kernel before its predecessor finishes.
+        // Wait directly for each node whose completion no successor already waits for.
+        // One completion edge is enough because the free waits for that successor
+        // directly or through its descendants.
+        if (!deps.has_completion_edge())
+            dependencies_ret.push_back(node);
+
+        for (cudaGraphNode_t dep : deps.nodes) {
+            if (visited.insert(dep).second)
+                frontier.push(dep);
         }
     }
 
     return true;
 }
 
-// whether argument node depends on referent node
-NodeDependencyResult graph_node_depends_on(cudaGraphNode_t argument, cudaGraphNode_t referent)
+static NodeDependencyResult
+graph_node_depends_on(cudaGraphNode_t argument, cudaGraphNode_t referent, bool require_referent_completion)
 {
     if (!argument || !referent)
         return NODE_DEPENDENCY_RESULT_ERROR;
 
     std::queue<cudaGraphNode_t> frontier { { referent } };
     std::unordered_set<cudaGraphNode_t> visited { referent };
-    std::vector<cudaGraphNode_t> deps;
+    GraphDependents deps;
 
     while (!frontier.empty()) {
         cudaGraphNode_t node = frontier.front();
@@ -466,23 +635,26 @@ NodeDependencyResult graph_node_depends_on(cudaGraphNode_t argument, cudaGraphNo
         if (node == argument)
             return NODE_DEPENDENCY_RESULT_DEPENDENT;
 
-        size_t dep_count = 0;
-        if (!check_cu(cuGraphNodeGetDependentNodes_f(node, NULL, &dep_count)))
+        if (!deps.query(node))
             return NODE_DEPENDENCY_RESULT_ERROR;
 
-        if (dep_count > 0) {
-            deps.resize(dep_count);
-            if (!check_cu(cuGraphNodeGetDependentNodes_f(node, deps.data(), &dep_count)))
-                return NODE_DEPENDENCY_RESULT_ERROR;
-            for (cudaGraphNode_t dep : deps) {
-                if (visited.insert(dep).second) {
-                    frontier.push(dep);
-                }
-            }
+        for (size_t i = 0; i < deps.nodes.size(); ++i) {
+            // Once a successor waits for the referent to finish, all its descendants run after that completion.
+            if (require_referent_completion && node == referent && !deps.is_completion_edge(i))
+                continue;
+
+            cudaGraphNode_t dep = deps.nodes[i];
+            if (visited.insert(dep).second)
+                frontier.push(dep);
         }
     }
 
     return NODE_DEPENDENCY_RESULT_INDEPENDENT;
+}
+
+NodeDependencyResult graph_node_depends_on(cudaGraphNode_t argument, cudaGraphNode_t referent)
+{
+    return graph_node_depends_on(argument, referent, false);
 }
 
 // determine the status of an allocation at the given query node
@@ -507,7 +679,7 @@ GraphAllocQueryResult graph_alloc_query(cudaGraphNode_t alloc_node, cudaGraphNod
     // determine whether the query node is a descendant of the alloc.
     std::queue<cudaGraphNode_t> frontier { { alloc_node } };
     std::unordered_set<cudaGraphNode_t> visited { alloc_node };
-    std::vector<cudaGraphNode_t> deps;
+    GraphDependents deps;
     cudaGraphNode_t free_node = NULL;
     bool query_reachable = false;
 
@@ -537,18 +709,12 @@ GraphAllocQueryResult graph_alloc_query(cudaGraphNode_t alloc_node, cudaGraphNod
             }
         }
 
-        size_t dep_count = 0;
-        if (!check_cu(cuGraphNodeGetDependentNodes_f(node, NULL, &dep_count)))
+        if (!deps.query(node))
             return GRAPH_ALLOC_QUERY_RESULT_ERROR;
 
-        if (dep_count > 0) {
-            deps.resize(dep_count);
-            if (!check_cu(cuGraphNodeGetDependentNodes_f(node, deps.data(), &dep_count)))
-                return GRAPH_ALLOC_QUERY_RESULT_ERROR;
-            for (cudaGraphNode_t dep : deps) {
-                if (visited.insert(dep).second)
-                    frontier.push(dep);
-            }
+        for (cudaGraphNode_t dep : deps.nodes) {
+            if (visited.insert(dep).second)
+                frontier.push(dep);
         }
     }
 
@@ -566,10 +732,9 @@ GraphAllocQueryResult graph_alloc_query(cudaGraphNode_t alloc_node, cudaGraphNod
     // the relationship between the query node and the free node:
     // - If the query node depends on the free node, then the allocation is guaranteed
     //   to be freed before the query node is reached.
-    // - If the free node depends on the query node, then the allocation is guaranteed
-    //   to be available when the query node is reached.
-    // - If the query node and free node are independent, then they can execute
-    //   concurrently leading to potential use-after-free errors.
+    // - If the free node waits for the query node to finish, then the allocation
+    //   is available for the entire execution of the query node.
+    // - Otherwise, the free and query nodes can overlap, leading to potential use-after-free errors.
 
     // check if the query node executes after the free node
     NodeDependencyResult q_after_f = graph_node_depends_on(query_node, free_node);
@@ -578,14 +743,13 @@ GraphAllocQueryResult graph_alloc_query(cudaGraphNode_t alloc_node, cudaGraphNod
     if (q_after_f == NODE_DEPENDENCY_RESULT_DEPENDENT)
         return GRAPH_ALLOC_QUERY_RESULT_FREED;
 
-    // check if the free node executes after the query node
-    NodeDependencyResult f_after_q = graph_node_depends_on(free_node, query_node);
+    // Check if the free node waits for the query node to finish.
+    NodeDependencyResult f_after_q = graph_node_depends_on(free_node, query_node, /*require_referent_completion=*/true);
     if (f_after_q == NODE_DEPENDENCY_RESULT_ERROR)
         return GRAPH_ALLOC_QUERY_RESULT_ERROR;
     if (f_after_q == NODE_DEPENDENCY_RESULT_DEPENDENT)
         return GRAPH_ALLOC_QUERY_RESULT_AVAILABLE;
 
-    // free is independent of the query node, potentially causing use-after-free errors
     return GRAPH_ALLOC_QUERY_RESULT_USE_AFTER_FREE;
 }
 
