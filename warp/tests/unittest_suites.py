@@ -263,6 +263,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
     from warp.tests.test_logger import TestLogger
     from warp.tests.test_lvalue import TestLValue
     from warp.tests.test_math import TestMath
+    from warp.tests.test_mod import TestMod
     from warp.tests.test_module_contamination import TestModuleContamination
     from warp.tests.test_module_hashing import TestModuleHashing
     from warp.tests.test_module_parallel_load import (
@@ -498,6 +499,7 @@ def default_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader)
         TestMeshQueryPointTopology,
         TestMeshQueryRay,
         TestSweptVolume,
+        TestMod,
         TestModuleContamination,
         TestModuleHashing,
         TestModuleLite,
@@ -771,6 +773,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
     from warp.tests.test_lvalue import TestLValue
     from warp.tests.test_map import TestMap, TestMapDebug
     from warp.tests.test_math import TestMath
+    from warp.tests.test_mod import TestMod
     from warp.tests.test_module_contamination import TestModuleContamination
     from warp.tests.test_module_hashing import (
         TestModuleHasherKernelOptions,
@@ -894,6 +897,7 @@ def debug_suite(test_loader: unittest.TestLoader = unittest.defaultTestLoader):
         TestBitCount,
         TestFp16,
         TestLValue,
+        TestMod,
         TestStruct,
         TestTypes,
         # Tile (debug-safe)

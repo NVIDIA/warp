@@ -300,7 +300,6 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
             i4 = in1[4, i]
             i5 = in1[5, i]
             i6 = in1[6, i]
-            i7 = in1[7, i]
 
             j0 = in2[0, i]
             j1 = in2[1, i]
@@ -309,16 +308,14 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
             j4 = in2[4, i]
             j5 = in2[5, i]
             j6 = in2[6, i]
-            j7 = in2[7, i]
 
             outputs[0, i] = wptype(2) * wp.mul(i0, j0)
             outputs[1, i] = wptype(2) * wp.div(i1, j1)
             outputs[2, i] = wptype(2) * wp.add(i2, j2)
             outputs[3, i] = wptype(2) * wp.sub(i3, j3)
-            outputs[4, i] = wptype(2) * wp.mod(i4, j4)
-            outputs[5, i] = wptype(2) * wp.min(i5, j5)
-            outputs[6, i] = wptype(2) * wp.max(i6, j6)
-            outputs[7, i] = wptype(2) * wp.floordiv(i7, j7)
+            outputs[4, i] = wptype(2) * wp.min(i4, j4)
+            outputs[5, i] = wptype(2) * wp.max(i5, j5)
+            outputs[6, i] = wptype(2) * wp.floordiv(i6, j6)
 
     kernel = getkernel(check_binary_ops, suffix=dtype.__name__, enable_backward=dtype in np_float_types)
     output_select_kernel = get_select_kernel2(wptype)
@@ -333,6 +330,10 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
         vals2 = vals1 + randvals(rng, [8, 10], dtype)
     else:
         vals2 = np.abs(randvals(rng, [8, 10], dtype))
+
+    # Drop the old remainder row after sampling to preserve the inputs for the other operators.
+    vals1 = np.delete(vals1, 4, axis=0)
+    vals2 = np.delete(vals2, 4, axis=0)
 
     in1 = wp.array(vals1, dtype=wptype, requires_grad=True, device=device)
     in2 = wp.array(vals2, dtype=wptype, requires_grad=True, device=device)
@@ -349,21 +350,9 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
     assert_np_equal(outputs.numpy()[2], 2 * (in1.numpy()[2] + (in2.numpy()[2])), tol=tol)
     assert_np_equal(outputs.numpy()[3], 2 * (in1.numpy()[3] - (in2.numpy()[3])), tol=tol)
 
-    # ...so this is actually the desired behaviour right? Looks like wp.mod doesn't behave like
-    # python's % operator or np.mod()...
-    assert_np_equal(
-        outputs.numpy()[4],
-        2
-        * (
-            (in1.numpy()[4])
-            - (in2.numpy()[4]) * np.sign(in1.numpy()[4]) * np.floor(np.abs(in1.numpy()[4]) / (in2.numpy()[4]))
-        ),
-        tol=tol,
-    )
-
-    assert_np_equal(outputs.numpy()[5], 2 * np.minimum(in1.numpy()[5], in2.numpy()[5]), tol=tol)
-    assert_np_equal(outputs.numpy()[6], 2 * np.maximum(in1.numpy()[6], in2.numpy()[6]), tol=tol)
-    assert_np_equal(outputs.numpy()[7], 2 * np.floor_divide(in1.numpy()[7], in2.numpy()[7]), tol=tol)
+    assert_np_equal(outputs.numpy()[4], 2 * np.minimum(in1.numpy()[4], in2.numpy()[4]), tol=tol)
+    assert_np_equal(outputs.numpy()[5], 2 * np.maximum(in1.numpy()[5], in2.numpy()[5]), tol=tol)
+    assert_np_equal(outputs.numpy()[6], 2 * np.floor_divide(in1.numpy()[6], in2.numpy()[6]), tol=tol)
 
     out = wp.zeros(1, dtype=wptype, requires_grad=True, device=device)
     if dtype in np_float_types:
@@ -426,9 +415,7 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
             assert_np_equal(tape.gradients[in2].numpy(), expected, tol=tol)
             tape.zero()
 
-            # modulus. unless at discontinuities,
-            # d/dx1( x1 % x2 ) == 1
-            # d/dx2( x1 % x2 ) == 0
+            # min
             tape = wp.Tape()
             with tape:
                 wp.launch(kernel, dim=1, inputs=[in1, in2], outputs=[outputs], device=device)
@@ -436,23 +423,9 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
 
             tape.backward(loss=out)
             expected = np.zeros_like(in1.numpy())
-            expected[4, i] = 2.0
+            expected[4, i] = 2.0 if (in1.numpy()[4, i] < in2.numpy()[4, i]) else 0.0
             assert_np_equal(tape.gradients[in1].numpy(), expected, tol=tol)
-            expected[4, i] = 0.0
-            assert_np_equal(tape.gradients[in2].numpy(), expected, tol=tol)
-            tape.zero()
-
-            # min
-            tape = wp.Tape()
-            with tape:
-                wp.launch(kernel, dim=1, inputs=[in1, in2], outputs=[outputs], device=device)
-                wp.launch(output_select_kernel, dim=1, inputs=[outputs, 5, i], outputs=[out], device=device)
-
-            tape.backward(loss=out)
-            expected = np.zeros_like(in1.numpy())
-            expected[5, i] = 2.0 if (in1.numpy()[5, i] < in2.numpy()[5, i]) else 0.0
-            assert_np_equal(tape.gradients[in1].numpy(), expected, tol=tol)
-            expected[5, i] = 2.0 if (in2.numpy()[5, i] < in1.numpy()[5, i]) else 0.0
+            expected[4, i] = 2.0 if (in2.numpy()[4, i] < in1.numpy()[4, i]) else 0.0
             assert_np_equal(tape.gradients[in2].numpy(), expected, tol=tol)
             tape.zero()
 
@@ -460,13 +433,13 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
             tape = wp.Tape()
             with tape:
                 wp.launch(kernel, dim=1, inputs=[in1, in2], outputs=[outputs], device=device)
-                wp.launch(output_select_kernel, dim=1, inputs=[outputs, 6, i], outputs=[out], device=device)
+                wp.launch(output_select_kernel, dim=1, inputs=[outputs, 5, i], outputs=[out], device=device)
 
             tape.backward(loss=out)
             expected = np.zeros_like(in1.numpy())
-            expected[6, i] = 2.0 if (in1.numpy()[6, i] > in2.numpy()[6, i]) else 0.0
+            expected[5, i] = 2.0 if (in1.numpy()[5, i] > in2.numpy()[5, i]) else 0.0
             assert_np_equal(tape.gradients[in1].numpy(), expected, tol=tol)
-            expected[6, i] = 2.0 if (in2.numpy()[6, i] > in1.numpy()[6, i]) else 0.0
+            expected[5, i] = 2.0 if (in2.numpy()[5, i] > in1.numpy()[5, i]) else 0.0
             assert_np_equal(tape.gradients[in2].numpy(), expected, tol=tol)
             tape.zero()
 
@@ -474,7 +447,7 @@ def test_binary_ops(test, device, dtype, register_kernels=False):
             tape = wp.Tape()
             with tape:
                 wp.launch(kernel, dim=1, inputs=[in1, in2], outputs=[outputs], device=device)
-                wp.launch(output_select_kernel, dim=1, inputs=[outputs, 7, i], outputs=[out], device=device)
+                wp.launch(output_select_kernel, dim=1, inputs=[outputs, 6, i], outputs=[out], device=device)
 
             tape.backward(loss=out)
             expected = np.zeros_like(in1.numpy())

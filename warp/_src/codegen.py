@@ -1190,8 +1190,8 @@ class Var:
         # the adjoint storage pointer on demand.
         self.ref_origin: _LValueOrigin | None = None
         self.array_slot: _ArraySlot | None = None
-        # Array and index count of an array element reference, so that loading it can use the array.
-        self.element_source: tuple[Var, int] | None = None
+        # Array, index count, and custom adjoint count at the original element access.
+        self.element_source: tuple[Var, int, int] | None = None
 
         # Used to associate the variable with the Python statement that resulted in it being created.
         self.relative_lineno = relative_lineno
@@ -2752,6 +2752,10 @@ class Adjoint:
         # Exact launch metadata derived from calls reached by this build.
         adj.uses_tid = False
         adj.uses_scalar_tid = False
+        # Array parameters whose gradient storage guards an expensive reverse call.
+        adj.guarded_grad_arrays: set[Var] = set()
+        # Count calls that can run a custom adjoint between an array load and its use.
+        adj.custom_adjoint_count = 0
         # CUDA external entry points lack a Warp launch index, so validation rejects reachable tid_linear() calls.
         adj.uses_tid_linear = False
 
@@ -3094,7 +3098,7 @@ class Adjoint:
             if var.element_source is None:
                 var = adj.add_builtin_call("load", [var])
             else:
-                array, ndim = var.element_source
+                array, ndim, _ = var.element_source
                 var = adj.add_builtin_call("load", [var, array, adj.add_constant(ndim)])
         return var
 
@@ -3268,6 +3272,8 @@ class Adjoint:
             # Plain value-typed local variable (including named bindings of extracted
             # components): var came from adj.symbols[node.id] and its storage is
             # directly addressable. Named variables are copies, never aliases.
+            # A mutable reference can replace a copied array element.
+            var.element_source = None
             ref_origin = _LValueOrigin.from_local(var)
             ref_var = Var(ref_origin.emit_pointer(), Reference(var.type), prefix=False)
             ref_var.ref_origin = ref_origin
@@ -3394,6 +3400,47 @@ class Adjoint:
         if adj.builder is not None and options.skipped_backward:
             adj.builder.adjoints_without_adjoint_ltos.add(adj)
         return dispatched
+
+    def _mod_adjoint_call(adj, func, args, name: str, arg_str: str) -> tuple[str, str]:
+        """Select the adjoint name and arguments for a remainder call.
+
+        For a floating-point scalar divisor loaded from an array parameter,
+        directly or through a plain copy, select ``adj_mod_masked`` when that
+        array is the only possible destination for the divisor gradient. Append
+        a runtime check for an explicit adjoint buffer or an attached array
+        gradient. Record the parameter so CPU and CUDA kernels can specialize
+        launches without divisor gradients.
+
+        Keep the original call when a computed divisor, a mutable copy, or an
+        intervening custom adjoint can route the gradient elsewhere.
+        Deterministic code generation also keeps the original call.
+        """
+        if func.namespace != "wp::" or name != "mod" or adj.deterministic.enabled or len(args) != 2:
+            return name, arg_str
+
+        # A computed divisor can propagate gradients to other inputs.
+        divisor = args[1]
+        if (
+            not isinstance(divisor, Var)
+            or divisor.element_source is None
+            or not type_is_float(strip_reference(divisor.type))
+            # Only references local to this iteration are safe to mask. A loop-carried
+            # divisor can be reassigned or have its gradient redirected on another iteration.
+            or (adj.loop_blocks and (not is_reference(divisor.type) or divisor not in adj.blocks[-1].vars))
+        ):
+            return name, arg_str
+
+        source, _, count_at_load = divisor.element_source
+        # Before adj_address runs, a custom adjoint can read the local gradient
+        # or redirect the array gradient to different storage.
+        if count_at_load != adj.custom_adjoint_count:
+            return name, arg_str
+        if not source.is_parameter or not matches_array_class(source.type, array):
+            return name, arg_str
+
+        # Match adj_address, which tries the explicit buffer first and then the attached gradient.
+        adj.guarded_grad_arrays.add(source)
+        return "mod_masked", f"{arg_str}, ({source.emit_adj()}.data || {source.emit()}.grad)"
 
     def add_call(
         adj,
@@ -3743,12 +3790,24 @@ class Adjoint:
                     adj_func_name = compute_type_str(func.native_func, template_args)
                 else:
                     adj_func_name = func.native_func
+                if func_is_builtin and func.key == "mod":
+                    adj_func_name, arg_str = adj._mod_adjoint_call(func, func_args, adj_func_name, arg_str)
                 reverse_call = f"{func.namespace}adj_{adj_func_name}({arg_str});"
                 if adj.deterministic.enabled and func_is_builtin and func.key == "address":
                     reverse_call = adj.deterministic.adjoint_address_call(fwd_args, output_list, reverse_call)
                 adj.add_reverse(reverse_call)
+                # Include custom adjoints reached through nested helpers.
+                if external_builtin or (
+                    not func_is_builtin and (adj.has_manual_ref_adjoint(func) or func.adj.custom_adjoint_count)
+                ):
+                    adj.custom_adjoint_count += 1
                 if not func_is_builtin:
                     adj.blocks[-1].reverse_calls.add((func, True))
+                    # Kernel dispatch needs the caller's array for each guard in the callee.
+                    for param in func.adj.guarded_grad_arrays:
+                        arg = bound_args.get(param.label)
+                        if isinstance(arg, Var) and arg.is_parameter:
+                            adj.guarded_grad_arrays.add(arg)
                 for target in callable_args:
                     if not target.is_builtin():
                         adj.blocks[-1].reverse_calls.add((target, True))
@@ -4757,6 +4816,7 @@ class Adjoint:
 
                 # overwrite the old variable value (violates SSA)
                 adj.add_builtin_call("assign", [var1, var2])
+                var1.element_source = None
 
                 # reset the symbol to point to the original variable
                 adj.symbols[sym] = var1
@@ -5590,7 +5650,7 @@ class Adjoint:
                 # handles array loads (where each dimension has an index specified)
                 array = adj.load(target)
                 out = adj.add_builtin_call("address", [array, *indices])
-                out.element_source = (array, len(indices))
+                out.element_source = (array, len(indices), adj.custom_adjoint_count)
                 adj.deterministic.track_array_reference(out, target)
                 if origin := adj.reference_origin_for_var(target):
                     out.ref_origin = origin.extend_array(indices)
@@ -6430,6 +6490,8 @@ class Adjoint:
                 out = adj.add_builtin_call("tuple", rhs)
             elif isinstance(node.value, ast.Name) or is_reference(rhs.type):
                 out = adj.add_builtin_call("copy", [rhs])
+                if type_is_float(out.type):
+                    out.element_source = rhs.element_source
             else:
                 out = rhs
 
@@ -8264,7 +8326,7 @@ cuda_kernel_template_backward = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{backward_name}(
     {reverse_args})
 {{
-{backward_smem_spilling_str}{line_directive}    {backward_tile_storage_str}
+{backward_smem_spilling_str}{backward_grad_guard}{line_directive}    {backward_tile_storage_str}
 
 {line_directive}    const size_t _idx = static_cast<size_t>(blockIdx.z * gridDim.y + blockIdx.y) * static_cast<size_t>(gridDim.x * blockDim.x) + static_cast<size_t>(blockIdx.x * blockDim.x + threadIdx.x);
 {line_directive}    if (_idx >= dim.size) return;
@@ -8299,7 +8361,7 @@ cuda_kernel_template_backward_grid_stride = """
 {line_directive}extern "C" {launch_bounds_str}{cluster_dims_str}__global__ void {max_registers_str}{backward_name}(
     {reverse_args})
 {{
-{backward_smem_spilling_str}{line_directive}    {backward_tile_storage_str}
+{backward_smem_spilling_str}{backward_grad_guard}{line_directive}    {backward_tile_storage_str}
 
 {line_directive}    for (size_t _idx = static_cast<size_t>(blockDim.x) * static_cast<size_t>(blockIdx.x) + static_cast<size_t>(threadIdx.x);
 {line_directive}         _idx < dim.size;
@@ -8311,6 +8373,18 @@ cuda_kernel_template_backward_grid_stride = """
 {reverse_body}{line_directive}    }}
 {line_directive}}}
 
+"""
+
+# The call sites intentionally share one body. Inlining it on the no-gradient
+# path lets CUDA discard unused replay loads before potentially aliasing writes.
+# Keep the checks inside the body, since custom adjoints can redirect gradients.
+cuda_guarded_backward_template = """        auto wp_backward = [&]() {{
+{body}        }};
+        if (wp_no_guarded_grads) {{
+            wp_backward();
+            {exit_statement}
+        }}
+        wp_backward();
 """
 
 cuda_external_constant_params_kernel_template_forward = """
@@ -9419,7 +9493,10 @@ def codegen_kernel(kernel, device, options):
         for arg in contiguous_args:
             dtype = Var.dtype_to_ctype(arg.type.dtype)
             backward_lines.append(f"        wp_contiguous_args.{arg.emit()}.strides[0] = sizeof({dtype});")
-            backward_lines.append(f"        wp_contiguous_adj_args.{arg.emit()}.strides[0] = sizeof({dtype});")
+            grad = f"wp_contiguous_adj_args.{arg.emit()}"
+            # A missing gradient can take the contiguous loop too. Leave its null descriptor intact.
+            guard = f"if ({grad}.data) " if arg in adj.guarded_grad_arrays else ""
+            backward_lines.append(f"        {guard}{grad}.strides[0] = sizeof({dtype});")
         backward_lines.extend(
             (
                 "        _wp_args = &wp_contiguous_args;",
@@ -9540,9 +9617,25 @@ def codegen_kernel(kernel, device, options):
                     reverse_args.append(arg.ctype() + " adj_" + arg.label)
             reverse_args.extend(adj.deterministic.kernel_args())
 
-        reverse_body = ""
-        reverse_body += adj.deterministic.kernel_locals(device)
-        reverse_body += codegen_func_reverse(adj, func_type="kernel", device=device, grid_stride=kernel.grid_stride)
+        # A lambda returns to the caller, which handles the grid-stride loop.
+        split_backward = device == "cuda" and builtins.bool(adj.guarded_grad_arrays)
+        reverse_body = adj.deterministic.kernel_locals(device)
+        reverse_body += codegen_func_reverse(
+            adj, func_type="kernel", device=device, grid_stride=kernel.grid_stride and not split_backward
+        )
+        backward_grad_guard = ""
+        if split_backward:
+            # Capture the launch state before the loop so all threads take the same path,
+            # even if a custom adjoint later redirects a gradient.
+            missing = " && ".join(
+                f"!{arg.emit_adj()}.data && !{arg.emit()}.grad" for arg in adj.args if arg in adj.guarded_grad_arrays
+            )
+            backward_grad_guard = f"    const bool wp_no_guarded_grads = {missing};\n"
+            reverse_body = cuda_guarded_backward_template.format(
+                body=textwrap.indent(reverse_body, "    ", lambda line: not line.startswith("#line")),
+                exit_statement="continue;" if kernel.grid_stride else "return;",
+            )
+
         backward_smem_spilling_str = ""
         if (
             device == "cuda"
@@ -9559,6 +9652,7 @@ def codegen_kernel(kernel, device, options):
             {
                 "reverse_args": indent(reverse_args),
                 "reverse_body": reverse_body,
+                "backward_grad_guard": backward_grad_guard,
                 "backward_smem_spilling_str": backward_smem_spilling_str,
                 "backward_tile_storage_str": backward_tile_storage_str,
                 "backward_tile_reset_str": backward_tile_reset_str,
@@ -9591,11 +9685,24 @@ def codegen_module(kernel, device, options):
             ]
             forward_conditions = []
             backward_conditions = []
+            guarded = kernel.adj.guarded_grad_arrays.intersection(contiguous_args)
+            missing_grad_checks = []
+            remaining_grad_strides = []
             for arg in contiguous_args:
                 dtype = Var.dtype_to_ctype(arg.type.dtype)
-                forward_conditions.append(f"_wp_args->{arg.emit()}.strides[0] == (int)sizeof({dtype})")
-                backward_conditions.append(f"_wp_args->{arg.emit()}.strides[0] == (int)sizeof({dtype})")
-                backward_conditions.append(f"_wp_adj_args->{arg.emit()}.strides[0] == (int)sizeof({dtype})")
+                primal = f"_wp_args->{arg.emit()}"
+                grad = f"_wp_adj_args->{arg.emit()}"
+                stride = f"{primal}.strides[0] == (int)sizeof({dtype})"
+                grad_stride = f"{grad}.strides[0] == (int)sizeof({dtype})"
+                forward_conditions.append(stride)
+                backward_conditions.extend((stride, grad_stride))
+                if guarded:
+                    backward_conditions.append(f"{grad}.data != nullptr")
+                    if arg in guarded:
+                        missing_grad_checks.append(f"!{grad}.data && !{primal}.grad")
+                    else:
+                        missing_grad_checks.append(f"{grad}.data")
+                        remaining_grad_strides.append(grad_stride)
 
             # Read independent packed stride checks eagerly. A short-circuit chain can
             # make LLVM classify the contiguous task loop as cold and prevent inlining.
@@ -9619,6 +9726,21 @@ def codegen_module(kernel, device, options):
                 "    else\n"
                 f"        {name}_cpu_backward_tasks<false>(dim, _wp_args, _wp_adj_args);"
             )
+            if guarded:
+                # Split once per launch so LLVM can eliminate guarded work in both
+                # contiguous and strided loops. Specialize only the case where all
+                # guarded gradients are absent and the other gradients are explicit.
+                missing = " && ".join(missing_grad_checks)
+                layout = " && ".join([f"({forward_condition})", *remaining_grad_strides])
+                template_fmt_args["backward_dispatch"] = (
+                    f"    if ({missing}) {{\n"
+                    f"        if (dim->coord_mult == 1 && dim->size <= 0x7fffffff && {layout})\n"
+                    f"            {name}_cpu_backward_tasks<true>(dim, _wp_args, _wp_adj_args);\n"
+                    "        else\n"
+                    f"            {name}_cpu_backward_tasks<false>(dim, _wp_args, _wp_adj_args);\n"
+                    "        return;\n"
+                    "    }\n"
+                ) + template_fmt_args["backward_dispatch"]
         else:
             template_fmt_args["forward_dispatch"] = f"    {name}_cpu_forward_tasks<false>(dim, _wp_args);"
             template_fmt_args["backward_dispatch"] = (
