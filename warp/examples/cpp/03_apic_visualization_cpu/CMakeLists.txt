@@ -111,10 +111,15 @@ endif()
 # Fetch GLFW and GLAD
 include(FetchContent)
 
+# Avoid a developer warning about URL downloads in CMake 3.24 and later.
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
 FetchContent_Declare(
     glfw
-    GIT_REPOSITORY https://github.com/glfw/glfw.git
-    GIT_TAG        3.3.8
+    URL      https://github.com/glfw/glfw/releases/download/3.3.8/glfw-3.3.8.zip
+    URL_HASH SHA256=4d025083cc4a3dd1f91ab9b9ba4f5807193823e565a5bcf4be202669d9911ea6
 )
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -122,9 +127,9 @@ set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     glad
-    GIT_REPOSITORY https://github.com/Dav1dde/glad.git
-    GIT_TAG        v2.0.8
-    SOURCE_SUBDIR  cmake
+    URL           https://github.com/Dav1dde/glad/archive/refs/tags/v2.0.8.tar.gz
+    URL_HASH      SHA256=44f06f9195427c7017f5028d0894f57eb216b0a8f7c4eda7ce883732aeb2d0fc
+    SOURCE_SUBDIR cmake
 )
 
 FetchContent_MakeAvailable(glfw glad)
