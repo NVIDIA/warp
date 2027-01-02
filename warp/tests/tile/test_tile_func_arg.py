@@ -4,6 +4,7 @@
 """Tests for passing tiles of various storage types to @wp.func."""
 
 import unittest
+from typing import Any
 
 import numpy as np
 
@@ -60,6 +61,24 @@ def inplace_add_func(
 def modify_tile_no_return(t: wp.tile[float, TILE_M, TILE_N]):
     """Write into a tile in place without returning it. Used for both register and shared tiles."""
     t += wp.tile_ones(dtype=float, shape=(TILE_M, TILE_N), storage="register") * 5.0
+
+
+@wp.func
+def generic_double_tile(t: Any):
+    """Double a tile of any dtype and shape."""
+    return t + t
+
+
+@wp.func
+def typed_double_tile(t: wp.tile[float]):
+    """Double a float tile of any shape."""
+    return t + t
+
+
+@wp.func
+def generic_lane_value(t: Any):
+    """Untile a per-lane tile of any block width."""
+    return wp.untile(t)
 
 
 # ---- Forward tests ----
@@ -441,6 +460,134 @@ def test_native_func_inplace_modify_tile(test, device):
     test.assertAlmostEqual(result[0, 1], 5.0)  # unchanged
 
 
+# ---- Generic @wp.func tile shape/dtype instantiation tests ----
+
+
+def test_generic_tile_func_different_shapes(test, device):
+    """Call a generic @wp.func with two different tile shapes in the same kernel."""
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def compute(out4: wp.array[float], out8: wp.array[float]):
+        a = wp.tile_ones(dtype=float, shape=4)
+        b = wp.tile_ones(dtype=float, shape=8)
+        wp.tile_store(out4, generic_double_tile(a))
+        wp.tile_store(out8, generic_double_tile(b))
+
+    out4 = wp.zeros(8, dtype=float, device=device)
+    out8 = wp.zeros(8, dtype=float, device=device)
+
+    wp.launch_tiled(compute, dim=[1], outputs=[out4, out8], block_dim=1, device=device)
+
+    np.testing.assert_array_equal(out4.numpy(), np.array([2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32))
+    np.testing.assert_array_equal(out8.numpy(), np.full(8, 2.0, dtype=np.float32))
+
+
+def test_generic_tile_func_different_shapes_grad(test, device):
+    """Propagate gradients through a generic @wp.func instantiated for two tile shapes."""
+
+    @wp.kernel(module="unique")
+    def compute(inp4: wp.array[float], inp8: wp.array[float], loss: wp.array[float]):
+        a = wp.tile_load(inp4, shape=4)
+        b = wp.tile_load(inp8, shape=8)
+        s = wp.tile_sum(generic_double_tile(a)) + wp.tile_sum(generic_double_tile(b))
+        wp.tile_store(loss, s)
+
+    inp4 = wp.array(np.full(4, 3.0, dtype=np.float32), device=device, requires_grad=True)
+    inp8 = wp.array(np.full(8, 5.0, dtype=np.float32), device=device, requires_grad=True)
+    loss = wp.zeros(1, dtype=float, device=device, requires_grad=True)
+
+    with wp.Tape() as tape:
+        wp.launch_tiled(compute, dim=[1], inputs=[inp4, inp8, loss], block_dim=BLOCK_DIM, device=device)
+
+    tape.backward(loss=loss)
+    test.assertAlmostEqual(loss.numpy()[0], 4 * 6.0 + 8 * 10.0, places=5)
+    np.testing.assert_allclose(inp4.grad.numpy(), np.full(4, 2.0, dtype=np.float32), rtol=1e-5)
+    np.testing.assert_allclose(inp8.grad.numpy(), np.full(8, 2.0, dtype=np.float32), rtol=1e-5)
+
+
+def test_generic_tile_func_different_dtypes(test, device):
+    """Call a generic @wp.func with tiles of different dtypes in the same kernel."""
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def compute(out_f: wp.array[float], out_i: wp.array[int]):
+        a = wp.tile_ones(dtype=float, shape=4)
+        b = wp.tile_ones(dtype=int, shape=4)
+        wp.tile_store(out_f, generic_double_tile(a))
+        wp.tile_store(out_i, generic_double_tile(b))
+
+    out_f = wp.zeros(4, dtype=float, device=device)
+    out_i = wp.zeros(4, dtype=int, device=device)
+
+    wp.launch_tiled(compute, dim=[1], outputs=[out_f, out_i], block_dim=1, device=device)
+
+    np.testing.assert_array_equal(out_f.numpy(), np.full(4, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(out_i.numpy(), np.full(4, 2, dtype=np.int32))
+
+
+def test_generic_tile_func_ambiguous_shape_codes(test, device):
+    """Distinguish tile shapes whose concatenated digits match, e.g. (4, 4) vs (44,)."""
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def compute(out_4x4: wp.array2d[float], out_44: wp.array[float]):
+        a = wp.tile_ones(dtype=float, shape=(4, 4))
+        b = wp.tile_ones(dtype=float, shape=44)
+        wp.tile_store(out_4x4, generic_double_tile(a))
+        wp.tile_store(out_44, generic_double_tile(b))
+
+    out_4x4 = wp.zeros((4, 4), dtype=float, device=device)
+    out_44 = wp.zeros(44, dtype=float, device=device)
+
+    wp.launch_tiled(compute, dim=[1], outputs=[out_4x4, out_44], block_dim=BLOCK_DIM, device=device)
+
+    np.testing.assert_array_equal(out_4x4.numpy(), np.full((4, 4), 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(out_44.numpy(), np.full(44, 2.0, dtype=np.float32))
+
+
+def test_generic_tile_func_dtype_only_annotation(test, device):
+    """Call a @wp.func annotated with wp.tile[float] (shape=Any) on two different shapes."""
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def compute(out4: wp.array[float], out8: wp.array[float]):
+        a = wp.tile_ones(dtype=float, shape=4)
+        b = wp.tile_ones(dtype=float, shape=8)
+        wp.tile_store(out4, typed_double_tile(a))
+        wp.tile_store(out8, typed_double_tile(b))
+
+    out4 = wp.zeros(4, dtype=float, device=device)
+    out8 = wp.zeros(8, dtype=float, device=device)
+
+    wp.launch_tiled(compute, dim=[1], outputs=[out4, out8], block_dim=1, device=device)
+
+    np.testing.assert_array_equal(out4.numpy(), np.full(4, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(out8.numpy(), np.full(8, 2.0, dtype=np.float32))
+
+
+def test_generic_tile_func_untile_block_widths(test, device):
+    """Reuse a generic @wp.func calling wp.untile() across block widths and devices."""
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def copy_lanes(out: wp.array2d[int]):
+        block, lane = wp.tid()
+        t = wp.tile(lane)
+        out[block, lane] = generic_lane_value(t)
+
+    # First exercise default block width (1 on CPU when enable_cpu_blocks is False)
+    out1 = wp.zeros((1, 1), dtype=int, device=device)
+    wp.launch_tiled(copy_lanes, dim=[1], outputs=[out1], block_dim=1, device=device)
+    np.testing.assert_array_equal(out1.numpy()[0], np.arange(1, dtype=np.int32))
+
+    prev_enable_cpu_blocks = wp.config.enable_cpu_blocks
+    if device.is_cpu:
+        wp.config.enable_cpu_blocks = True
+    try:
+        for width in (8, 16):
+            out = wp.zeros((1, width), dtype=int, device=device)
+            wp.launch_tiled(copy_lanes, dim=[1], outputs=[out], block_dim=width, device=device)
+            np.testing.assert_array_equal(out.numpy()[0], np.arange(width, dtype=np.int32))
+    finally:
+        wp.config.enable_cpu_blocks = prev_enable_cpu_blocks
+
+
 devices = get_test_devices()
 
 
@@ -475,6 +622,42 @@ add_function_test(
     "test_native_func_inplace_modify_tile",
     test_native_func_inplace_modify_tile,
     devices=get_cuda_test_devices(),
+)
+add_function_test(
+    TestTileFuncArg,
+    "test_generic_tile_func_different_shapes",
+    test_generic_tile_func_different_shapes,
+    devices=devices,
+)
+add_function_test(
+    TestTileFuncArg,
+    "test_generic_tile_func_different_shapes_grad",
+    test_generic_tile_func_different_shapes_grad,
+    devices=devices,
+)
+add_function_test(
+    TestTileFuncArg,
+    "test_generic_tile_func_different_dtypes",
+    test_generic_tile_func_different_dtypes,
+    devices=devices,
+)
+add_function_test(
+    TestTileFuncArg,
+    "test_generic_tile_func_ambiguous_shape_codes",
+    test_generic_tile_func_ambiguous_shape_codes,
+    devices=devices,
+)
+add_function_test(
+    TestTileFuncArg,
+    "test_generic_tile_func_dtype_only_annotation",
+    test_generic_tile_func_dtype_only_annotation,
+    devices=devices,
+)
+add_function_test(
+    TestTileFuncArg,
+    "test_generic_tile_func_untile_block_widths",
+    test_generic_tile_func_untile_block_widths,
+    devices=devices,
 )
 
 

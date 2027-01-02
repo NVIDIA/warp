@@ -27,8 +27,10 @@ from warp._src.types import (
     is_array,
     is_tile,
     matches_array_class,
+    type_is_generic,
     type_is_matrix,
     type_is_vector,
+    type_matches_template,
 )
 from warp.tests.unittest_utils import add_function_test, get_test_devices
 
@@ -711,6 +713,30 @@ class TestSubscriptTypes(unittest.TestCase):
         tile_concrete = wp.tile[float, 8, 4]
         code2 = get_type_code(tile_concrete)
         self.assertNotEqual(code, code2)
+
+        # tile shapes with the same concatenated digits must produce distinct codes
+        self.assertNotEqual(get_type_code(wp.tile[float, 4, 4]), get_type_code(wp.tile[float, 44]))
+        self.assertNotEqual(get_type_code(wp.tile[float, 1, 16]), get_type_code(wp.tile[float, 11, 6]))
+
+        # shared tile and tile_stack must not collide
+        self.assertNotEqual(
+            get_type_code(wp.tile(dtype=float, shape=(16,), storage="shared")),
+            get_type_code(wp.tile_stack(dtype=float, capacity=16)),
+        )
+
+    def test_tile_template_matching(self):
+        """Verify generic detection and template matching for tile annotations."""
+        self.assertTrue(type_is_generic(wp.tile[float]))
+        self.assertTrue(type_is_generic(wp.tile[wp.Float]))
+        self.assertTrue(type_is_generic(wp.tile[wp.Float, 4, 4]))
+        self.assertFalse(type_is_generic(wp.tile[float, 4, 4]))
+
+        self.assertTrue(type_matches_template(wp.tile[float, 4], wp.tile[float]))
+        self.assertTrue(type_matches_template(wp.tile[float, 8, 4], wp.tile[float]))
+        self.assertFalse(type_matches_template(wp.tile[int, 4], wp.tile[float]))
+        self.assertTrue(type_matches_template(wp.tile[wp.float64, 4, 4], wp.tile[wp.Float, 4, 4]))
+        self.assertFalse(type_matches_template(wp.tile[wp.float64, 8, 8], wp.tile[wp.Float, 4, 4]))
+        self.assertFalse(type_matches_template(wp.tile[int, 4, 4], wp.tile[wp.Float, 4, 4]))
 
     def test_unrecognized_dtype_passthrough(self):
         """Verify unrecognized dtypes are passed through without immediate error."""
