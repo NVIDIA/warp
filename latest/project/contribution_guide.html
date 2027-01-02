@@ -556,8 +556,12 @@
   <!--- This file simply includes the top-level contribution guide --->
 <section id="contributing-to-warp">
 <h1>Contributing to Warp<a class="headerlink" href="#contributing-to-warp" title="Link to this heading">#</a></h1>
-<p>Community participation in Warp is welcome. Pull requests are reviewed based on
-demonstrated need, project direction, and validation.</p>
+<p>Community participation in Warp is welcome. The best way to start is with an
+issue that describes a bug you hit or a feature you need, and how it affects your
+work.</p>
+<p>Pull requests come after that, once a maintainer has agreed to one in the issue.
+Review time is limited, and agreeing first helps your effort go into something we
+can merge. Small documentation fixes and publication entries don’t need an issue.</p>
 <p>Some ways to contribute to the development of Warp include:</p>
 <ul class="simple">
 <li><p>Reporting bugs and requesting new features on <a class="reference external" href="https://github.com/NVIDIA/warp/issues">GitHub</a>.</p></li>
@@ -584,28 +588,29 @@ demonstrated need, project direction, and validation.</p>
 </section>
 <section id="planning-a-contribution">
 <h2>Planning a Contribution<a class="headerlink" href="#planning-a-contribution" title="Link to this heading">#</a></h2>
-<p>Before opening a pull request, search <a class="reference external" href="https://github.com/NVIDIA/warp/issues">GitHub Issues</a>
-and <a class="reference external" href="https://github.com/NVIDIA/warp/discussions">Discussions</a> for earlier reports
-and relevant context. Report bugs and propose other substantial changes in an
-issue before opening a pull request. Use Discussions for questions and early
+<p>Search <a class="reference external" href="https://github.com/NVIDIA/warp/issues">GitHub Issues</a> and
+<a class="reference external" href="https://github.com/NVIDIA/warp/discussions">Discussions</a> for earlier reports and
+relevant context, then open an issue to report a bug, request a feature, or
+propose another substantial change. Use Discussions for questions and early
 exploration.</p>
-<p>Explain what the change would address and why it matters. If it affects an
+<p>In the issue, explain the problem or need and why it matters. If it affects an
 application, library, research project, or production system that uses Warp,
-describe the impact. Include a reproduction when possible. If you already have a
-fix, mention it and briefly explain your approach.</p>
-<p>Issues track bugs, requests, and project plans; they are not a list of
-contribution assignments. If you want to work on an issue about a problem you
-did not discover yourself, explain how the problem affects your use of Warp and
-ask in the issue whether an outside implementation is wanted. Pull requests
-based only on an existing issue, without demonstrated user impact or prior
-coordination, may be closed without detailed review or individualized feedback.</p>
-<p>If you report a previously unknown bug that you encountered while using Warp,
-you may submit a related fix without waiting for maintainer approval. The pull
-request remains a proposal: maintainers may request a different approach, defer
-it, or decline it based on project direction and review capacity.</p>
-<p>Discuss new features with maintainers before implementing them. Feature
-proposals should describe the application, library, research project, production
-system, or other concrete workflow that needs the new capability.</p>
+describe the impact and link to the repository if it’s public. Include a
+reproduction when possible. Issues with a clear impact or use case are more
+likely to get our attention than edge cases found only by inspecting the code.</p>
+<p>Issues track bugs, feature requests, and work our team has planned. An open
+issue doesn’t mean we’re looking for someone to work on it. Before you work on
+one, including one you filed yourself, indicate in the issue that you’re
+interested in working on a pull request for it, and please wait for a maintainer
+to agree before you start. If someone else filed the issue, explain how the
+problem affects your use of Warp.</p>
+<p>If you already have a fix, link your branch in the issue. We can’t reply to every
+offer, so if you don’t hear back, we aren’t ready to take a pull request for that
+issue. We may close pull requests that no maintainer agreed to.</p>
+<p>Changes to code that runs on the GPU need to be tested on an NVIDIA GPU; a cloud
+GPU is fine. If you don’t have access to one, say so in the issue before you start.</p>
+<p>We can’t review every pull request, so the ones we’ve agreed to in an issue come
+first. We add the <code class="docutils literal notranslate"><span class="pre">status:</span> <span class="pre">triaged</span></code> label to pull requests we plan to review.</p>
 </section>
 <section id="code-contributions">
 <h2>Code Contributions<a class="headerlink" href="#code-contributions" title="Link to this heading">#</a></h2>
@@ -679,27 +684,26 @@ was made, not <em>what</em> changed (the diff shows that).</p></li>
 <li><p>Reference related GitHub issues in the commit message, e.g. <code class="docutils literal notranslate"><span class="pre">[GH-1234]</span></code>.</p></li>
 <li><p>Sign off every commit with <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">commit</span> <span class="pre">--signoff</span></code> (or <code class="docutils literal notranslate"><span class="pre">-s</span></code>) to certify the
 Developer Certificate of Origin.</p></li>
-<li><p><strong>Clean up your commit history</strong> before the pull request can be merged.
+<li><p><strong>Squash your branch into one commit</strong> before the pull request can be merged,
+unless a maintainer agreed to keep the change as multiple commits.
 Pull requests naturally accumulate merge commits, review fixups, and
 work-in-progress saves. These clutter <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">log</span></code> and make
 <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">bisect</span></code> and <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">cherry-pick</span></code> less effective on <code class="docutils literal notranslate"><span class="pre">main</span></code>.</p>
-<p>Organize your branch into a small number of logical, self-contained commits
-(often just one). Each commit should represent a coherent unit of change,
-pass tests on its own, and have a clear commit message. A multi-commit branch
-is fine when the commits tell a meaningful story (e.g. “Add new API” followed
-by “Add tests for new API”), but there is no reason to keep fixup or merge
-commits around.</p>
-<p>The simplest way to clean up a branch is to squash everything into one commit:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Squash all commits on your branch into one</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Update your branch with main, then squash it into one commit.</span>
+<span class="c1"># If the merge has conflicts, resolve and commit them before the reset.</span>
 git<span class="w"> </span>fetch<span class="w"> </span>https://github.com/NVIDIA/warp.git<span class="w"> </span>main
+git<span class="w"> </span>merge<span class="w"> </span>FETCH_HEAD
 git<span class="w"> </span>reset<span class="w"> </span>--soft<span class="w"> </span>FETCH_HEAD
 git<span class="w"> </span>commit<span class="w"> </span>-s
 </pre></div>
 </div>
+<p>If a maintainer agreed to multiple commits, each one should be a coherent
+unit of change, pass tests on its own, and have a clear commit message.</p>
 </li>
 </ul>
 </li>
-<li><p>Push your branch to your GitHub fork, e.g. <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">push</span> <span class="pre">origin</span> <span class="pre">username/feature-name</span></code>.</p></li>
+<li><p>Push your branch to your GitHub fork, e.g. <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">push</span> <span class="pre">origin</span> <span class="pre">username/short-description</span></code>.
+If you squashed commits that were already pushed, add <code class="docutils literal notranslate"><span class="pre">--force-with-lease</span></code>.</p></li>
 <li><p>Submit a pull request on GitHub to the <code class="docutils literal notranslate"><span class="pre">main</span></code> branch (<a class="reference internal" href="#pull-requests">Pull Requests</a>).
 Work with reviewers to ensure the pull request is in a state suitable for merging.</p></li>
 </ol>
@@ -707,12 +711,9 @@ Work with reviewers to ensure the pull request is in a state suitable for mergin
 </section>
 <section id="quality-expectations">
 <h2>Quality Expectations<a class="headerlink" href="#quality-expectations" title="Link to this heading">#</a></h2>
-<p>Review time is limited, and we cannot review every pull request. We are more
-likely to review a contribution when it solves a problem in a project that uses
-Warp and fits the project’s direction. Focused changes with thorough validation
-are easier to review.</p>
-<p>To keep the review process efficient and the codebase healthy, please ensure your
-contribution meets these expectations:</p>
+<p>Besides correctness, we look at performance, consistency, portability, and
+maintainability, so a change that passes every test can still be declined. Please
+make sure your contribution meets these expectations:</p>
 <ul class="simple">
 <li><p><strong>Include tests.</strong> Bug fixes should include tests that reproduce the failure without
 the fix and pass with it. New features need tests that cover the core functionality
@@ -720,20 +721,14 @@ and important edge cases. Pull requests that modify core library code without
 adequate test coverage will not be merged. That said, every test adds to the suite
 runtime, so focus on meaningful tests that verify real behavior rather than
 exhaustively testing trivial variations. See <a class="reference internal" href="#testing-warp">Testing Warp</a> for guidance.</p></li>
-<li><p><strong>Test CUDA behavior on NVIDIA hardware.</strong> Changes to functionality that
-supports CUDA execution must be tested on a supported NVIDIA GPU, even if the
-problem was discovered on CPU. Fixes for behavior shared by CPU and CUDA must
-address both. If you have not performed this testing, state that clearly in the
-pull request description. Maintainers cannot provide the primary GPU
-validation for a community contribution.</p></li>
-<li><p><strong>Follow the pull request template.</strong> Fill out all relevant sections, including
-a test plan that explains how you verified the changes. This also helps reviewers
-reproduce and confirm your results. See <a class="reference internal" href="#pull-requests">Pull Requests</a>.</p></li>
+<li><p><strong>Test and measure on an NVIDIA GPU.</strong> If a change could affect code that runs on
+the GPU, test it on a supported NVIDIA GPU, even if the problem was discovered on
+CPU, and include before-and-after performance measurements. Fixes for behavior
+shared by CPU and CUDA must address both. Please do this testing before you ask for
+review; our CI is a second check. If you have not performed this testing, state that
+clearly in the pull request description.</p></li>
 <li><p><strong>Keep changes focused.</strong> A pull request should address a single bug fix, feature, or
 improvement. Do not bundle unrelated changes; split them into separate PRs.</p></li>
-<li><p><strong>Minimize review cost.</strong> Well-tested, clearly described contributions with clean
-commit history get reviewed faster. Contributions that require substantial reviewer
-effort to verify correctness may be deprioritized or declined.</p></li>
 </ul>
 </section>
 <section id="coding-guidelines">
@@ -821,10 +816,7 @@ pre-commit hooks:</p>
 The CI/CD pipeline will automatically check C++ formatting compliance for all pull requests.</p>
 <p><strong>Using clang-format</strong></p>
 <p>The same pre-commit setup handles both Python (Ruff) and C++ (clang-format) code:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Run all formatters and linters (Python and C++)</span>
-uvx<span class="w"> </span>pre-commit<span class="w"> </span>run<span class="w"> </span>--all-files
-
-<span class="c1"># Run only clang-format on C++ files</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Run only clang-format on C++ files</span>
 uvx<span class="w"> </span>pre-commit<span class="w"> </span>run<span class="w"> </span>clang-format<span class="w"> </span>--all-files
 </pre></div>
 </div>
@@ -838,8 +830,7 @@ integration (e.g., VS Code format-on-save), install the version specified in <co
 sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>clang-format-23
 </pre></div>
 </div>
-<p>For other platforms, consult the LLVM documentation for installation instructions. We recommend using pre-commit
-for formatting, which handles version management automatically across all platforms.</p>
+<p>For other platforms, consult the LLVM documentation for installation instructions.</p>
 <p><strong>Running clang-format directly:</strong></p>
 <p>If you have clang-format installed locally, you can run it directly from the command line:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Format all C++ files in warp/ (from repository root)</span>
@@ -901,20 +892,8 @@ check if your changes have modified these files. If so, please commit the modifi
 </section>
 <section id="pull-requests">
 <h2>Pull Requests<a class="headerlink" href="#pull-requests" title="Link to this heading">#</a></h2>
-<ul class="simple">
-<li><p>Use the pull request template provided by the repository. Fill out all
-applicable sections and delete the ones that do not apply.</p></li>
-<li><p>Ensure your pull request has a descriptive title that clearly states the purpose of the changes.</p></li>
-<li><p>Include a brief description covering:</p>
-<ul>
-<li><p>Summary of changes.</p></li>
-<li><p>Areas affected by the changes.</p></li>
-<li><p>The problem being solved.</p></li>
-<li><p>Any limitations or non-handled areas in the changes.</p></li>
-<li><p>Any existing GitHub issues being addressed by the changes (use “closes #1234” syntax).</p></li>
-</ul>
-</li>
-</ul>
+<p>Fill out the <a class="reference external" href="https://github.com/NVIDIA/warp/blob/main/.github/PULL_REQUEST_TEMPLATE.md">pull request template</a>
+when you open a pull request.</p>
 <section id="design-documents">
 <h3>Design Documents<a class="headerlink" href="#design-documents" title="Link to this heading">#</a></h3>
 <p>For complex features (new user-facing APIs, architectural changes, or features with
@@ -923,6 +902,15 @@ directory at the repository root. See <code class="docutils literal notranslate"
 template.</p>
 <p>Reviewers may request a design document during the review process for changes that
 would benefit from one.</p>
+</section>
+<section id="what-to-expect-from-a-review">
+<h3>What to Expect from a Review<a class="headerlink" href="#what-to-expect-from-a-review" title="Link to this heading">#</a></h3>
+<p>We may start reviewing a pull request and still decide not to merge it. Review
+sometimes shows that a change needs more work than we have time to support, or
+that its tradeoffs need broader testing across applications and GPU
+architectures. We may also choose to implement a different approach ourselves.</p>
+<p>If we decide to stop, we’ll say so on the pull request. If we build on your
+work, we’ll credit you in the commit message.</p>
 </section>
 </section>
 <section id="testing-warp">
