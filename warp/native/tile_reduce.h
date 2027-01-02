@@ -1034,6 +1034,9 @@ template <typename Tile, typename AdjTile> CUDA_CALLABLE void adj_tile_sum(Tile&
     );
     __shared__ alignas(T) char scratch_storage[sizeof(T)];
     T& scratch = *reinterpret_cast<T*>(scratch_storage);
+
+    // sync before writing in case threads are still reading the value from a previous call
+    WP_TILE_SYNC();
     if (WP_TILE_THREAD_IDX == 0)
         scratch = adj_reg.data[0];
 
@@ -1192,6 +1195,9 @@ CUDA_CALLABLE void adj_tile_dot(TileA& a, TileB& b, AdjTileA& adj_a, AdjTileB& a
     );
     __shared__ alignas(ScalarT) char scratch_storage[sizeof(ScalarT)];
     ScalarT& scratch = *reinterpret_cast<ScalarT*>(scratch_storage);
+
+    // sync before writing in case threads are still reading the value from a previous call
+    WP_TILE_SYNC();
     if (WP_TILE_THREAD_IDX == 0)
         scratch = adj_reg.data[0];
     WP_TILE_SYNC();
