@@ -476,6 +476,12 @@ tile_reduce_axis_impl(Op f, Tile& t, typename Tile::Type empty_identity, bool ha
             __shared__ alignas(T) char warp_partials_storage[warp_count * sizeof(T)];
             T* warp_partials = reinterpret_cast<T*>(warp_partials_storage);
 
+            // Calls with the same template arguments share output_buffer, and lane 0 writes
+            // elements that other warps read. Wait until every thread has finished reading
+            // the result of a previous call.
+            if constexpr (warp_count > 1)
+                WP_TILE_SYNC();
+
             // each warp processes output slices
             for (int out_idx = warp_index; out_idx < output_size; out_idx += warp_count) {
                 auto out_coord = OutputLayout::coord_from_linear(out_idx);
