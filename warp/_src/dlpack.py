@@ -416,7 +416,7 @@ def _unpack_array(dlt: DLTensor, dtype=None):
     # strides, if not contiguous
     itemsize = dlt.dtype.bits // 8
     if dlt.strides:
-        strides = tuple(dlt.strides[dim] * itemsize for dim in range(dlt.ndim))
+        strides = tuple(dlt.strides[dim] * itemsize * dlt.dtype.lanes for dim in range(dlt.ndim))
     else:
         strides = None
 

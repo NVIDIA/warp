@@ -929,6 +929,10 @@ class TestDLPack(unittest.TestCase):
         self.assertEqual(a.shape, (8, 2))
         self.assertEqual(a.ptr, memory.ctypes.data)
 
+        a, _keep = import_capsule((4,), strides=(2,), lanes=2)
+        self.assertEqual(a.strides, (16, 4))
+        assert_np_equal(a.numpy(), memory.reshape(-1, 2)[::2])
+
         # a null data pointer with no elements
         a, _keep = import_capsule((3, 0), data=False)
         self.assertIsNone(a.ptr)
