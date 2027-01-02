@@ -537,9 +537,9 @@ CUDA_CALLABLE inline void adj_intersect_ray_tri_woop(
     const float Cx = C[kx] - Sx * C[kz];
     const float Cy = C[ky] - Sy * C[kz];
 
-    float U = Cx * By - Cy * Bx;
-    float V = Ax * Cy - Ay * Cx;
-    float W = Bx * Ay - By * Ax;
+    float U = diff_product(Cx, By, Cy, Bx);
+    float V = diff_product(Ax, Cy, Ay, Cx);
+    float W = diff_product(Bx, Ay, By, Ax);
 
     if (U == 0.0f || V == 0.0f || W == 0.0f) {
         double CxBy = (double)Cx * (double)By;

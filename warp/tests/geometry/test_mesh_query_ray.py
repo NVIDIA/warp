@@ -185,6 +185,29 @@ def mesh_query_ray_count_intersections_kernel(
     counts[tid] = wp.mesh_query_ray_count_intersections(mesh, p, dir)
 
 
+@wp.kernel
+def ray_height(mesh: wp.uint64, origin: wp.array[wp.vec3], distance: wp.array[float]):
+    hit = wp.mesh_query_ray(mesh, origin[0], wp.vec3(0.0, 0.0, -1.0), 2.0)
+    if hit.result:
+        distance[0] = hit.t
+
+
+def test_mesh_query_ray_shared_edge_grad(test, device):
+    # The two faces are coplanar, so the height derivative is one on either side of the seam.
+    points = wp.array(
+        [[-1.1, -1.1, 0.0], [1.1, 1.1, 0.0], [-1.1, 1.1, 0.0], [1.1, -1.1, 0.0]], dtype=wp.vec3, device=device
+    )
+    indices = wp.array([0, 1, 2, 1, 0, 3], dtype=int, device=device)
+    mesh = wp.Mesh(points=points, indices=indices)
+    origin = wp.array([[0.0, 0.0, 1.0]], dtype=wp.vec3, device=device, requires_grad=True)
+    distance = wp.zeros(1, dtype=float, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(ray_height, dim=1, inputs=[mesh.id, origin], outputs=[distance], device=device)
+    tape.backward(loss=distance)
+    test.assertAlmostEqual(distance.numpy()[0], 1.0, places=5)
+    test.assertAlmostEqual(origin.grad.numpy()[0, 2], 1.0, places=5)
+
+
 @unittest.skipUnless(USD_AVAILABLE, "Requires usd-core")
 def test_mesh_query_ray_grad(test, device):
     from pxr import Usd, UsdGeom  # noqa: PLC0415
@@ -868,6 +891,9 @@ add_function_test(
     devices=devices,
 )
 add_function_test(TestMeshQueryRay, "test_mesh_query_ray_grad", test_mesh_query_ray_grad, devices=devices)
+add_function_test(
+    TestMeshQueryRay, "test_mesh_query_ray_shared_edge_grad", test_mesh_query_ray_shared_edge_grad, devices=devices
+)
 add_function_test(
     TestMeshQueryRay,
     "test_mesh_query_ray_count_intersections",
