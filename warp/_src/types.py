@@ -131,7 +131,65 @@ class scalar_base:
         return warp.neg(self)
 
 
+def _float_to_half_bits_py(value: float) -> int:
+    """Convert a Python float to float16 bits, matching wp_float_to_half_bits.
+
+    The native conversion truncates the low 12 mantissa bits before scaling,
+    which rounds halfway cases up in magnitude. struct's "e" format rounds
+    halfway cases to even instead, so float16(1.00048828125) held 1.0 while
+    vector storage held 1.0009765625. This mirrors the C algorithm in
+    warp/native/warp.cpp so host scalars agree with storage without needing
+    the native library loaded.
+    """
+    # Narrow to float32 first: struct.pack("<f", ...) raises OverflowError for
+    # finite values beyond the float32 range, while ctypes conversion gives
+    # signed infinity, which the clamp below turns into half infinity.
+    bits = struct.unpack("<I", struct.pack("<f", ctypes.c_float(value).value))[0]
+    sign = bits & 0x80000000
+    bits ^= sign
+    if bits >= 255 << 23:  # Inf or NaN (all exponent bits set)
+        half_bits = 0x7E00 if bits > 255 << 23 else 0x7C00
+    else:  # (De)normalized number or zero
+        bits &= ~0xFFF
+        # Scaling tiny values underflows in float32 on the way to half zero.
+        # That underflow is expected here, so ignore the caller's NumPy
+        # error policy for this internal multiply.
+        with np.errstate(under="ignore"):
+            scaled = np.float32(struct.unpack("<f", struct.pack("<I", bits))[0]) * np.float32(
+                struct.unpack("<f", struct.pack("<I", 15 << 23))[0]
+            )
+        bits = struct.unpack("<I", struct.pack("<f", float(scaled)))[0]
+        bits = (bits - (~0xFFF & 0xFFFFFFFF)) & 0xFFFFFFFF
+        if bits > 31 << 23:
+            bits = 31 << 23  # Clamp to signed infinity if overflowed
+        half_bits = bits >> 13
+    return half_bits | (sign >> 16)
+
+
+def _half_bits_to_float_py(half_bits: int) -> float:
+    return float(np.array([half_bits], dtype=np.uint16).view(np.float16)[0])
+
+
 class float_base(scalar_base):
+    def __init__(self, x: int | float = 0):
+        # Round to the scalar's own precision at construction, matching what
+        # vector and array storage holds. Without this, float32(1e40) reports
+        # 1e40 on the host while storage holds inf, and float32(1 / 3) keeps
+        # double precision instead of the float32 value.
+        value = float(x)
+        dtype = type(self)
+        if dtype is float32:
+            value = ctypes.c_float(value).value
+        elif dtype is float16:
+            value = _half_bits_to_float_py(_float_to_half_bits_py(value))
+        elif dtype is bfloat16:
+            # Narrow through ctypes first so values beyond the float32 range
+            # reach the cast as signed infinity instead of raising under a
+            # caller NumPy error policy such as errstate(over="raise").
+            bits = _np_float32_to_bfloat16_bits(np.array([ctypes.c_float(value).value], dtype=np.float32))
+            value = float(_np_bfloat16_bits_to_float32(bits)[0])
+        self.value = value
+
     def __str__(self) -> str:
         return str(self.value)
 

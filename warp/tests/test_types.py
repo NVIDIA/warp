@@ -1563,6 +1563,38 @@ class TestTypes(unittest.TestCase):
                     with self.assertRaises(OverflowError):
                         getattr(float_type(1.0), op)(huge)
 
+    def test_float_scalar_rounds_to_dtype(self):
+        """Python-scope float scalars hold the value their dtype storage holds."""
+        self.assertEqual(float(wp.float32(1e40)), float("inf"))
+        self.assertEqual(float(wp.float32(-1e40)), float("-inf"))
+        self.assertEqual(float(wp.float32(1 / 3)), float(np.float32(1 / 3)))
+        self.assertEqual(float(wp.float16(70000)), float("inf"))
+        self.assertEqual(float(wp.float16(-70000)), float("-inf"))
+        self.assertEqual(float(wp.float16(1 / 3)), float(np.float16(1 / 3)))
+        # Halfway between 1.0 and the next float16 value: storage conversion
+        # rounds up in magnitude, so the scalar must hold the same value.
+        self.assertEqual(float(wp.float16(1.00048828125)), 1.0009765625)
+        self.assertEqual(float(wp.float16(-1.00048828125)), -1.0009765625)
+        self.assertEqual(float(wp.float16(1.00048828125)), next(iter(wp.vec3h(1.00048828125, 0, 0))))
+        self.assertEqual(float(wp.bfloat16(1 / 3)), 0.333984375)
+        self.assertEqual(float(wp.float64(1 / 3)), 1 / 3)
+        self.assertEqual(float(wp.float32(1e40)), next(iter(wp.vec3f(1e40, 0, 0))))
+        # Beyond the float32 range, half scalars clamp to signed infinity
+        # like storage instead of raising OverflowError.
+        self.assertEqual(float(wp.float16(1e40)), float("inf"))
+        self.assertEqual(float(wp.float16(-1e40)), float("-inf"))
+        # Tiny values round to half zero even when the caller turns NumPy
+        # underflow into an error.
+        with np.errstate(under="raise"):
+            self.assertEqual(float(wp.float16(1e-10)), 0.0)
+            self.assertEqual(float(wp.float16(-1e-10)), 0.0)
+        # Beyond the float32 range, bfloat16 scalars clamp to signed
+        # infinity like storage, even when the caller turns NumPy overflow
+        # into an error.
+        with np.errstate(over="raise"):
+            self.assertEqual(float(wp.bfloat16(1e40)), float("inf"))
+            self.assertEqual(float(wp.bfloat16(-1e40)), float("-inf"))
+
 
 for dtype in wp._src.types.int_types:
     add_function_test(TestTypes, f"test_integers_{dtype.__name__}", test_integers, devices=devices, dtype=dtype)
