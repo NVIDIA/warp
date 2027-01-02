@@ -6,7 +6,7 @@ body:
     attributes:
       value: >-
         Discuss new features with maintainers before starting an implementation.
-        See the [contribution guide](https://github.com/NVIDIA/warp/blob/main/CONTRIBUTING.md#planning-a-contribution).
+        See the [contribution guide](https://github.com/NVIDIA/warp/blob/main/CONTRIBUTING.md).
   - type: textarea
     id: description
     attributes:

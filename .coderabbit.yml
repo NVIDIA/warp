@@ -1,5 +1,8 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 language: "en-US"
+# GitHub and GitLab share this file. Settings missing from it come from each
+# platform's CodeRabbit web settings.
+inheritance: true
 early_access: false
 reviews:
   profile: "chill"
@@ -20,6 +23,8 @@ reviews:
   collapse_walkthrough: true
   auto_review:
     enabled: true
+    # `labels` is left to the web settings so that only reviews on GitHub wait
+    # for the `status: triaged` label.
     drafts: true
   path_filters: ["!tools/ci/packman/**", "!tools/ci/repoman/**", "!warp/native/cuBQL/**", "!warp/native/nanovdb/**"]
 chat:

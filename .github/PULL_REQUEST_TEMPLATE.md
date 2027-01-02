@@ -7,7 +7,8 @@ branch, commit, or minimal reproducer.
 
 If there is a related issue, use "Part of #123" if this contributes to but
 does not complete it. Use "Closes #123" only if merging this pull request
-fully resolves it.
+fully resolves it. If you have it, link to the comment where a maintainer
+agreed to you opening a pull request.
 -->
 
 ## What does this change?
@@ -35,6 +36,14 @@ change and pass with it. Write N/A if this is not a bug fix.
 - Regression validation:
 
 <!--
+For a bug fix, say where you looked for the same problem, such as other dtypes,
+CPU and CUDA, or functions that share the faulty code, and what you found. List
+problems you did not fix under Deferred work. Write N/A if this is not a bug
+fix.
+-->
+- Related code checked:
+
+<!--
 For code changes, name the NVIDIA GPU and platform used for testing, for
 example, RTX 4090 on Ubuntu 24.04. If not tested on an NVIDIA GPU, say so
 clearly. Documentation-only changes may use N/A.
@@ -46,6 +55,16 @@ For a new feature, list the tests covering its core behavior. Briefly describe
 any other relevant checks. Do not paste complete test logs.
 -->
 - Other validation:
+
+## Deferred work
+
+<!--
+List related work you are intentionally leaving out of this pull request, such
+as cases it does not handle, problems you found in related code, or review
+suggestions a maintainer agreed to defer. Link the issue for any item that is
+already tracked, and update this list during review. Write "None" if nothing is
+deferred.
+-->
 
 ## Checklist
 

@@ -1,7 +1,12 @@
 # Contributing to Warp
 
-Community participation in Warp is welcome. Pull requests are reviewed based on
-demonstrated need, project direction, and validation.
+Community participation in Warp is welcome. The best way to start is with an
+issue that describes a bug you hit or a feature you need, and how it affects your
+work.
+
+Pull requests come after that, once a maintainer has agreed to one in the issue.
+Review time is limited, and agreeing first helps your effort go into something we
+can merge. Small documentation fixes and publication entries don't need an issue.
 
 Some ways to contribute to the development of Warp include:
 
@@ -27,32 +32,34 @@ Some ways to contribute to the development of Warp include:
 
 ## Planning a Contribution
 
-Before opening a pull request, search [GitHub Issues](https://github.com/NVIDIA/warp/issues)
-and [Discussions](https://github.com/NVIDIA/warp/discussions) for earlier reports
-and relevant context. Report bugs and propose other substantial changes in an
-issue before opening a pull request. Use Discussions for questions and early
+Search [GitHub Issues](https://github.com/NVIDIA/warp/issues) and
+[Discussions](https://github.com/NVIDIA/warp/discussions) for earlier reports and
+relevant context, then open an issue to report a bug, request a feature, or
+propose another substantial change. Use Discussions for questions and early
 exploration.
 
-Explain what the change would address and why it matters. If it affects an
+In the issue, explain the problem or need and why it matters. If it affects an
 application, library, research project, or production system that uses Warp,
-describe the impact. Include a reproduction when possible. If you already have a
-fix, mention it and briefly explain your approach.
+describe the impact and link to the repository if it's public. Include a
+reproduction when possible. Issues with a clear impact or use case are more
+likely to get our attention than edge cases found only by inspecting the code.
 
-Issues track bugs, requests, and project plans; they are not a list of
-contribution assignments. If you want to work on an issue about a problem you
-did not discover yourself, explain how the problem affects your use of Warp and
-ask in the issue whether an outside implementation is wanted. Pull requests
-based only on an existing issue, without demonstrated user impact or prior
-coordination, may be closed without detailed review or individualized feedback.
+Issues track bugs, feature requests, and work our team has planned. An open
+issue doesn't mean we're looking for someone to work on it. Before you work on
+one, including one you filed yourself, indicate in the issue that you're
+interested in working on a pull request for it, and please wait for a maintainer
+to agree before you start. If someone else filed the issue, explain how the
+problem affects your use of Warp.
 
-If you report a previously unknown bug that you encountered while using Warp,
-you may submit a related fix without waiting for maintainer approval. The pull
-request remains a proposal: maintainers may request a different approach, defer
-it, or decline it based on project direction and review capacity.
+If you already have a fix, link your branch in the issue. We can't reply to every
+offer, so if you don't hear back, we aren't ready to take a pull request for that
+issue. We may close pull requests that no maintainer agreed to.
 
-Discuss new features with maintainers before implementing them. Feature
-proposals should describe the application, library, research project, production
-system, or other concrete workflow that needs the new capability.
+Changes to code that runs on the GPU need to be tested on an NVIDIA GPU; a cloud
+GPU is fine. If you don't have access to one, say so in the issue before you start.
+
+We can't review every pull request, so the ones we've agreed to in an issue come
+first. We add the `status: triaged` label to pull requests we plan to review.
 
 ## Code Contributions
 
@@ -125,40 +132,34 @@ By making a contribution to this project, I certify that:
    * Reference related GitHub issues in the commit message, e.g. `[GH-1234]`.
    * Sign off every commit with `git commit --signoff` (or `-s`) to certify the
      Developer Certificate of Origin.
-   * **Clean up your commit history** before the pull request can be merged.
+   * **Squash your branch into one commit** before the pull request can be merged,
+     unless a maintainer agreed to keep the change as multiple commits.
      Pull requests naturally accumulate merge commits, review fixups, and
      work-in-progress saves. These clutter `git log` and make
      `git bisect` and `git cherry-pick` less effective on `main`.
 
-     Organize your branch into a small number of logical, self-contained commits
-     (often just one). Each commit should represent a coherent unit of change,
-     pass tests on its own, and have a clear commit message. A multi-commit branch
-     is fine when the commits tell a meaningful story (e.g. "Add new API" followed
-     by "Add tests for new API"), but there is no reason to keep fixup or merge
-     commits around.
-
-     The simplest way to clean up a branch is to squash everything into one commit:
-
      ```bash
-     # Squash all commits on your branch into one
+     # Update your branch with main, then squash it into one commit.
+     # If the merge has conflicts, resolve and commit them before the reset.
      git fetch https://github.com/NVIDIA/warp.git main
+     git merge FETCH_HEAD
      git reset --soft FETCH_HEAD
      git commit -s
      ```
 
-6. Push your branch to your GitHub fork, e.g. `git push origin username/feature-name`.
+     If a maintainer agreed to multiple commits, each one should be a coherent
+     unit of change, pass tests on its own, and have a clear commit message.
+
+6. Push your branch to your GitHub fork, e.g. `git push origin username/short-description`.
+   If you squashed commits that were already pushed, add `--force-with-lease`.
 7. Submit a pull request on GitHub to the `main` branch ([Pull Requests](#pull-requests)).
    Work with reviewers to ensure the pull request is in a state suitable for merging.
 
 ## Quality Expectations
 
-Review time is limited, and we cannot review every pull request. We are more
-likely to review a contribution when it solves a problem in a project that uses
-Warp and fits the project's direction. Focused changes with thorough validation
-are easier to review.
-
-To keep the review process efficient and the codebase healthy, please ensure your
-contribution meets these expectations:
+Besides correctness, we look at performance, consistency, portability, and
+maintainability, so a change that passes every test can still be declined. Please
+make sure your contribution meets these expectations:
 
 * **Include tests.** Bug fixes should include tests that reproduce the failure without
   the fix and pass with it. New features need tests that cover the core functionality
@@ -166,20 +167,14 @@ contribution meets these expectations:
   adequate test coverage will not be merged. That said, every test adds to the suite
   runtime, so focus on meaningful tests that verify real behavior rather than
   exhaustively testing trivial variations. See [Testing Warp](#testing-warp) for guidance.
-* **Test CUDA behavior on NVIDIA hardware.** Changes to functionality that
-  supports CUDA execution must be tested on a supported NVIDIA GPU, even if the
-  problem was discovered on CPU. Fixes for behavior shared by CPU and CUDA must
-  address both. If you have not performed this testing, state that clearly in the
-  pull request description. Maintainers cannot provide the primary GPU
-  validation for a community contribution.
-* **Follow the pull request template.** Fill out all relevant sections, including
-  a test plan that explains how you verified the changes. This also helps reviewers
-  reproduce and confirm your results. See [Pull Requests](#pull-requests).
+* **Test and measure on an NVIDIA GPU.** If a change could affect code that runs on
+  the GPU, test it on a supported NVIDIA GPU, even if the problem was discovered on
+  CPU, and include before-and-after performance measurements. Fixes for behavior
+  shared by CPU and CUDA must address both. Please do this testing before you ask for
+  review; our CI is a second check. If you have not performed this testing, state that
+  clearly in the pull request description.
 * **Keep changes focused.** A pull request should address a single bug fix, feature, or
   improvement. Do not bundle unrelated changes; split them into separate PRs.
-* **Minimize review cost.** Well-tested, clearly described contributions with clean
-  commit history get reviewed faster. Contributions that require substantial reviewer
-  effort to verify correctness may be deprioritized or declined.
 
 ## Coding Guidelines
 
@@ -266,9 +261,6 @@ The CI/CD pipeline will automatically check C++ formatting compliance for all pu
 The same pre-commit setup handles both Python (Ruff) and C++ (clang-format) code:
 
 ```bash
-# Run all formatters and linters (Python and C++)
-uvx pre-commit run --all-files
-
 # Run only clang-format on C++ files
 uvx pre-commit run clang-format --all-files
 ```
@@ -286,8 +278,7 @@ integration (e.g., VS Code format-on-save), install the version specified in `.p
 sudo apt-get install clang-format-23
 ```
 
-For other platforms, consult the LLVM documentation for installation instructions. We recommend using pre-commit
-for formatting, which handles version management automatically across all platforms.
+For other platforms, consult the LLVM documentation for installation instructions.
 
 **Running clang-format directly:**
 
@@ -363,16 +354,8 @@ check if your changes have modified these files. If so, please commit the modifi
 
 ## Pull Requests
 
-* Use the pull request template provided by the repository. Fill out all
-  applicable sections and delete the ones that do not apply.
-* Ensure your pull request has a descriptive title that clearly states the purpose of the changes.
-* Include a brief description covering:
-
-  * Summary of changes.
-  * Areas affected by the changes.
-  * The problem being solved.
-  * Any limitations or non-handled areas in the changes.
-  * Any existing GitHub issues being addressed by the changes (use "closes #1234" syntax).
+Fill out the [pull request template](https://github.com/NVIDIA/warp/blob/main/.github/PULL_REQUEST_TEMPLATE.md)
+when you open a pull request.
 
 ### Design Documents
 
@@ -383,6 +366,16 @@ template.
 
 Reviewers may request a design document during the review process for changes that
 would benefit from one.
+
+### What to Expect from a Review
+
+We may start reviewing a pull request and still decide not to merge it. Review
+sometimes shows that a change needs more work than we have time to support, or
+that its tradeoffs need broader testing across applications and GPU
+architectures. We may also choose to implement a different approach ourselves.
+
+If we decide to stop, we'll say so on the pull request. If we build on your
+work, we'll credit you in the commit message.
 
 ## Testing Warp
 

@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         Thanks for taking the time to fill out this bug report!
+
+        If you'd like to work on a fix, say so here and wait for a maintainer to agree before you start. See the [contribution guide](https://github.com/NVIDIA/warp/blob/main/CONTRIBUTING.md).
   - type: textarea
     id: bug-description
     attributes:
