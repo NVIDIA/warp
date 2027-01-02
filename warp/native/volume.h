@@ -898,9 +898,17 @@ adj_volume_index_to_world(uint64_t id, vec3 uvw, uint64_t& adj_id, vec3& adj_uvw
 {
     const pnanovdb_buf_t buf = volume::id_to_buffer(id);
     const pnanovdb_grid_handle_t grid = { 0u };
-    const pnanovdb_vec3_t pos { adj_ret[0], adj_ret[1], adj_ret[2] };
-    const pnanovdb_vec3_t xyz = pnanovdb_grid_index_to_world_dirf(buf, grid, PNANOVDB_REF(pos));
-    adj_uvw = add(adj_uvw, vec3 { xyz.x, xyz.y, xyz.z });
+    const pnanovdb_map_handle_t map = pnanovdb_grid_get_map(buf, grid);
+    const float sx = adj_ret[0], sy = adj_ret[1], sz = adj_ret[2];
+    adj_uvw = add(
+        adj_uvw,
+        vec3 { sx * pnanovdb_map_get_matf(buf, map, 0) + sy * pnanovdb_map_get_matf(buf, map, 3)
+                   + sz * pnanovdb_map_get_matf(buf, map, 6),
+               sx * pnanovdb_map_get_matf(buf, map, 1) + sy * pnanovdb_map_get_matf(buf, map, 4)
+                   + sz * pnanovdb_map_get_matf(buf, map, 7),
+               sx * pnanovdb_map_get_matf(buf, map, 2) + sy * pnanovdb_map_get_matf(buf, map, 5)
+                   + sz * pnanovdb_map_get_matf(buf, map, 8) }
+    );
 }
 
 CUDA_CALLABLE inline void
@@ -908,9 +916,17 @@ adj_volume_world_to_index(uint64_t id, vec3 xyz, uint64_t& adj_id, vec3& adj_xyz
 {
     const pnanovdb_buf_t buf = volume::id_to_buffer(id);
     const pnanovdb_grid_handle_t grid = { 0u };
-    const pnanovdb_vec3_t pos { adj_ret[0], adj_ret[1], adj_ret[2] };
-    const pnanovdb_vec3_t uvw = pnanovdb_grid_world_to_index_dirf(buf, grid, PNANOVDB_REF(pos));
-    adj_xyz = add(adj_xyz, vec3 { uvw.x, uvw.y, uvw.z });
+    const pnanovdb_map_handle_t map = pnanovdb_grid_get_map(buf, grid);
+    const float sx = adj_ret[0], sy = adj_ret[1], sz = adj_ret[2];
+    adj_xyz = add(
+        adj_xyz,
+        vec3 { sx * pnanovdb_map_get_invmatf(buf, map, 0) + sy * pnanovdb_map_get_invmatf(buf, map, 3)
+                   + sz * pnanovdb_map_get_invmatf(buf, map, 6),
+               sx * pnanovdb_map_get_invmatf(buf, map, 1) + sy * pnanovdb_map_get_invmatf(buf, map, 4)
+                   + sz * pnanovdb_map_get_invmatf(buf, map, 7),
+               sx * pnanovdb_map_get_invmatf(buf, map, 2) + sy * pnanovdb_map_get_invmatf(buf, map, 5)
+                   + sz * pnanovdb_map_get_invmatf(buf, map, 8) }
+    );
 }
 
 // Transform direction from index space to world space

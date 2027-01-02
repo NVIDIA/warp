@@ -292,31 +292,15 @@ def test_volume_sample_i(volume: wp.uint64, points: wp.array[wp.vec3]):
 
 # Index/world transformation tests
 @wp.kernel
-def test_volume_index_to_world(
-    volume: wp.uint64,
-    points: wp.array[wp.vec3],
-    values: wp.array[wp.float32],
-    grad_values: wp.array[wp.vec3],
-):
-    tid = wp.tid()
-    p = points[tid]
-    ones = wp.vec3(1.0, 1.0, 1.0)
-    values[tid] = wp.dot(wp.volume_index_to_world(volume, p), ones)
-    grad_values[tid] = wp.volume_index_to_world_dir(volume, ones)
+def test_volume_transforms(volume: wp.uint64, points: wp.array[Any], values: wp.array[Any]):
+    values[0] = wp.volume_index_to_world(volume, points[0])
+    values[1] = wp.volume_index_to_world_dir(volume, points[1])
+    values[2] = wp.volume_world_to_index(volume, points[2])
+    values[3] = wp.volume_world_to_index_dir(volume, points[3])
 
 
-@wp.kernel
-def test_volume_world_to_index(
-    volume: wp.uint64,
-    points: wp.array[wp.vec3],
-    values: wp.array[wp.float32],
-    grad_values: wp.array[wp.vec3],
-):
-    tid = wp.tid()
-    p = points[tid]
-    ones = wp.vec3(1.0, 1.0, 1.0)
-    values[tid] = wp.dot(wp.volume_world_to_index(volume, p), ones)
-    grad_values[tid] = wp.volume_world_to_index_dir(volume, ones)
+for dtype in (wp.vec3f, wp.vec3d):
+    wp.overload(test_volume_transforms, {"points": wp.array[dtype], "values": wp.array[dtype]})
 
 
 # Volume write tests
@@ -617,29 +601,37 @@ def test_volume_sample_linear_v_gradient(test, device):
 
 
 def test_volume_transform_gradient(test, device):
-    values = wp.zeros(1, dtype=wp.float32, device=device, requires_grad=True)
-    grad_values = wp.zeros(1, dtype=wp.vec3, device=device)
-    rng = np.random.default_rng(101215)
-    test_points = rng.uniform(-10.0, 10.0, size=(10, 3))
-    for test_case in test_points:
-        points = wp.array(test_case, dtype=wp.vec3, device=device, requires_grad=True)
-        tape = wp.Tape()
-        with tape:
-            wp.launch(
-                test_volume_index_to_world,
-                dim=1,
-                inputs=[_get_volume("torus", device).id, points, values, grad_values],
-                device=device,
-            )
-        tape.backward(values)
+    # Neither transform is symmetric, so using the matrix in place of its transpose gives a different gradient.
+    # The torus grid is rotated by 90 degrees about the x-axis.
+    general_volume = wp.Volume.allocate_by_tiles(
+        wp.array([[0, 0, 0]], dtype=wp.int32, device=device),
+        transform=[[0.1, 0.02, -0.05], [0.04, 0.2, 0.03], [0.01, -0.06, 0.4]],
+        translation=(1.0, 2.0, 3.0),
+        bg_value=0.0,
+        device=device,
+    )
+    adj_values = np.array([1.0, -2.0, 0.5])
 
-        grad_computed = tape.gradients[points].numpy()
-        grad_expected = grad_values.numpy()
-        np.testing.assert_allclose(grad_computed, grad_expected, rtol=1e-4)
+    for name, volume in (("torus", _get_volume("torus", device)), ("general", general_volume)):
+        transform = np.array(volume.get_grid_info().transform_matrix, dtype=np.float64).reshape(3, 3)
+        index_to_world_grad = transform.T @ adj_values
+        world_to_index_grad = np.linalg.inv(transform).T @ adj_values
+        grad_expected = [index_to_world_grad, index_to_world_grad, world_to_index_grad, world_to_index_grad]
 
-        grad_computed = tape.gradients[points].numpy()
-        grad_expected = grad_values.numpy()
-        np.testing.assert_allclose(grad_computed, grad_expected, rtol=1e-4)
+        for dtype in (wp.vec3f, wp.vec3d):
+            with test.subTest(volume=name, dtype=dtype.__name__):
+                points = wp.ones(4, dtype=dtype, device=device, requires_grad=True)
+                values = wp.zeros(4, dtype=dtype, device=device, requires_grad=True)
+                with wp.Tape() as tape:
+                    wp.launch(
+                        test_volume_transforms,
+                        dim=1,
+                        inputs=[wp.uint64(volume.id), points],
+                        outputs=[values],
+                        device=device,
+                    )
+                tape.backward(grads={values: wp.full(4, dtype(*adj_values), dtype=dtype, device=device)})
+                np.testing.assert_allclose(points.grad.numpy(), grad_expected, rtol=1e-5, atol=1e-6)
 
 
 def test_volume_store(test, device):
