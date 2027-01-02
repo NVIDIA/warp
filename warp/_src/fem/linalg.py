@@ -528,6 +528,12 @@ def symmetric_eigenvalues_qr(A: Any, tol: Any):
     return ev, P
 
 
+def _same_array_view(a: wp.array, b: wp.array) -> bool:
+    return a is b or (
+        a.device == b.device and a.dtype == b.dtype and a.ptr == b.ptr and a.shape == b.shape and a.strides == b.strides
+    )
+
+
 def array_axpy(x: wp.array, y: wp.array, alpha: float = 1.0, beta: float = 1.0):
     """Compute ``y = alpha*x + beta*y``."""
     from warp._src.context import runtime  # noqa: PLC0415
@@ -550,15 +556,59 @@ def array_axpy(x: wp.array, y: wp.array, alpha: float = 1.0, beta: float = 1.0):
     runtime.tape = tape
 
     if tape is not None and (x.requires_grad or y.requires_grad):
+        arrays = [a for a in (x, y) if isinstance(a, wp.array) and a.grad is not None]
 
         def backward_axpy():
-            # adj_x += adj_y * alpha
-            # adj_y = adj_y * beta
-            array_axpy(x=y.grad, y=x.grad, alpha=alpha, beta=1.0)
-            if beta != 1.0:
-                array_axpy(x=y.grad, y=y.grad, alpha=0.0, beta=beta)
+            (active_tape, runtime.tape) = (runtime.tape, None)
+            try:
+                for arr in (x, y):
+                    if arr.grad is not None:
+                        tape.gradients[arr] = arr.grad
 
-        tape.record_func(backward_axpy, arrays=[x, y])
+                x_grad = x.grad
+                y_grad = y.grad
+
+                if x_grad is not None and y_grad is not None and _same_array_view(x_grad, y_grad):
+                    # y = (alpha + beta) * x -> adj_x = (alpha + beta) * adj_y
+                    x_dtype = type_scalar_type(x_grad.dtype)
+                    scale = x_dtype(alpha) + x_dtype(beta)
+                    if scale == x_dtype(0.0):
+                        x_grad.zero_()
+                    else:
+                        wp.launch(
+                            kernel=_array_axpy_kernel,
+                            dim=x_grad.shape,
+                            device=x_grad.device,
+                            inputs=[x_grad, x_grad, x_dtype(0.0), scale],
+                        )
+                    return
+
+                # adj_x += adj_y * alpha
+                if x_grad is not None and y_grad is not None and alpha != dtype(0.0):
+                    x_dtype = type_scalar_type(x_grad.dtype)
+                    wp.launch(
+                        kernel=_array_axpy_kernel,
+                        dim=x_grad.shape,
+                        device=x_grad.device,
+                        inputs=[y_grad, x_grad, x_dtype(alpha), x_dtype(1.0)],
+                    )
+
+                # adj_y = adj_y * beta
+                if y_grad is not None and beta != dtype(1.0):
+                    if beta == dtype(0.0):
+                        y_grad.zero_()
+                    else:
+                        y_dtype = type_scalar_type(y_grad.dtype)
+                        wp.launch(
+                            kernel=_array_axpy_kernel,
+                            dim=y_grad.shape,
+                            device=y_grad.device,
+                            inputs=[y_grad, y_grad, y_dtype(0.0), y_dtype(beta)],
+                        )
+            finally:
+                runtime.tape = active_tape
+
+        tape.record_func(backward_axpy, arrays=arrays)
 
 
 @wp.kernel(enable_backward=False)
