@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
 import threading
 import unittest
 import unittest.mock
@@ -386,6 +391,86 @@ class TestJetSpace(unittest.TestCase):
         wp.JetSpace(29, dtype=wp.float16)
         wp.JetSpace2(29, dtype=wp.float16)
         self.assertEqual(module_hash(), before)
+
+    def test_jet_module_hash_independent_of_space_creation_order(self):
+        """Keep kernel module hashes identical across processes regardless of earlier jet spaces."""
+        script = textwrap.dedent(
+            """\
+            import sys
+            import warp as wp
+
+            if sys.argv[1] == "1":
+                _ = wp.JetSpace(wp.vec2)
+                _ = wp.JetSpace2(wp.vec3)
+                _ = wp.JetSpace((wp.float64, wp.float64))
+
+            j2 = wp.JetSpace2(wp.vec2d)
+            j1_dir = wp.JetSpace((wp.vec3, wp.vec3), width=1)
+
+            @wp.kernel(enable_backward=False)
+            def probe_seed(out: wp.array[wp.float64]):
+                u = j2.seed(wp.vec2d())
+                out[0] = u[0].grad[0]
+
+            @wp.kernel(enable_backward=False)
+            def probe_directional(x0: wp.vec3, x1: wp.vec3, d0: wp.vec3, d1: wp.vec3, out: wp.array[float]):
+                a, b = j1_dir.directional(x0, x1, d0, d1)
+                out[0] = a.grad[0, 0] + b.grad[0, 0]
+
+            print(wp.get_module(__name__).get_module_hash().hex())
+            """
+        )
+
+        warp_root = os.path.dirname(os.path.dirname(os.path.abspath(wp.__file__)))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            script_path = os.path.join(temp_dir, "probe.py")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write(script)
+
+            outputs = []
+            for extra_spaces, hash_seed in (("0", "0"), ("1", "0"), ("0", "42"), ("1", "42")):
+                env = dict(os.environ)
+                env["PYTHONHASHSEED"] = hash_seed
+                env["PYTHONPATH"] = os.pathsep.join(filter(None, (warp_root, env.get("PYTHONPATH"))))
+                result = subprocess.run(
+                    [sys.executable, script_path, extra_spaces],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=env,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                outputs.append(result.stdout.strip().splitlines()[-1])
+
+        self.assertEqual(len(set(outputs)), 1, f"Expected identical module hashes across runs, got {outputs}")
+
+    def test_jet_helper_names_distinguish_layouts(self):
+        """Ensure distinct slot orders, widths, orders, and dtypes produce distinct helper keys."""
+        vec3_scalar = wp.JetSpace((wp.vec3, wp.float32))
+        scalar_vec3 = wp.JetSpace((wp.float32, wp.vec3))
+        four_scalars = wp.JetSpace(4)
+        vec3_scalar_dir = wp.JetSpace((wp.vec3, wp.float32), width=1)
+        vec3_scalar_f64 = wp.JetSpace((wp.vec3d, wp.float64))
+        vec3_scalar_2nd = wp.JetSpace2((wp.vec3, wp.float32))
+
+        seed_keys = {
+            vec3_scalar.seed.key,
+            scalar_vec3.seed.key,
+            four_scalars.seed.key,
+            vec3_scalar_f64.seed.key,
+            vec3_scalar_2nd.seed.key,
+        }
+        self.assertEqual(len(seed_keys), 5)
+
+        directional_keys = {
+            vec3_scalar.directional.key,
+            scalar_vec3.directional.key,
+            four_scalars.directional.key,
+            vec3_scalar_dir.directional.key,
+            vec3_scalar_f64.directional.key,
+        }
+        self.assertEqual(len(directional_keys), 5)
 
     def test_concurrent_space_creation_registers_once(self):
         """Create one jet space from two overlapping threads and register its overloads once."""
