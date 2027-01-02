@@ -1,0 +1,37 @@
+﻿warp.geometry.MeshSamplerPoissonDisk
+====================================
+
+.. currentmodule:: warp.geometry
+
+.. autoclass:: MeshSamplerPoissonDisk
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+   
+      ~MeshSamplerPoissonDisk.sample_count_sync
+      ~MeshSamplerPoissonDisk.total_area_sync
+      ~MeshSamplerPoissonDisk.update
+      ~MeshSamplerPoissonDisk.validate_sync
+   
+   
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+   
+      ~MeshSamplerPoissonDisk.device
+      ~MeshSamplerPoissonDisk.faces
+      ~MeshSamplerPoissonDisk.indices
+      ~MeshSamplerPoissonDisk.metric
+      ~MeshSamplerPoissonDisk.num_candidates
+      ~MeshSamplerPoissonDisk.points
+      ~MeshSamplerPoissonDisk.radius
+      ~MeshSamplerPoissonDisk.sample_count
+      ~MeshSamplerPoissonDisk.total_area
+      ~MeshSamplerPoissonDisk.uv
+      ~MeshSamplerPoissonDisk.vertices
+   
+   

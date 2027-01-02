@@ -1,0 +1,6 @@
+﻿warp.geometry.MeshSamplerUniformArg
+===================================
+
+.. currentmodule:: warp.geometry
+
+.. autodata:: MeshSamplerUniformArg

@@ -1,0 +1,41 @@
+﻿warp.geometry.draw\_sample
+==========================
+
+.. currentmodule:: warp.geometry
+
+.. function:: draw_sample(state: uint32, sampler: MeshSamplerUniformArg) -> MeshSample
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: unknown
+      :differentiable: false
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/sampling.py#L148-L197
+
+   Draw one point uniformly over the surface of a mesh.
+   
+   A triangle is chosen with probability proportional to its area via a binary
+   search of the cumulative distribution in ``sampler``, then a point is drawn
+   uniformly within that triangle. Callable from within a :func:`warp.kernel`.
+   
+   The caller's ``state`` is left unchanged, so calling this function again with
+   the same ``state`` returns the same sample. To draw several independent
+   samples, offset ``state`` by one per draw, for example ``state + wp.uint32(i)``
+   for the ``i``-th draw. Offset it the same way before a random built-in such as
+   :func:`warp.randf` draws from it; otherwise the built-in returns the random
+   number that selected the triangle.
+   
+   Both random numbers that select the triangle are derived from the 32-bit
+   ``state``, so a triangle holding a fraction ``p`` of the total area is
+   selected by about ``p * 2**32`` of the possible states. The relative error
+   of that count is typically below ``2**-28 / p``, which is
+   ``num_triangles * 2**-28`` for equal-area triangles: about 0.4% for a
+   million triangles. Triangles holding less than about ``2**-28`` of the
+   total area may never be selected.
+   
+   :param state: Random number generator state, for example from
+                 :func:`warp.rand_init`.
+   :param sampler: Sampler data, :attr:`MeshSamplerUniform.arg` passed as a kernel
+                   argument.
+   
+   :returns: The sampled :class:`MeshSample` (a triangle index and barycentrics).
+   

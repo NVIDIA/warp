@@ -1,0 +1,6 @@
+﻿warp.geometry.mesh\_sample\_uniform
+===================================
+
+.. currentmodule:: warp.geometry
+
+.. autofunction:: mesh_sample_uniform

@@ -1,0 +1,6 @@
+﻿warp.geometry.mesh\_sample\_poisson\_disk
+=========================================
+
+.. currentmodule:: warp.geometry
+
+.. autofunction:: mesh_sample_poisson_disk

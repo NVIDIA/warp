@@ -1,0 +1,33 @@
+﻿warp.geometry.MeshSamplerUniform
+================================
+
+.. currentmodule:: warp.geometry
+
+.. autoclass:: MeshSamplerUniform
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+   
+      ~MeshSamplerUniform.sample
+      ~MeshSamplerUniform.total_area_sync
+      ~MeshSamplerUniform.update
+      ~MeshSamplerUniform.validate_sync
+   
+   
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+   
+      ~MeshSamplerUniform.arg
+      ~MeshSamplerUniform.cdf
+      ~MeshSamplerUniform.device
+      ~MeshSamplerUniform.indices
+      ~MeshSamplerUniform.num_triangles
+      ~MeshSamplerUniform.total_area
+      ~MeshSamplerUniform.vertices
+   
+   

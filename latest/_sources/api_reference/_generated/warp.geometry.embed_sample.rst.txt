@@ -1,0 +1,34 @@
+﻿warp.geometry.embed\_sample
+===========================
+
+.. currentmodule:: warp.geometry
+
+.. function:: embed_sample(vertices: Array[vec3f], indices: Array[int32], sample: MeshSample) -> vec3f
+
+   .. wp-function-tags::
+      :kernel: true
+      :python: unknown
+      :differentiable: true
+      :source: https://github.com/NVIDIA/warp/blob/main/warp/_src/geometry/sampling.py#L68-L99
+
+   Return the 3D position of a sample on a triangle mesh.
+   
+   A sample is an intrinsic location on the surface, a face plus barycentric
+   coordinates. This maps it to where that point lies in space for the given
+   vertex positions, so samples drawn once can follow a mesh whose vertices
+   move. The barycentric convention matches :func:`warp.mesh_eval_position`, so
+   a sample's ``face`` and ``uv`` can also be passed to the mesh builtins of a
+   :class:`warp.Mesh` built from the same vertices and indices.
+   
+   Gradients propagate to ``vertices`` and to the barycentric coordinates of
+   ``sample``.
+   
+   :param vertices: Vertex positions of the mesh.
+   :param indices: Triangle vertex indices of the mesh with shape
+                   ``(num_triangles, 3)``, such as :attr:`MeshSamplerUniform.indices`
+                   or :attr:`MeshSamplerPoissonDisk.indices`.
+   :param sample: Sample to evaluate, holding a face index and barycentric coordinates.
+   
+   :returns: The position of ``sample`` on the surface for the vertex positions in
+             ``vertices``.
+   

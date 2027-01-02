@@ -1,0 +1,6 @@
+﻿warp.geometry.MeshSample
+========================
+
+.. currentmodule:: warp.geometry
+
+.. autodata:: MeshSample
