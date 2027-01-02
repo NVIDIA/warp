@@ -3128,7 +3128,7 @@ def bsr_transposed(A: BsrMatrixOrExpression) -> BsrMatrix:
     """Return a copy of the transposed matrix ``A``."""
 
     if A.block_shape == (1, 1):
-        block_type = A.values.dtype
+        block_type = A.dtype
     else:
         block_type = wp.types.matrix(shape=A.block_shape[::-1], dtype=A.scalar_type)
 
