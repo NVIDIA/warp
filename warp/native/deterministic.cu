@@ -1,13 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Deterministic mode post-kernel sort-reduce.
+// Deterministic mode post-kernel sort-reduce, counter scan, and superaccumulator
+// finalization.
 //
 // After a kernel scatters (key, value) records into a temporary buffer, this
 // module sorts them by key (CUB radix sort) and then applies a deterministic
 // segmented reduction: records with the same destination index are accumulated
 // left-to-right in thread-id order, and the result is applied to the target
-// array.
+// array. Consumed-return counter atomics are sorted and prefix-scanned before
+// replay. In EXACT_ACCUM mode, supported floating-point additions accumulate
+// directly into multi-limb integer superaccumulators that are carry-propagated
+// and single-rounded here.
 
 #include "warp.h"
 
@@ -50,6 +54,7 @@ enum DeterminismLevel {
     DETERMINISTIC_NOT_GUARANTEED = 0,
     DETERMINISTIC_RUN_TO_RUN = 1,
     DETERMINISTIC_GPU_TO_GPU = 2,
+    DETERMINISTIC_EXACT_ACCUM = 3,
 };
 
 constexpr int DETERMINISTIC_BLOCK_SIZE = 256;
@@ -774,6 +779,9 @@ size_t deterministic_workspace_size(int count, int op, int components, int deter
     // RUN_TO_RUN float add uses binned accumulators so CUB's parallel reduce
     // tree cannot perturb the final bits. Keep the scalar path lean; composite
     // values need a record-index sort so each component can be projected later.
+    // EXACT_ACCUM targets that fall back to scatter-sort-reduce (such as
+    // float64 or min/max) fall through to the GPU_TO_GPU segmented path so
+    // mixed kernels preserve cross-architecture determinism.
     if (determinism_level == DETERMINISTIC_RUN_TO_RUN) {
         if constexpr (std::is_same<T, float>::value) {
             if (op == REDUCE_OP_ADD) {
@@ -1286,6 +1294,430 @@ void deterministic_counter_validate_replay_device(
     check_kernel_launch();
 }
 
+// ---------------------------------------------------------------------------
+// Scale-free multi-limb int64 superaccumulator finalization
+// ---------------------------------------------------------------------------
+
+// Keep synchronized with deterministic.h.
+constexpr uint32_t ACCUM_FLAG_POS_INF = 1u;
+constexpr uint32_t ACCUM_FLAG_NEG_INF = 2u;
+constexpr uint32_t ACCUM_FLAG_NAN = 4u;
+constexpr uint32_t ACCUM_FLAG_OVERFLOW = 8u;
+constexpr uint32_t ACCUM_FLAG_LIMB_BASE = 4u;
+constexpr int32_t ACCUM_LIMBS_F32 = 9;
+constexpr int32_t ACCUM_LIMBS_F16 = 2;
+
+// Sentinel limb index for zero initial values; -2 avoids matching k == init_k
+// or k == init_k + 1 when k == 0.
+constexpr int32_t ACCUM_NO_INIT_LIMB = -2;
+
+// Portable arithmetic right shift by 32 bits (signed right shift is
+// implementation-defined in C++17).
+__device__ __forceinline__ int64_t arithmetic_rshift32(int64_t v)
+{
+    const uint64_t uv = static_cast<uint64_t>(v);
+    return (v < 0) ? static_cast<int64_t>((uv >> 32) | 0xFFFFFFFF00000000ULL) : static_cast<int64_t>(uv >> 32);
+}
+
+__device__ __forceinline__ void accum_unpack_f32_bits(uint32_t u, int32_t& out_k, uint64_t& out_slo, uint64_t& out_shi)
+{
+    if ((u & 0x7FFFFFFFu) == 0u) {
+        out_k = ACCUM_NO_INIT_LIMB;
+        out_slo = 0ULL;
+        out_shi = 0ULL;
+        return;
+    }
+    const uint32_t sign = u >> 31;
+    const uint32_t exp_raw = (u >> 23) & 0xFFu;
+    uint32_t mant;
+    int32_t bit_pos;
+    if (exp_raw == 0u) {
+        mant = u & 0x007FFFFFu;
+        bit_pos = 0;
+    } else {
+        mant = 0x00800000u | (u & 0x007FFFFFu);
+        bit_pos = static_cast<int32_t>(exp_raw) - 1;
+    }
+    out_k = bit_pos >> 5;
+    const int32_t sh = bit_pos & 31;
+    const uint64_t m64 = static_cast<uint64_t>(mant) << sh;
+    const uint64_t lo = m64 & 0xFFFFFFFFULL;
+    const uint64_t hi = m64 >> 32;
+    out_slo = (lo != 0ULL) ? (sign ? (0ULL - lo) : lo) : 0ULL;
+    out_shi = (hi != 0ULL) ? (sign ? (0ULL - hi) : hi) : 0ULL;
+}
+
+__device__ __forceinline__ void accum_unpack_f16_bits(uint16_t u, uint64_t& out_slo, uint64_t& out_shi)
+{
+    if ((u & 0x7FFFu) == 0u) {
+        out_slo = 0ULL;
+        out_shi = 0ULL;
+        return;
+    }
+    const uint32_t sign = static_cast<uint32_t>(u) >> 15;
+    const uint32_t exp_raw = (static_cast<uint32_t>(u) >> 10) & 0x1Fu;
+    uint32_t mant;
+    int32_t bit_pos;
+    if (exp_raw == 0u) {
+        mant = static_cast<uint32_t>(u) & 0x03FFu;
+        bit_pos = 0;
+    } else {
+        mant = 0x0400u | (static_cast<uint32_t>(u) & 0x03FFu);
+        bit_pos = static_cast<int32_t>(exp_raw) - 1;
+    }
+    const uint64_t m64 = static_cast<uint64_t>(mant) << bit_pos;
+    const uint64_t lo = m64 & 0xFFFFFFFFULL;
+    const uint64_t hi = m64 >> 32;
+    out_slo = (lo != 0ULL) ? (sign ? (0ULL - lo) : lo) : 0ULL;
+    out_shi = (hi != 0ULL) ? (sign ? (0ULL - hi) : hi) : 0ULL;
+}
+
+// Carry-propagate SoA superaccumulator limbs with an optional initial-value
+// contribution and round once to IEEE 754 ties-to-even. Touched limbs are
+// cleared in place so the buffer remains zeroed between launches.
+template <int NUM_LIMBS, int MANT_BITS, int EXP_BITS, int BASE_BIT_OFFSET>
+__device__ __forceinline__ uint32_t accum_stream_and_round(
+    uint64_t* __restrict__ limbs,
+    size_t stride,
+    size_t idx,
+    uint32_t fl,
+    int32_t init_k,
+    uint64_t init_slo,
+    uint64_t init_shi
+)
+{
+    constexpr int N1 = NUM_LIMBS + 1;
+    constexpr int MAX_EXP_RAW = (1 << EXP_BITS) - 1;
+    constexpr int P_MIN_NORMAL = BASE_BIT_OFFSET + MANT_BITS;
+
+    uint32_t mag[N1];
+    int64_t carry = 0;
+#pragma unroll
+    for (int k = 0; k < NUM_LIMBS; ++k) {
+        uint64_t lk = 0ULL;
+        if ((fl & (1u << (ACCUM_FLAG_LIMB_BASE + k))) != 0u) {
+            uint64_t* lp = limbs + static_cast<size_t>(k) * stride + idx;
+            lk = *lp;
+            *lp = 0ULL;
+        }
+        if (k == init_k) {
+            lk += init_slo;
+        } else if (k == init_k + 1) {
+            lk += init_shi;
+        }
+        const uint64_t uv = lk + static_cast<uint64_t>(carry);
+        const int64_t v = static_cast<int64_t>(uv);
+        mag[k] = static_cast<uint32_t>(uv & 0xFFFFFFFFULL);
+        carry = arithmetic_rshift32(v);
+    }
+    const bool neg = carry < 0;
+    mag[NUM_LIMBS] = static_cast<uint32_t>(static_cast<uint64_t>(carry) & 0xFFFFFFFFULL);
+
+    if (neg) {
+        uint64_t c = 1ULL;
+#pragma unroll
+        for (int k = 0; k < N1; ++k) {
+            const uint64_t sum = static_cast<uint64_t>(~mag[k]) + c;
+            mag[k] = static_cast<uint32_t>(sum & 0xFFFFFFFFULL);
+            c = sum >> 32;
+        }
+    }
+
+    int top = -1;
+    uint32_t top_val = 0u;
+#pragma unroll
+    for (int i = 0; i < N1; ++i) {
+        if (mag[i] != 0u) {
+            top = i;
+            top_val = mag[i];
+        }
+    }
+    if (top < 0) {
+        return 0u;
+    }
+
+    const int msb = 31 - __clz(static_cast<int>(top_val));
+    const int P = top * 32 + msb;
+    const uint32_t sign_bits = neg ? (1u << (EXP_BITS + MANT_BITS)) : 0u;
+
+    int exp_raw;
+    int shift;
+    if (P < P_MIN_NORMAL) {
+        exp_raw = 0;
+        shift = BASE_BIT_OFFSET;
+    } else {
+        exp_raw = (P - P_MIN_NORMAL) + 1;
+        if (exp_raw >= MAX_EXP_RAW) {
+            return sign_bits | (static_cast<uint32_t>(MAX_EXP_RAW) << MANT_BITS);
+        }
+        shift = P - MANT_BITS;
+    }
+
+    const int w = shift >> 5;
+    const int b = shift & 31;
+    uint32_t m_w = 0u;
+    uint32_t m_w1 = 0u;
+#pragma unroll
+    for (int i = 0; i < N1; ++i) {
+        if (i == w) {
+            m_w = mag[i];
+        }
+        if (i == w + 1) {
+            m_w1 = mag[i];
+        }
+    }
+    uint32_t q = m_w >> b;
+    if (b != 0) {
+        q |= m_w1 << (32 - b);
+    }
+
+    bool guard = false;
+    bool sticky = false;
+    if (shift > 0) {
+        const int g_pos = shift - 1;
+        const int gw = g_pos >> 5;
+        const int gb = g_pos & 31;
+        const uint32_t low_mask = (gb > 0) ? ((1u << gb) - 1u) : 0u;
+#pragma unroll
+        for (int i = 0; i < N1; ++i) {
+            if (i < gw) {
+                if (mag[i] != 0u) {
+                    sticky = true;
+                }
+            } else if (i == gw) {
+                guard = ((mag[i] >> gb) & 1u) != 0u;
+                if ((mag[i] & low_mask) != 0u) {
+                    sticky = true;
+                }
+            }
+        }
+    }
+
+    if (guard && (sticky || ((q & 1u) != 0u))) {
+        q += 1u;
+        if (exp_raw == 0) {
+            if (q == (1u << MANT_BITS)) {
+                exp_raw = 1;
+                q = 0u;
+            }
+        } else if (q == (1u << (MANT_BITS + 1))) {
+            q >>= 1;
+            exp_raw += 1;
+            if (exp_raw >= MAX_EXP_RAW) {
+                return sign_bits | (static_cast<uint32_t>(MAX_EXP_RAW) << MANT_BITS);
+            }
+        }
+    }
+
+    const uint32_t frac_bits = q & ((1u << MANT_BITS) - 1u);
+    return sign_bits | (static_cast<uint32_t>(exp_raw) << MANT_BITS) | frac_bits;
+}
+
+template <int NUM_LIMBS>
+__device__ __forceinline__ void
+accum_clear_dirty_limbs(uint64_t* __restrict__ limbs, size_t stride, size_t idx, uint32_t fl)
+{
+#pragma unroll
+    for (int k = 0; k < NUM_LIMBS; ++k) {
+        if ((fl & (1u << (ACCUM_FLAG_LIMB_BASE + k))) != 0u) {
+            limbs[static_cast<size_t>(k) * stride + idx] = 0ULL;
+        }
+    }
+}
+
+template <typename T> struct AccumFormatTraits;
+
+template <> struct AccumFormatTraits<float> {
+    static constexpr int NUM_LIMBS = ACCUM_LIMBS_F32;
+    static constexpr int MANT_BITS = 23;
+    static constexpr int EXP_BITS = 8;
+    static constexpr int BIT_SHIFT = 0;
+    static constexpr int SIGN_SHIFT = EXP_BITS + MANT_BITS;
+    static constexpr uint32_t EXP_MASK = 0x7F800000u;
+    static constexpr uint32_t MANT_MASK = 0x007FFFFFu;
+    static constexpr uint32_t QNAN_BITS = 0x7FC00000u;
+    static constexpr uint32_t POS_INF_BITS = 0x7F800000u;
+    static constexpr uint32_t NEG_INF_BITS = 0xFF800000u;
+
+    static __device__ __forceinline__ uint32_t to_bits(float v) { return __float_as_uint(v); }
+
+    static __device__ __forceinline__ float from_bits(uint32_t bits) { return __uint_as_float(bits); }
+
+    static __device__ __forceinline__ void
+    unpack_init(uint32_t bits, int32_t& init_k, uint64_t& init_slo, uint64_t& init_shi)
+    {
+        accum_unpack_f32_bits(bits, init_k, init_slo, init_shi);
+    }
+};
+
+template <> struct AccumFormatTraits<wp::half> {
+    static constexpr int NUM_LIMBS = ACCUM_LIMBS_F16;
+    static constexpr int MANT_BITS = 10;
+    static constexpr int EXP_BITS = 5;
+    static constexpr int BIT_SHIFT = 0;
+    static constexpr int SIGN_SHIFT = EXP_BITS + MANT_BITS;
+    static constexpr uint32_t EXP_MASK = 0x7C00u;
+    static constexpr uint32_t MANT_MASK = 0x03FFu;
+    static constexpr uint32_t QNAN_BITS = 0x7E00u;
+    static constexpr uint32_t POS_INF_BITS = 0x7C00u;
+    static constexpr uint32_t NEG_INF_BITS = 0xFC00u;
+
+    static __device__ __forceinline__ uint32_t to_bits(wp::half v) { return static_cast<uint32_t>(v.u); }
+
+    static __device__ __forceinline__ wp::half from_bits(uint32_t bits)
+    {
+        wp::half out;
+        out.u = static_cast<unsigned short>(bits);
+        return out;
+    }
+
+    static __device__ __forceinline__ void
+    unpack_init(uint32_t bits, int32_t& init_k, uint64_t& init_slo, uint64_t& init_shi)
+    {
+        init_k = 0;
+        accum_unpack_f16_bits(static_cast<uint16_t>(bits), init_slo, init_shi);
+    }
+};
+
+#ifndef WP_NO_BFLOAT16
+template <> struct AccumFormatTraits<wp::bfloat16> {
+    static constexpr int NUM_LIMBS = ACCUM_LIMBS_F32;
+    static constexpr int MANT_BITS = 7;
+    static constexpr int EXP_BITS = 8;
+    static constexpr int BIT_SHIFT = 16;
+    static constexpr int SIGN_SHIFT = EXP_BITS + MANT_BITS;
+    static constexpr uint32_t EXP_MASK = 0x7F80u;
+    static constexpr uint32_t MANT_MASK = 0x007Fu;
+    static constexpr uint32_t QNAN_BITS = 0x7FC0u;
+    static constexpr uint32_t POS_INF_BITS = 0x7F80u;
+    static constexpr uint32_t NEG_INF_BITS = 0xFF80u;
+
+    static __device__ __forceinline__ uint32_t to_bits(wp::bfloat16 v) { return static_cast<uint32_t>(v.u); }
+
+    static __device__ __forceinline__ wp::bfloat16 from_bits(uint32_t bits)
+    {
+        wp::bfloat16 out;
+        out.u = static_cast<unsigned short>(bits);
+        return out;
+    }
+
+    static __device__ __forceinline__ void
+    unpack_init(uint32_t bits, int32_t& init_k, uint64_t& init_slo, uint64_t& init_shi)
+    {
+        accum_unpack_f32_bits(bits << BIT_SHIFT, init_k, init_slo, init_shi);
+    }
+};
+#endif  // WP_NO_BFLOAT16
+
+template <typename T>
+__global__ void deterministic_accum_finalize_kernel(
+    uint64_t* __restrict__ limbs, uint32_t* __restrict__ flags, int num_scalars, T* __restrict__ dest_array
+)
+{
+    using Traits = AccumFormatTraits<T>;
+
+    int tid;
+    if (!deterministic_thread_index(num_scalars, tid))
+        return;
+
+    // Untouched elements and strided-view gaps leave flags zero; skip them.
+    const uint32_t fl = flags[tid];
+    if (fl == 0u)
+        return;
+    flags[tid] = 0u;
+
+    const size_t stride = static_cast<size_t>(num_scalars);
+    const size_t idx = static_cast<size_t>(tid);
+
+    const uint32_t init_u = Traits::to_bits(dest_array[tid]);
+    const bool init_nonfinite = (init_u & Traits::EXP_MASK) == Traits::EXP_MASK;
+    const bool init_nan = init_nonfinite && ((init_u & Traits::MANT_MASK) != 0u);
+    const bool init_pos_inf
+        = init_nonfinite && ((init_u & Traits::MANT_MASK) == 0u) && ((init_u >> Traits::SIGN_SHIFT) == 0u);
+    const bool init_neg_inf
+        = init_nonfinite && ((init_u & Traits::MANT_MASK) == 0u) && ((init_u >> Traits::SIGN_SHIFT) != 0u);
+
+    const bool any_nan = ((fl & ACCUM_FLAG_NAN) != 0u) || init_nan;
+    const bool any_pos_inf = ((fl & ACCUM_FLAG_POS_INF) != 0u) || init_pos_inf;
+    const bool any_neg_inf = ((fl & ACCUM_FLAG_NEG_INF) != 0u) || init_neg_inf;
+
+    if (any_nan || any_pos_inf || any_neg_inf) {
+        accum_clear_dirty_limbs<Traits::NUM_LIMBS>(limbs, stride, idx, fl);
+        if (any_nan || (any_pos_inf && any_neg_inf)) {
+            dest_array[tid] = Traits::from_bits(Traits::QNAN_BITS);
+        } else if (any_pos_inf) {
+            dest_array[tid] = Traits::from_bits(Traits::POS_INF_BITS);
+        } else {
+            dest_array[tid] = Traits::from_bits(Traits::NEG_INF_BITS);
+        }
+        return;
+    }
+
+    if ((fl & ACCUM_FLAG_OVERFLOW) != 0u) {
+        accum_clear_dirty_limbs<Traits::NUM_LIMBS>(limbs, stride, idx, fl);
+        dest_array[tid] = Traits::from_bits(Traits::QNAN_BITS);
+        return;
+    }
+
+    int32_t init_k;
+    uint64_t init_slo;
+    uint64_t init_shi;
+    Traits::unpack_init(init_u, init_k, init_slo, init_shi);
+    const uint32_t res_u
+        = accum_stream_and_round<Traits::NUM_LIMBS, Traits::MANT_BITS, Traits::EXP_BITS, Traits::BIT_SHIFT>(
+            limbs, stride, idx, fl, init_k, init_slo, init_shi
+        );
+    dest_array[tid] = Traits::from_bits(res_u);
+}
+
+template <typename T>
+bool launch_accum_finalize(
+    uint64_t* limbs, uint32_t* flags, int num_scalars, int num_limbs, void* dest_array, cudaStream_t stream
+)
+{
+    if (num_limbs != AccumFormatTraits<T>::NUM_LIMBS) {
+        return check_cuda(cudaErrorInvalidValue);
+    }
+    const int num_blocks = deterministic_num_blocks(num_scalars);
+    deterministic_accum_finalize_kernel<T>
+        <<<num_blocks, DETERMINISTIC_BLOCK_SIZE, 0, stream>>>(limbs, flags, num_scalars, static_cast<T*>(dest_array));
+    return check_kernel_launch();
+}
+
+bool deterministic_accum_finalize_device(
+    uint64_t* limbs,
+    uint32_t* flags,
+    int num_scalars,
+    int num_limbs,
+    void* dest_array,
+    int scalar_type,
+    void* stream_ptr
+)
+{
+    if (num_scalars == 0)
+        return true;
+
+    ContextGuard guard(wp_cuda_context_get_current());
+    cudaStream_t stream = static_cast<cudaStream_t>(stream_ptr != nullptr ? stream_ptr : wp_cuda_stream_get_current());
+
+    if (num_scalars < 0 || limbs == nullptr || flags == nullptr || dest_array == nullptr) {
+        return check_cuda(cudaErrorInvalidValue);
+    }
+
+    switch (scalar_type) {
+    case SCALAR_FLOAT:
+        return launch_accum_finalize<float>(limbs, flags, num_scalars, num_limbs, dest_array, stream);
+    case SCALAR_HALF:
+        return launch_accum_finalize<wp::half>(limbs, flags, num_scalars, num_limbs, dest_array, stream);
+#ifndef WP_NO_BFLOAT16
+    case SCALAR_BFLOAT16:
+        return launch_accum_finalize<wp::bfloat16>(limbs, flags, num_scalars, num_limbs, dest_array, stream);
+#endif
+    default:
+        return check_cuda(cudaErrorInvalidValue);
+    }
+}
+
 }  // anonymous namespace
 
 
@@ -1442,5 +1874,15 @@ void wp_deterministic_counter_validate_replay_device(
     deterministic_counter_validate_replay_device(
         reinterpret_cast<int*>(expected_counts), reinterpret_cast<int*>(replay_counts), count,
         reinterpret_cast<int*>(error), debug
+    );
+}
+
+bool wp_deterministic_accum_finalize_device(
+    uint64_t limbs, uint64_t flags, int num_scalars, int num_limbs, uint64_t dest_array, int scalar_type, void* stream
+)
+{
+    return deterministic_accum_finalize_device(
+        reinterpret_cast<uint64_t*>(limbs), reinterpret_cast<uint32_t*>(flags), num_scalars, num_limbs,
+        reinterpret_cast<void*>(dest_array), scalar_type, stream
     );
 }
